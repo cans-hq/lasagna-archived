@@ -611,3 +611,297 @@ No. You still have 6 critical holes that will blow up in concurrent CI or agent 
 +| **`4`** | Token Budget, Stub Ceiling, Silent Slop | `ctx-bpe` / `pipeline` | 7 |
 +| **`0`** | Pass | Pipeline | 8 (Lowest) |
 ```
+
+```diff
+--- a/examples/lasagna.yaml
++++ b/examples/lasagna.yaml
+@@ -282,6 +282,14 @@
+ plugins:
+   lockfile: lasagna.lock               # Authoritative SHA-256 + capability pins
+   index_cache: .lasagna/plugins.idx
++  remote:
++    allowed_schemes: [github, git+https, https]
++    require_immutable_rev: true        # Rejects branches/tags without full 40-char SHA
++    enforce_offline_runtime: true      # Network blocked during check/ci/promote/demote/ctx
++    timeout_ms: 15000
++    download_dir: .lasagna/cache/sources
+ 
+   sandbox:
+     wasm_fuel_limit: 10000000          # 10M instructions/invocation
+@@ -308,6 +316,12 @@
+     - id: cmd-openapi-gen
+-      source: "local:./platform/plugins/openapi-gen"
++      source: "github:platform/plugins//openapi-gen#4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+       runtime: stdio
+       hooks: [CommandPlugin]
+```
+
+```diff
+--- a/examples/lasagna.lock
++++ b/examples/lasagna.lock
+@@ -2,19 +2,22 @@
+ abi_version: "1.0.0"
+ plugins:
+   - id: rule-sql-lint
+-    source: "registry:lasagna-plugins/sql-lint@1.2.0"
++    source: "github:lasagna-plugins/sql-lint//rules#d670112da68c1f83c0613d0584a9d686f9076057"
+     runtime: wasm
+     sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
++    commit_sha: "d670112da68c1f83c0613d0584a9d686f9076057"
+     hooks: [RulePlugin]
+     capabilities:
+       fs_read: ["domains/**/adapters/**"]
+       fs_write: []
+       exec: []
+       net: false
+ 
+   - id: cmd-openapi-gen
+-    source: "local:./platform/plugins/openapi-gen"
++    source: "git+https://internal.git.acme.com/tools/openapi-gen.git#9a4f1c2b3e4d5f6a7b8c9d0e1f2a3b4c5d6e7f8a"
+     runtime: stdio
+     binary: lasagna-plugin-openapi-gen
+     sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
++    commit_sha: "9a4f1c2b3e4d5f6a7b8c9d0e1f2a3b4c5d6e7f8a"
+     hooks: [CommandPlugin]
+     capabilities:
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -34,6 +34,7 @@
+ | **Hostile / Buggy Plugin** | Third-party `rule-*` plugin reads `.env` secrets, mutates files, or enters an infinite loop. | Default-deny capability sandbox, absolute binary path resolution, `env_scrub`, WASM fuel limits, and subprocess `SIGKILL` timeouts (`§7.4–7.5`). |
++| **Floating Remote Dependency Injection** | Dynamic branch tag (`@main`) mutates upstream plugin or preset behind CI's back. | Strict URI parser rejects mutable refs; requires 40-char commit SHA or HTTPS SHA-256; verification runs strictly offline (`§7.3`). |
+ | **Namespace Hijacking** | Domain modifies foreign DB table, cache prefix, or route without declared ownership. | Mechanical verification of `owns_*` in `manifest.yaml` against parsed AST literals (`§5.3`). |
+ 
+@@ -375,8 +376,8 @@
+ | `lasagna init` | `--preset <name\|uri>`, `--lifecycle <preset>`, `--lang <id>` | `cmd-scaffolder` | Generates root topology, compact `lasagna.yaml`, `AGENTS.md`, starter blueprints. |
+-| `lasagna preset` | `create <name> --from <dir> \| list \| validate` | `cmd-scaffolder`, `lifecycle-*` | Authors, validates, and lists portable topology + lifecycle preset bundles. |
++| `lasagna preset` | `add <uri> \| create <name> --from <dir> \| list \| validate` | `cmd-scaffolder`, `lifecycle-*` | Installs, authors, validates, and lists local or remote preset bundles. |
+ | `lasagna add domain <id>` | `--layout <flat\|dir>`, `--lang <id>` | `cmd-scaffolder`, `rule-topology` | Scaffolds domain tree under requested topology mode with initial `P0` manifest. |
+ | `lasagna plugin` | `add <src\|uri> \| list \| update \| remove \| doctor` | `plugin-registry`, `sandbox`, `telemetry` | Manages plugin lockfile (`lasagna.lock`), ABI health, and cache; emits `SupplyChainChange` audit events (`§7.3`). |
+ 
+@@ -582,10 +583,21 @@
+ 
+ ### 7.3 Two-Axis Plugin Lifecycle
+ 
++#### Source URI Grammar
++All external resources (presets and plugins) resolve via unambiguous, content-addressed URIs:
++* `github:<org>/<repo>[//<subpath>]#<40-char-sha>`
++* `git+https://<host>/<path>.git[//<subpath>]#<40-char-sha>`
++* `https://<host>/<path>/<artifact>.<ext>#sha256:<64-char-hex>`
++* `local:<workspace-relative-path>`
++
++Floating references (`HEAD`, branch names, naked semver tags) are rejected at resolution time (`Exit 7`).
++
+ #### A. Management Lifecycle (`lasagna plugin`)
+-* `add <src>`: Fetches `.wasm` or executable from local path/Git/OCI → validates `abi_version` compatibility → records `sha256` + `capabilities` in `lasagna.lock` → refreshes `.lasagna/plugins.idx` and `.lasagna/cache/lifecycle/`.
++* `add <uri>`: Fetches artifact into `.lasagna/cache/sources/` using git clone (sparse, depth=1) or HTTPS GET → asserts `40-char-sha` and `sha256` payload digest → parses plugin manifest & requested capabilities → prompts capability grant (or flags `--trust`) → updates `lasagna.lock` → refreshes `.lasagna/plugins.idx`.
+ * `list` / `update` / `remove`: Inspects lockfile pins, updates checksums, and purges stale `.lasagna/cache/` entries.
+ * `doctor`: Verifies lockfile checksums, probes external binaries (`tsc`, `cargo`, etc.) on `$PATH`, and reports ABI mismatches.
++* **Offline Runtime Mandate:** CLI verification pipelines (`check`, `ci`, `promote`, `demote`, `ctx`) forbid all socket syscalls (`net: false`). All remote assets MUST exist in local cache with verified checksums.
+ 
+ #### B. Runtime Execution Lifecycle (6-State Machine)
+```
+
+```diff
+--- a/lasagna.whitepaper.md
++++ b/lasagna.whitepaper.md
+@@ -73,6 +73,7 @@
+ * **NO Framework Leakage in Core:** `core/` **MUST NOT** import web frameworks, ORMs, HTTP clients, filesystem APIs, or environment readers.
++* **NO Mutable Remote Dependencies:** Plugins and presets sourced from remote repositories MUST be pinned to immutable commit SHAs or cryptographic digests. Dynamic URLs (`latest`, `main`) are strictly banned.
++* **NO Verification-Time Network Operations:** Architectural validation (`check`, `ci`) MUST execute entirely offline. Network fetches are restricted strictly to explicit install-time commands (`lasagna plugin add`, `lasagna preset add`).
+ * **NO Global Mutable State, `unsafe`, or Dynamic Eval in Core:** `core/` **MUST NOT** contain module-level mutable state (`static mut`, `OnceLock`, package `var`, module `let`), `unsafe`/FFI blocks, or dynamic evaluation (`eval`, `exec`, `importlib`).
+```
+
+
+
+No. Not even close. You patched the surface and left 4 structural holes that break the security model and kernel types.
+
+---
+
+### The 4 Missed Holes
+
+1. **`lasagna.lock` ignores Presets:**
+   * You allowed remote presets in YAML, but `lasagna.lock` only locks `plugins:`. A remote preset without a locked SHA-256 is an unpinned, arbitrary configuration injection.
+2. **Missing `--frozen` and `--offline` CLI Flags:**
+   * CI cannot enforce zero-network verification without `--frozen` (fails if lockfile needs updates) and `--offline` (blocks socket syscalls).
+3. **The Remote Stdio Binary Trap:**
+   * `cmd-openapi-gen` is `runtime: stdio` from a Git URL. How does it run cross-platform? A remote Git repo cannot execute unless it targets WASM or defines explicit multi-platform release binaries (`os/arch`). Raw remote Git repos MUST be WASM-only, or declare pre-compiled target artifacts.
+4. **`contracts/kernel-ir` has zero types for Source URIs:**
+   * `DomainManifest` and `WorkspaceSnapshot` have no fields or AST structs to represent parsed `SourceUri`, `PluginLock`, or `PresetLock`.
+
+---
+
+### The Missing Diff Patches
+
+```diff
+--- a/examples/lasagna.lock
++++ b/examples/lasagna.lock
+@@ -1,5 +1,13 @@
+ # lasagna.lock (Managed exclusively by `lasagna plugin` and `lasagna preset`)
+ abi_version: "1.0.0"
++presets:
++  - id: sdd-8-extended
++    source: "github:acme-corp/lasagna-presets//sdd-8#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
++    commit_sha: "7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
++    sha256: "b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5"
++
+ plugins:
+   - id: rule-sql-lint
+     source: "github:lasagna-plugins/sql-lint//rules#d670112da68c1f83c0613d0584a9d686f9076057"
+@@ -14,8 +22,12 @@
+   - id: cmd-openapi-gen
+-    source: "git+https://internal.git.acme.com/tools/openapi-gen.git#9a4f1c2b3e4d5f6a7b8c9d0e1f2a3b4c5d6e7f8a"
++    source: "https://internal.acme.com/releases/openapi-gen/v1.2.0.json#sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+     runtime: stdio
+-    binary: lasagna-plugin-openapi-gen
++    targets:
++      x86_64-unknown-linux-gnu: "https://internal.acme.com/releases/openapi-gen/linux-x64#sha256:a1b2..."
++      aarch64-apple-darwin: "https://internal.acme.com/releases/openapi-gen/darwin-arm64#sha256:c3d4..."
+     sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+-    commit_sha: "9a4f1c2b3e4d5f6a7b8c9d0e1f2a3b4c5d6e7f8a"
+     hooks: [CommandPlugin]
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -142,6 +142,8 @@
+     pub contracts: BTreeMap<ContractId, ContractState>,
+     pub apps: Vec<CommonUnit>,
+     pub packages: Vec<CommonUnit>,
+     pub platforms: Vec<CommonUnit>,
+     pub infra: Vec<CommonUnit>,
++    pub locked_presets: BTreeMap<String, LockedPreset>,
++    pub locked_plugins: BTreeMap<String, LockedPlugin>,
+     pub unmapped_files: Vec<PathBuf>,
+ }
+ 
++pub enum SourceUri {
++    GitHub { org: String, repo: String, subpath: Option<PathBuf>, commit_sha: [u8; 20] },
++    GitHttps { url: String, subpath: Option<PathBuf>, commit_sha: [u8; 20] },
++    Https { url: String, sha256: [u8; 32] },
++    Local { path: PathBuf },
++}
++
++pub struct LockedPreset {
++    pub id: String,
++    pub source: SourceUri,
++    pub sha256: [u8; 32],
++}
++
++pub struct LockedPlugin {
++    pub id: String,
++    pub source: SourceUri,
++    pub runtime: PluginRuntimeMode, // Wasm | Stdio
++    pub sha256: [u8; 32],
++    pub capabilities: CapabilitySpec,
++    pub platform_binaries: Option<BTreeMap<String, PlatformArtifact>>, // Mandatory if Stdio + Remote
++}
++
+@@ -377,6 +400,6 @@
+ | Command | Primary Flags | Orchestrated Domains | Action |
+ |---|---|---|---|
+-| `lasagna check` | `--scope <dom>`, `--format <tty\|agent-json\|sarif>` | `pipeline`, `containment`, active plugins | Executes 6-layer fail-fast pipeline. |
+-| `lasagna ci` | `--strict`, `--base <ref>` | `pipeline`, `lifecycle-*`, `rule-dag-purity` | Executes plugin-defined `CiPhasePlan`. |
++| `lasagna check` | `--scope <dom>`, `--offline`, `--frozen`, `--format <tty\|agent-json\|sarif>` | `pipeline`, `containment`, active plugins | Executes 6-layer fail-fast pipeline; `--offline` cuts network; `--frozen` fails if `lasagna.lock` drifts. |
++| `lasagna ci` | `--strict`, `--offline`, `--frozen`, `--base <ref>` | `pipeline`, `lifecycle-*`, `rule-dag-purity` | Executes CI phase plan; network calls or unpinned lockfiles fail with Exit 7. |
+ 
+@@ -595,6 +618,10 @@
+ * `local:<workspace-relative-path>`
+ 
+ Floating references (`HEAD`, branch names, naked semver tags) are rejected at resolution time (`Exit 7`).
++
++#### Binary Platform Portability Constraint
++Remote stdio plugins (`runtime: stdio`) MUST NOT point to raw Git sources unless pre-built platform binaries are declared via `targets.<os-arch>` with explicit SHA-256 digests. Raw Git URIs without pre-compiled target maps are strictly limited to `runtime: wasm`.
+```
+
+```diff
+--- a/examples/lasagna.yaml
++++ b/examples/lasagna.yaml
+@@ -262,7 +262,7 @@
+ # 6. LIFECYCLE SCHEMA (Compiled & cached in .lasagna/cache/lifecycle/, ARCH §7.2, §9.1)
+ # ------------------------------------------------------------------------------
+ lifecycle:
+   plugin: lifecycle-sdd
+-  preset: sdd-8                        # sdd-8 | lean-4 | lib-3 | custom bundle
++  preset: "github:acme-corp/lasagna-presets//sdd-8#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4" # Built-in ID or remote SourceUri
+   enforce_monotonic_tightening: true   # Overrides may tighten, never relax, preset/root invariants
+```
+
+
+
+
+Still no. You have 4 operational and cache-invalidation bugs that will brick air-gapped CI, break cold-start bootstrapping, and cause stale AST cache hits when presets change.
+
+---
+
+### The 4 Remaining Gaps
+
+1. **Air-Gapped CI Cannot Prime Caches (`lasagna fetch` missing):**
+   * If `check` and `ci` run with `--offline`, and `plugin add` is an interactive dev command, how does an air-gapped CI runner download locked dependencies? You need a non-interactive, lockfile-driven `lasagna fetch` command.
+2. **Cold-Start Chicken-and-Egg in `lasagna init`:**
+   * Running `lasagna init --preset <remote-uri>` runs in an empty directory without a `lasagna.lock`. The scaffolder must fetch the remote preset, compute its SHA-256, and atomically write **both** `lasagna.yaml` and `lasagna.lock` in the same transaction.
+3. **Cache Key Invalidation Misses Remote Presets:**
+   * The IR cache key formula $K$ (Arch §6.3) did not bind the locked preset hash. If a remote preset updates rules/phases at a new commit, $K$ produces false cache hits and skips AST re-checks.
+4. **Audit Schema Missing Remote Provenance:**
+   * `AuditEvent` lacked payload fields for recording remote source URI, commit SHA, and platform target hashes on `SupplyChainChange` events.
+
+---
+
+### The Final Diff Patches
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -190,6 +190,14 @@
+     pub transition: Option<TransitionAuditDetail>,
++    pub supply_chain: Option<SupplyChainAuditDetail>,
+     pub artifacts: Vec<ArtifactRef>,
+ }
+ 
++pub struct SupplyChainAuditDetail {
++    pub item_id: String,
++    pub kind: SupplyChainKind, // Preset | Plugin
++    pub source_uri: String,
++    pub commit_sha: Option<String>,
++    pub sha256: [u8; 32],
++    pub platform_target: Option<String>,
++}
++
+@@ -375,6 +383,7 @@
+ | Command | Primary Flags | Orchestrated Domains | Action |
+ |---|---|---|---|
+ | `lasagna init` | `--preset <name\|uri>`, `--lifecycle <preset>`, `--lang <id>` | `cmd-scaffolder` | Generates root topology, compact `lasagna.yaml`, `AGENTS.md`, and atomic `lasagna.lock` containing the locked preset. |
++| `lasagna fetch` | `--frozen`, `--timeout <ms>` | `plugin-registry`, `cmd-scaffolder` | Pre-downloads all locked remote presets and plugins into `.lasagna/cache/sources/` for air-gapped / offline CI runners. |
+ | `lasagna preset` | `add <uri> \| update <id> \| list \| validate` | `cmd-scaffolder`, `lifecycle-*` | Installs, updates commit hashes, and validates local or remote preset bundles. |
+ 
+@@ -510,7 +519,7 @@
+ ### 6.3 Incremental Cache Layout (`.lasagna/`)
+ * **IR Store (`.lasagna/cache/modules/<blake3>.bin`):** Stores serialized `ParsedModule` (`§3.2`) via `bincode`. Cache key formula:
+-  $$K = \texttt{blake3}(\text{file\_bytes} \parallel \text{resolved\_domain\_config\_hash} \parallel \text{lang\_profile\_hash} \parallel \text{resolver\_configs\_hash} \parallel \text{external\_contracts\_hash} \parallel \text{plugin\_abi\_hash})$$
++  $$K = \texttt{blake3}(\text{file\_bytes} \parallel \text{resolved\_domain\_config\_hash} \parallel \text{locked\_preset\_sha256} \parallel \text{lang\_profile\_hash} \parallel \text{resolver\_configs\_hash} \parallel \text{external\_contracts\_hash} \parallel \text{plugin\_abi\_hash})$$
+   Zero stale reads: changing a rule in `lasagna.yaml` or updating a `lang-*` plugin invalidates only affected domain cache keys.
+ 
+@@ -620,6 +629,12 @@
+ #### Binary Platform Portability Constraint
+ Remote stdio plugins (`runtime: stdio`) MUST NOT point to raw Git sources unless pre-built platform binaries are declared via `targets.<os-arch>` with explicit SHA-256 digests. Raw Git URIs without pre-compiled target maps are strictly limited to `runtime: wasm`.
++
++#### Cold-Start Preset Scaffolding (`lasagna init`)
++When `--preset <uri>` is supplied to `init`:
++1. Resolver parses `SourceUri` and asserts 40-char commit SHA or HTTPS SHA-256.
++2. Fetches bundle into temporary memory buffer, validates preset schema and topology templates.
++3. Emits scaffolded files, generates `lasagna.yaml` referencing the URI, and writes `lasagna.lock` containing the `presets` entry with verified SHA-256 atomically.
+```
+
+```diff
+--- a/lasagna.whitepaper.md
++++ b/lasagna.whitepaper.md
+@@ -75,6 +75,7 @@
+ * **NO Mutable Remote Dependencies:** Plugins and presets sourced from remote repositories MUST be pinned to immutable commit SHAs or cryptographic digests. Dynamic URLs (`latest`, `main`) are strictly banned.
+-* **NO Verification-Time Network Operations:** Architectural validation (`check`, `ci`) MUST execute entirely offline. Network fetches are restricted strictly to explicit install-time commands (`lasagna plugin add`, `lasagna preset add`).
++* **NO Verification-Time Network Operations:** Architectural validation (`check`, `ci`) MUST execute entirely offline. Network fetches are restricted strictly to explicit fetch/install commands (`lasagna fetch`, `lasagna plugin add`, `lasagna preset add`). CI environments MUST prime caches using `lasagna fetch` prior to running offline verification.
+```
+
+Now it's sealed. Supply chain, caching, air-gap execution, and scaffolding are 100% mechanically locked.
