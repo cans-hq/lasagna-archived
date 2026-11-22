@@ -409,7 +409,7 @@ plugins:
       hooks: [CommandPlugin]
 
 # ------------------------------------------------------------------------------
-# 9. PIPELINE, CACHE & TELEMETRY (ARCH §4.3, §6.2–6.4)
+# 9. PIPELINE, CACHE & TELEMETRY (ARCH §4.3, §6.2–6.5, §9.2)
 # ------------------------------------------------------------------------------
 pipeline:
   fail_fast: true                      # Halts at first failing layer; always emits State Footer
@@ -432,6 +432,43 @@ platform:
 
 telemetry:
   default_format: tty                  # tty | agent-json | sarif
+  sarif_taxonomies: [CWE, SOC2, ISO27001]
   mcp:
     transport: stdio                   # stdio | sse
     sse_bind: "127.0.0.1:7420"
+
+  granularity:
+    trace_pipeline_layers: true
+    trace_per_file_ast: false          # Enable for SLA profiling
+    trace_plugin_sandbox: true         # Wasmtime fuel, peak RSS, capability denials
+    log_active_pragmas_as_findings: true
+    capture_pre_sweep_diff_hash: true  # Snapshot git diff + hashes prior to revert
+
+  redaction:
+    enabled: true
+    scrub_env_keys_from_manifests: true
+    entropy_threshold: 4.5
+
+  audit_ledger:
+    local_path: .lasagna/audit/events.jsonl
+    hash_chain: blake3                 # prev_event_hash -> event_hash integrity chain
+    max_file_mb: 50
+    rotate_keep: 10
+    fail_closed_on_sink_error: false   # Enforce true in CI / P6-P7 pipelines
+
+  exporters:
+    otlp:
+      enabled: true
+      endpoint: "${LASAGNA_OTLP_ENDPOINT}"
+      protocol: grpc                   # grpc | http-json; propagates W3C traceparent
+      sample_rate: 1.0
+    siem:
+      enabled: true
+      format: ocsf-jsonl               # ocsf-jsonl | cef | syslog-rfc5424
+      sink: "${LASAGNA_SIEM_SINK}"     # https://... | syslog+tls://...
+      emit_on_exit_codes: [2, 3, 4, 6, 7]
+    attestation:
+      format: slsa-v1-intoto
+      output_dir: .lasagna/attestations/
+      require_signature_for_phases: [P7] # Matches lifecycle.phases[].approval: Signed
+      verifier: cosign                 # cosign | gpg | ssh-keygen

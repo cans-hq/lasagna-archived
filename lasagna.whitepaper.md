@@ -398,13 +398,22 @@ The enforcement engine MUST execute checks in **fail-fast latency order**, termi
 | **3** | **Syntactic (AST)** | Native Tree-sitter | `< 50 ms` | DAG cycles, zero cross-domain imports, clone detection, phase ceilings, namespace ownership. |
 | **4** | **Semantic & Purity** | Compiler Delegate + AST | `1–5 s` | Native compiler pass (`tsc`/`cargo`/`go vet`/`mypy`) + AST purity checks in `core/`. |
 | **5** | **Behavioral** | Graph & Contract Tests | `2–15 s` | Behavioral contract test suites, reachability BFS, phase-gated integration suites. |
-| **6** | **Diff & Scope** | Git Head Inspection | `< 15 ms` | Git diff verification against base commit; control-plane lock enforcement; residual file cleanup. |
+| **6** | **Diff & Scope** | Git Head Inspection | `< 15 ms` | Git diff verification against base commit; control-plane & audit-ledger lock enforcement; pre-sweep forensic hashing; residual file cleanup. |
 
 ### 8.4 Bridge to Implementation (`lasagna-cli.architecture.md`)
 To translate this whitepaper into tooling without recreating config bloat or slow plugin ecosystems, `lasagna-cli` MUST adhere to three implementation contracts:
-1. **Plugin-First Microkernel:** Workspace snapshotting, CST parsing/caching, capability sandboxing, L1–L6 orchestration, and git containment execute in the microkernel. Languages (`lang-*`), lifecycle state machines (`lifecycle-*`), architectural rules (`rule-*`), context packers (`ctx-*`), harness syncers (`sync-*`), and scaffolders (`cmd-*`) bind exclusively through the plugin ABI (with built-in defaults statically linked and third-party extensions executed via **WASM** or **Batch JSON-RPC over stdio**), compiled into cached schemas for sub-10ms hot-path enforcement.
+1. **Plugin-First Microkernel:** Workspace snapshotting, CST parsing/caching, capability sandboxing, L1–L6 orchestration, git containment, and redacted governance observability/attestation execute in the microkernel. Languages (`lang-*`), lifecycle state machines (`lifecycle-*`), architectural rules (`rule-*`), context packers (`ctx-*`), harness syncers (`sync-*`), and scaffolders (`cmd-*`) bind exclusively through the plugin ABI (with built-in defaults statically linked and third-party extensions executed via **WASM** or **Batch JSON-RPC over stdio**), compiled into cached schemas for sub-10ms hot-path enforcement.
 2. **3-Tier Config Cascade:** Zero-config opinionated defaults out of the box → Global/Profile overrides (`lasagna.yaml`) → Domain overrides (`manifest.yaml`) → Mandatory `reason:` inline pragmas.
 3. **Single Source of CI Truth:** Local agent loops (`lasagna check`) and remote CI (`lasagna ci --strict`) MUST execute the exact same verification binary.
+
+### 8.5 Governance Observability, Auditability & Cryptographic Attestation
+Zero-runtime governance requires full auditability of the enforcement kernel without injecting telemetry dependencies into production target binaries:
+
+1. **Standardized Ingestion Parity:** Governance executions MUST export traces via **OpenTelemetry (OTLP)**, security/containment events via **OCSF** (or RFC 5424 Syslog), and static findings via **SARIF 2.1.0** mapped to compliance taxonomies (`CWE`, `SOC2`, `ISO27001`).
+2. **Tamper-Evident Pre-Sweep Forensics:** Local audit logs MUST maintain a cryptographic hash chain (`BLAKE3`). Containment sweeps MUST hash and record violating diffs prior to reverting working tree state, streaming high-severity denials synchronously to out-of-band SIEM sinks.
+3. **Explicit Override Accounting:** Every inline suppression (`// lasagna-ignore`) MUST emit a structured risk-acceptance audit record; silent rule bypasses are prohibited.
+4. **Secret Redaction Boundary:** Audit and trace exporters MUST scrub environment keys and high-entropy credentials prior to serialization.
+5. **Cryptographic Phase Provenance:** Lifecycle gates requiring `Signed` approval (e.g., `P7`) MUST produce verified **SLSA v1.0 / in-toto** provenance attestations binding verified commit SHAs, lockfile digests, and passing L1–L6 checks.
 
 ---
 
