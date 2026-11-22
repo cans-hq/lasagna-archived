@@ -96,7 +96,7 @@ To prevent architectural decay, the following patterns are unconditionally forbi
 LASAGNA enforces a strict **whitelist-only filesystem topology**. Any file residing outside declared spatial units is treated as an architectural violation.
 
 ### 3.1 Macro-Unit Classification
-A repository MUST be partitioned into five core top-level unit classes, plus an optional extension unit class (`plugins/*` or `extensions/*`) when explicitly declared in `lasagna.yaml`:
+A repository MUST be partitioned into six core top-level unit classes, plus an optional extension unit class (`plugins/*` or `extensions/*`) when explicitly declared in `lasagna.yaml`:
 
 ```text
 repo/
@@ -120,6 +120,7 @@ repo/
 | `plugins/*` | Optional self-contained extensions implementing `contracts/*` ABIs (`topology.units.extensions`). | Independently buildable/loadable; zero cross-plugin edges. | Extension-scoped logic only. |
 | `platform/*` | Cross-cutting infrastructure (logging, telemetry, auth middleware). | Shared technical package. | **None** (infrastructure mechanics only). |
 | `packages/*` | Pure generic primitives (`Result`, `Money`), cross-language IDLs, technical utilities. | Versioned internal package. | **None** (zero business domain rules). |
+| `infra/*` | Deployment manifests, Helm charts, IaC, and container specifications. | Environment-isolated artifacts. | **None** (deployment specs only). |
 
 ### 3.2 Micro-Layer Classification (Intra-Domain)
 By default, every domain under `domains/<name>/` MUST organize code exclusively into the five horizontal layers below. Unused layers MUST be omitted—empty directories are forbidden. Units configured with `kind: plugin` or explicit `allowed_layers` in `lasagna.yaml` / `manifest.yaml` MAY restrict active layers (e.g., `[core, assets, tests]`) where `assets/` holds static grammars, schemas, or templates.
@@ -158,15 +159,16 @@ To enable stateless AI execution without conversational history, control metadat
 
 ### 3.4 Topology Granularity (Flat vs. Directory)
 Structural topology is explicitly configurable per layer via the 3-tier cascade (`lasagna.yaml` → `manifest.yaml`):
-* **Minimum Viable Mass:** Domains with total volume `< 500` LOC MUST default to `flat` layout with zero `ports/` directories until external I/O boundaries require isolation.
+* **Mass Floors & Layer Ceilings:** Units with total volume `< 500` LOC MUST default to `flat` layout with zero `ports/` directories; units exceeding `max_loc_per_unit` or `max_files_per_layer` trigger mandatory domain partitioning.
 * **`flat`:** Suffix-scoped files at domain root (`<dom>.flow.ts`, `<dom>.core.ts`, `<dom>.adapter.ts`).
 * **`dir`:** Dedicated layer subdirectories (`flow/*.ts`, `core/*.ts`, `adapters/*.ts`).
-* **Mixed Chaos Banned:** A layer configured as `dir` MUST NOT contain root-level suffixed files, and vice versa. Depth remains $\le 3$ levels from unit root.
+* **Naming, Test Tiers & Macro Defaults:** All macro units (`domain`, `kernel`, `plugin`, `contract`, `app`, `platform`, `package`, `infra`) declare explicit `allowed_layers`, `layout`, `naming` templates, and `test_tiers` globs in `lasagna.yaml`.
+* **Mixed Chaos Banned:** A layer configured as `dir` MUST NOT contain root-level suffixed files, and vice versa. Depth remains $\le 3$ levels from unit root (exempting declared codegen paths) with `barrel_policy: domain_root_only`.
 * **Bounded File Mass:** Phase-unlocked `dir` code layers (`flow`, `core`, `adapters`) MUST satisfy `[2..8]` files (single-file `dir` layers collapse to `flat`; `ports`, `assets`, and `tests` are exempt from `min: 2` and capped at `max: 8` / `20`), unit implementations MUST NOT exceed `16` files, and contracts MUST NOT exceed `6` non-generated files.
 
 ### 3.5 Granular Unit & Extensibility Configuration
 Architectural topology is configurable per macro-unit or individual unit via the 3-tier cascade (`lasagna.yaml` → `manifest.yaml`), preserving zero overhead for standard domain repositories:
-* **`unit_kind` (`domain` | `kernel` | `plugin`):** Defaults to `domain`. Controls default layer constraints and ABI binding rules.
+* **`unit_kind` (`domain` | `kernel` | `plugin` | `contract` | `app` | `platform` | `package` | `infra`):** Defaults to `domain`. Controls default layer constraints and ABI binding rules.
 * **`contract_mode` (`owned` | `consumer`):**
   * `owned` *(default for `domains/*`)*: Unit authors `contracts/<id>/*` at `P1`.
   * `consumer` *(default for `plugins/*`)*: Unit binds `implements: contracts/<abi>` and verifies parity against the shared ABI contract at `P1` without authoring a redundant per-unit contract package.
@@ -268,7 +270,9 @@ LASAGNA guarantees a **continuously green `main` branch** across incomplete feat
 
 ### 5.6 Mixed-Phase Quarantine
 In multi-agent monorepos, mature domains (`P5+`) coexist with nascent domains (`P1–P2`):
-* A domain at `P5+` MUST NOT execute runtime calls against unpromoted domains. Inter-domain coupling below `P5` MUST bind through `manifest.yaml` `quarantined_fakes` verified by behavioral contract tests in `contracts/<target>/tests/`.
+* A domain at `P5+` MUST NOT execute runtime calls against unpromoted domains. Upstream floors resolve per dependency via `max(PhaseSpec.quarantine, depends_on[].min_phase)`; coupling below the floor MUST bind through `manifest.yaml` `quarantined_fakes` verified by behavioral contract tests in `contracts/<target>/tests/`.
+* **Sub-Domain Feature Slices:** Mature domains introducing nascent features MAY assign disjoint, path-scoped `slices` (at phase $\le$ parent domain phase) so new work progresses through `P2–P4` stubbing without splitting premature domains or destabilizing `P6+` paths. Higher-phase files within the domain MUST NOT import lower-phase slice modules directly.
+* **Conditional Approval Escalation:** `lifecycle.phase_overrides` MAY require `Signed` approval whenever diffs touch `contracts/*` or declared schema ownership (`owns_tables`).
 * `apps/*` production entry points MUST ONLY mount domains at `P6+`.
 
 ### 5.7 Contract Drift & Controlled Evolution
@@ -406,7 +410,7 @@ The enforcement engine MUST execute checks in **fail-fast latency order**, termi
 ### 8.4 Bridge to Implementation (`lasagna-cli.architecture.md`)
 To translate this whitepaper into tooling without recreating config bloat or slow plugin ecosystems, `lasagna-cli` MUST adhere to three implementation contracts:
 1. **Plugin-First Microkernel:** Workspace snapshotting, CST parsing/caching, capability sandboxing, L1–L6 orchestration, git containment, and redacted governance observability/attestation execute in the microkernel. Languages (`lang-*`), lifecycle state machines (`lifecycle-*`), architectural rules (`rule-*`), context packers (`ctx-*`), harness syncers (`sync-*`), and scaffolders (`cmd-*`) bind exclusively through the plugin ABI (with built-in defaults statically linked and third-party extensions executed via **WASM** or **Batch JSON-RPC over stdio**), compiled into cached schemas for sub-10ms hot-path enforcement.
-2. **3-Tier Config Cascade & Presets:** Named topology/lifecycle presets (`sdd-8`, `lean-4`, `lib-3`, or custom packs) keep `lasagna.yaml` compact → Global overrides (`lasagna.yaml`) → Domain overrides (`manifest.yaml`) → Declarative `forbidden_targets` with `except:` globs → Expiring `reason:`/`until:` inline pragmas. Parameter sections deep-merge over defaults and MUST NOT silently disable check engines.
+2. **3-Tier Config Cascade & Monotonic Tightening:** Named topology/lifecycle presets (`sdd-8`, `lean-4`, `lib-3`, or custom packs) keep `lasagna.yaml` compact → Sparse global deltas (`lasagna.yaml` + `lifecycle.phase_overrides`) → Domain/slice overrides (`manifest.yaml`, tightening-only) → Expiring `reason:`/`until:` inline pragmas.
 3. **Single Source of CI Truth:** Local agent loops (`lasagna check`) and remote CI (`lasagna ci --strict`) MUST execute the exact same verification binary.
 
 ### 8.5 Governance Observability, Auditability & Cryptographic Attestation

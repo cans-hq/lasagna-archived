@@ -185,8 +185,10 @@ pub struct WorkspaceSnapshot {
     pub domains: BTreeMap<DomainId, DomainState>,
     pub plugins: BTreeMap<DomainId, DomainState>, // Populated when topology.units.extensions is enabled
     pub contracts: BTreeMap<ContractId, ContractState>,
-    pub apps: Vec<AppUnit>,
-    pub packages: Vec<PackageUnit>,
+    pub apps: Vec<CommonUnit>,
+    pub packages: Vec<CommonUnit>,
+    pub platforms: Vec<CommonUnit>,
+    pub infra: Vec<CommonUnit>,
     pub unmapped_files: Vec<PathBuf>, // Immediate Layer 1 failure if non-empty
 }
 
@@ -204,8 +206,22 @@ pub struct DomainState {
     pub topology_mode: TopologyLayout, // Flat | Dir | Hybrid(LayerConfig)
 }
 
-pub enum UnitKind { Domain, Kernel, Plugin }
-pub enum ContractMode { Owned, Consumer(ContractId) }
+pub struct CommonUnit {
+    pub id: String,
+    pub kind: UnitKind,
+    pub root_dir: PathBuf,
+    pub layers: BTreeMap<LayerKind, Vec<PathBuf>>,
+    pub root_files: Vec<PathBuf>,
+}
+
+pub enum UnitKind { Domain, Kernel, Plugin, Contract, App, Platform, Package, Infra }
+pub enum LayerKind {
+    Flow, Core, Ports, Adapters, Assets, Tests,
+    Idl, Gen, Routes, Workers, Wiring, Manifests, Charts,
+}
+/// Canonicalized at parse time (`contracts/foo` -> `contracts.foo`) so `implements` and `depends_on` share keys.
+pub struct ContractId(pub String);
+pub enum ContractMode { Owned, Consumer }
 pub enum DiscoveryMode { Static, Dynamic, Hybrid }
 pub struct ReachabilitySpec {
     pub discovery: DiscoveryMode,
@@ -231,31 +247,56 @@ pub enum TopologyLayout {
 }
 
 pub enum LayoutStyle { Flat, Dir }
+pub enum LayoutOverride { Uniform(LayoutStyle), PerLayer(BTreeMap<LayerKind, LayoutStyle>) }
 
 pub struct ContractEpochPin {
     pub contract_id: ContractId,
     pub external_root: Option<String>, // Matches `reachability.external_roots` alias when external
     pub pinned_abi_hash: [u8; 32],   // Evaluated over breaking exported signatures only
+    pub min_phase: Option<PhaseId>,  // Overrides PhaseSpec.quarantine.min_upstream_rank per edge
+}
+
+pub struct SlicePhaseSpec {
+    pub phase: PhaseId,
+    pub paths: Vec<PathBuf>,
+    pub phase_anchors: BTreeMap<PhaseId, String>,
+}
+
+pub struct TokenBudgetOverride {
+    pub per_file: Option<u32>,
+    pub agent_spec: Option<u32>,
+}
+
+pub struct LayerCapSpec {
+    pub max_loc_per_unit: Option<u32>,
+    pub max_files_per_layer: Option<u16>,
 }
 
 pub struct DomainManifest {
     pub id: DomainId,
+    pub language: String,
     pub kind: UnitKind,
     pub contract_mode: ContractMode,
+    pub implements: Option<ContractId>,
     pub reachability: ReachabilitySpec,
     pub allowed_layers: Option<Vec<LayerKind>>,
+    pub layout: Option<LayoutOverride>,
     pub phase: PhaseId,
-    pub owns: Vec<String>,
-    pub owns_tables: Vec<String>,
-    pub reads_tables: Vec<String>,
-    pub owns_cache_prefixes: Vec<String>,
-    pub owns_events: Vec<String>,
-    pub subscribes_events: Vec<String>,
-    pub owns_routes: Vec<String>,
-    pub owns_env: Vec<String>,
-    pub depends_on: Vec<ContractEpochPin>, // Hash-pinned dependencies
-    pub quarantined_fakes: BTreeMap<ContractId, PathBuf>,
-    pub phase_anchors: BTreeMap<PhaseId, String>,
+    // Serde: All collections below default to empty when omitted (e.g. plugins / kernels)
+    pub slices: BTreeMap<String, SlicePhaseSpec>,            // #[serde(default)]
+    pub token_budget: Option<TokenBudgetOverride>,
+    pub layer_caps: Option<LayerCapSpec>,
+    pub owns: Vec<String>,                                  // #[serde(default)]
+    pub owns_tables: Vec<String>,                           // #[serde(default)]
+    pub reads_tables: Vec<String>,                          // #[serde(default)]
+    pub owns_cache_prefixes: Vec<String>,                   // #[serde(default)]
+    pub owns_events: Vec<String>,                           // #[serde(default)]
+    pub subscribes_events: Vec<String>,                     // #[serde(default)]
+    pub owns_routes: Vec<String>,                           // #[serde(default)]
+    pub owns_env: Vec<String>,                              // #[serde(default)]
+    pub depends_on: Vec<ContractEpochPin>,                  // #[serde(default)]
+    pub quarantined_fakes: BTreeMap<ContractId, PathBuf>,   // #[serde(default)]
+    pub phase_anchors: BTreeMap<PhaseId, String>,           // #[serde(default)]
 }
 
 pub struct RawImport {
@@ -374,6 +415,7 @@ pub struct AuditEvent {
 }
 
 pub struct TransitionAuditDetail {
+    pub slice: Option<String>,
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
     pub cascaded_domains: Vec<DomainId>,
@@ -398,6 +440,7 @@ pub struct AttestationBundle {
     pub schema_version: &'static str, // "https://in-toto.io/Statement/v1"
     pub predicate_type: &'static str, // "https://slsa.dev/provenance/v1"
     pub domain: DomainId,
+    pub slice: Option<String>,
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
     pub git_head_sha: String,
@@ -436,10 +479,10 @@ Reserved kernel verbs cannot be overridden by plugins:
 | `lasagna sync` | `--dry-run` | `containment`, `sync-harnesses` | Detects harness files (`CLAUDE.md`, `.cursor/rules/`, etc.) and updates fenced blocks (`ToolingMutation` audited). |
 | `lasagna check` | `--scope <dom>`, `--format <tty\|agent-json\|sarif>` | `pipeline`, `containment`, active plugins | Executes 6-layer fail-fast pipeline, atomically updates `REPO_MAP.md` on local pass (asserts parity in `--strict`), and emits `<250`-token State Footer (`§6.1`). |
 | `lasagna ci` | `--strict`, `--base <ref>` | `pipeline`, `lifecycle-*`, `rule-dag-purity` | Executes plugin-defined `CiPhasePlan`, asserts `REPO_MAP.md` parity, checks mixed-phase quarantine, and runs `contract-diff` (`§9.1`). |
-| `lasagna promote <dom> <phase>` | `--dry-run`, `--walk`, `--approve`, `--sign`, `--sig <path>` | `containment`, `lifecycle-*`, `telemetry` | Validates `plan_promote`, enforces `approval_policy` & SLSA attestation signing, records `phase_anchors`, bumps `manifest.yaml` (`§9.2`). |
-| `lasagna demote <dom> <phase>` | `--reason <text>`, `--soft [--cascade]` \| `--restore [--force]`, `--sign`, `--sig <path>` | `containment`, `lifecycle-*`, `telemetry` | Enforces `max(current, target)` approval, captures `pre_restore_diff_hash`, quarantines/restores domain, refreshes `REPO_MAP.md`, and emits audited `LifecycleTransition` (`§9.2`). |
+| `lasagna promote <dom> <phase>` | `--slice <id>`, `--dry-run`, `--walk`, `--approve`, `--sign`, `--sig <path>` | `containment`, `lifecycle-*`, `telemetry` | Validates `plan_promote`, enforces `approval_policy` & SLSA attestation signing, records `phase_anchors`, bumps `manifest.yaml` (`§9.2`). |
+| `lasagna demote <dom> <phase>` | `--slice <id>`, `--reason <text>`, `--soft [--cascade]` \| `--restore [--force]`, `--sign`, `--sig <path>` | `containment`, `lifecycle-*`, `telemetry` | Enforces `max(current, target)` approval, captures `pre_restore_diff_hash`, quarantines/restores domain or slice, refreshes `REPO_MAP.md`, and emits audited `LifecycleTransition` (`§9.2`). |
 | `lasagna contract-diff` | `--base <git-ref>` | `pipeline`, `rule-dag-purity`, `lifecycle-*` | Semantic AST diff on `contracts/<id>` detecting breaking API/type changes (`§5.4`). |
-| `lasagna ctx <dom>` | `--layer <L>`, `--tier <auto\|full\|sigs\|used>` | `ctx-bpe`, `ctx-*` | Packs Tier 2+3 context with tiered `depends_on` body/doc/symbol stripping (`[WP §6.1–6.2]`). |
+| `lasagna ctx <dom>` | `--slice <id>`, `--layer <L>`, `--tier <auto\|full\|sigs\|used>` | `ctx-bpe`, `ctx-*` | Packs Tier 2+3 context with tiered `depends_on` body/doc/symbol stripping (`[WP §6.1–6.2]`). |
 | `lasagna bloat` | `--top <N>` | `ctx-bpe` | Ranks domains/files by BPE token cost against `lasagna.yaml` caps. |
 | `lasagna sweep` | `--force --reason <text>`, `--scope <dom>`, `--session` | `containment` | Purges untracked residual debris and reverts session-dirty out-of-scope edits (`[WP §6.5]`). |
 | `lasagna baseline` | `init \| prune --reason <text>` | `pipeline`, `telemetry` | Initializes or trims `.lasagna/baseline.json` legacy tech-debt ratchet under `ToolingMutation` audit. |
@@ -457,7 +500,7 @@ Reserved kernel verbs cannot be overridden by plugins:
 Exposes all registered CLI commands dynamically through JSON-RPC tool definitions:
 * **Identity & Trace Binding:** Extracts `clientInfo.name` and `session_id` (tagged `auth_strength: UnverifiedClaim`) alongside OS `uid`/`ppid` and W3C `_meta.traceparent` into `ActorIdentity` (`kind: Agent`) and `TraceSpan` context.
 * **Build Isolation Binding:** Binds active `session_id` to `target/agent-<session_id>/` when `containment.isolation.mode: require-target-prefix` is active.
-* `lasagna_ctx`: Returns context slice with target write locks and token counts.
+* `lasagna_ctx`: Accepts `domain`, optional `slice`, `layer`, `tier`; returns packed context with write locks and token budget counts.
 * `lasagna_check`: Returns structured diagnostics and State Footer.
 * `lasagna_promote`: Executes gate check and updates manifest.
 * `lasagna_sweep`: Cleans out-of-scope debris within the active worktree.
@@ -470,17 +513,24 @@ All functions inside `domains/*/core/` and `plugins/*/core/` accept immutable `c
 
 ### 5.1 Topology & Whitelist Engine (`plugins/rule-topology/core`)
 * **Granular Layout Resolver:** Evaluates configured `layout` per layer (`flat` vs `dir`). Rejects mixed conventions within the same layer directory.
+* **Macro-Unit & Naming Resolver:** Enforces configured `topology.defaults` across all macro units (`domain`, `kernel`, `plugin`, `contract`, `app`, `platform`, `package`, `infra`), `naming.flat_pattern` (skipped when `enforce_flat_pattern: false`), `naming.fakes_dir` (populating `ParsedModule.is_fake_adapter`), `naming.test_tiers`, and `barrel_policy`.
+* **Unit-Root Whitelist:** Control metadata (`manifest.yaml`, `AGENT.md`), language resolver configs (`Cargo.toml`, `package.json`, `tsconfig.json`, `go.mod`, `pyproject.toml`), and unit entrypoints (`lib.rs`, `main.rs`, `bootstrap.rs`, `index.ts`) are whitelisted at every unit root.
+* **Auto-Mass Resolution:** When `manifest.layout` is omitted and unit LOC $< \texttt{min\_viable\_mass\_loc}$, resolves to `flat` without `ports/` prior to falling back to `topology.defaults`.
+* **Slice Layout Constraint:** Any layer targeted by `manifest.slices.<id>.paths` MUST use `dir` layout (`SLICE_REQUIRES_DIR_LAYOUT`, Exit `1`); `flat` layers always inherit `manifest.phase`.
 * **Extension & Layer Whitelist Resolver:** Enforces configured `topology.units` (enabling `plugins/*` only when declared) and per-unit `allowed_layers` (`[flow, core, ports, adapters, tests]` default; custom subsets such as `[core, assets, tests]` when configured).
+* **Unit Mass & Ceiling Guard:** Enforces `min_viable_mass_loc` (flat floor), `max_loc_per_unit`, and `max_files_per_layer`.
 * **Banned Stem Matcher:** Rejects file stems matching `utils`, `helpers`, `common`, `misc`, `shared`, `temp`, `scratch`, `debug`, or regex `.*(_v\d+|_old|_copy|\.bak)$`.
 * **Phase-Gated File Limits:** Evaluates `topology.file_limits` strictly on phase-unlocked layers: `0` files in `dir` mode emits `TOPOLOGY_EMPTY_LAYER`; `1` file in non-exempt `dir` layers (`min_exempt_layers: [ports, assets, tests]`) emits `TOPOLOGY_SINGLE_FILE_DIR` (warn in `P2–P6`, error in `P7` / `--strict`, recommending `flat`); exceeding `dir_layer.max` (`8`), `unit_impl_max` (`16`), `contract_max` (`6`), or `tests_max` (`20`) fails L1.
 * **Negative Invariants Guard & External Roots:** Verifies root `AGENTS.md` and every `AGENT.md` (mandatory on `kind: domain | kernel`, checked if present on `kind: plugin`) contain `containment.negative_invariants.anchor` (`## Negative Invariants`), and resolves `reachability.external_roots` sibling contract paths with canonical traversal guards.
-* **Codegen Exemption:** Paths matching `contracts/*/gen/**` are exempt from AST cyclomatic and token caps; verified solely by IDL checksum parity against `contracts/*/idl/**`.
+* **Codegen Exemption:** Paths matching `topology.exemptions.codegen.paths` are exempt from AST cyclomatic, token caps, and (when `bypass_depth: true`) `max_depth`; verified solely by IDL checksum parity against `contracts/*/idl/**`.
 
 ### 5.2 3-Tier Config & Pragma Resolver (`plugins/rule-topology/core`)
 Config precedence resolves deterministically from lowest to highest specificity:
 $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Domain } \texttt{manifest.yaml} \prec \text{Inline Pragma}$$
 * **Check vs. Parameter Reconciliation:** Parameter/output blocks (`token_budget`, `telemetry`, `containment.isolation`) deep-merge partial overrides over defaults and never silently disable check engines. Explicit `severity: off` overrides are rejected at `P7` and `--strict`.
 * **Declarative Layering Bans (`forbidden_targets`):** Evaluates `{ source, pattern, except, severity }` rules over import/config/doc paths prior to inline pragmas, eliminating per-file suppression clutter for declared architectural exceptions.
+* **`phase_overrides` Merge Semantics:** Merges by `PhaseId`: `approval` and `quarantine.min_upstream_phase` take `max`; `write_rules` takes stricter `WriteAccess`; `ast_rules`, `lexical_bans`, and `escalate_signed_if` take set union.
+* **Monotonic Tightening Law:** When `lifecycle.enforce_monotonic_tightening: true`, `lasagna.yaml#lifecycle.phase_overrides` and `manifest.yaml` overrides may only add restrictions, raise `min_phase`/`approval`, set `slice.phase <= manifest.phase` (with disjoint `paths`), or lower effective post-multiplier budgets (`manifest.token_budget.per_file <= base_cap * profile.token_multiplier`); relaxing invariants emits `CONFIG_RELAXATION_DENIED` (Exit `1`).
 * **Mandatory Pragma Reason & Expiry:** Inline suppressions (`// lasagna-ignore: <rule_id> (reason: <text>, until: P<n>)`) missing a non-empty `reason:` or expired/invalid `until:` target are rejected as `INVALID_PRAGMA` and do not suppress diagnostics.
 
 ### 5.3 DAG & Zombie Guillotine (`plugins/rule-dag-purity/core`)
@@ -498,8 +548,8 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 * **Contract Mode Verification:** Evaluates `contract_mode: owned` (`contracts/<id>` coverage) vs `contract_mode: consumer` (signature parity against `implements: contracts/<abi>`).
 
 ### 5.4 Lifecycle Schema Evaluator & Transitive `contract-diff` (`domains/pipeline/core` & `plugins/rule-dag-purity/core`)
-* **Schema-Driven Phase Evaluation:** Looks up `domain.manifest.phase` in cached `LifecycleSchema` (`§7.2`) and evaluates every `ScopedAstRule` (`NoFunctionBodies`, `StubOnlyWithSentinel`, `ZeroStubs`, `PureOnly`, `ZeroDeadExports`, etc.) + `lexical_bans` against `ParsedModule`s—zero hardcoded phase names in the evaluator.
-* **Mixed-Phase Quarantine:** Evaluates `PhaseSpec.quarantine` (`min_upstream_rank`, `allow_fake_fallback`) over `DomainGraph`. If an upstream dependency falls below `min_upstream_rank` without a valid binding in `manifest.quarantined_fakes`, emits `MIXED_PHASE_CONTAGION`.
+* **Schema-Driven Phase & Slice Evaluation:** Resolves effective `PhaseId` per file via `manifest.slices` (falling back to `manifest.phase`), looks up merged `LifecycleSchema` (`preset` + `phase_overrides` in `.lasagna/cache/lifecycle/`), and evaluates every `ScopedAstRule` + `lexical_bans` against `ParsedModule`s—zero hardcoded phase names in the evaluator. Rejects overlapping slice paths (`SLICE_PATH_CONFLICT`, Exit `1`).
+* **Intra-Domain & Cross-Domain Mixed-Phase Quarantine:** Resolves `PhaseSpec.quarantine.min_upstream_phase` to rank and evaluates `max(phase_rank, depends_on[i].min_phase)` over `DomainGraph`. Inside a domain, files at phase $P_a$ MUST NOT import slice files at phase $P_b < P_a$ unless routed through `naming.fakes_dir` or flagged port (`SLICE_PHASE_CONTAGION`, Exit `2`).
 * **Transitive `contract-diff`:** Given `base_exports` and `head_exports` from `contracts/<id>`:
   * Removed `ExportedSymbol` → **Breaking**.
   * Changed `normalized_sig_hash` or `transitive_type_hash` (upstream type mutation affecting signature ABI) when active `PhaseSpec` enforces `Locked` or `AdditiveContractOnly` → **Breaking** (`CONTRACT_DRIFT_DETECTED`).
@@ -508,7 +558,7 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 ### 5.5 Context & Token Engine (`plugins/ctx-bpe/core`)
 * **Normalized Token Cap & Early Warning:** Computes `effective_cap = base_cap * profile.token_multiplier` (`[WP §7.1]`). Emits a Layer 2 warning at `token_budget.warn_threshold` (`0.8`) and fails at `1.0` (`per_file` or `AGENT.md > 600` BPE tokens).
 * **Target & Dependency Assembly (`ctx`):**
-  1. **Target Domain:** Reads active layer files matching current phase. **Files marked `QuarantinedFuture` (from demoted phases) are unconditionally excluded.**
+  1. **Target Domain:** Reads active layer files matching current phase (or `--slice <id>` scope). **Files marked `QuarantinedFuture` or belonging to unrelated slices are unconditionally excluded.**
   2. **Contract Ingestion:** Ingests types and signatures from `contracts/<dep>/*` (and declared `reachability.external_roots` aliases) per `manifest.yaml` `depends_on`. Foreign domain implementation files are never read.
   3. **Tier Fallbacks:** If token count exceeds budget, strips unreferenced exported symbols (Tier B), then strips private implementations (Tier C). Semantic contract docstrings are preserved.
 * **Budget Overflow Gate:** If Tier C still exceeds `task_context_cap` (`12,000`), emits `TASK_CONTEXT_OVERFLOW` advising domain partitioning.
@@ -553,12 +603,12 @@ On a passing run (`Exit 0`), local `lasagna check` atomically refreshes `REPO_MA
 * **IR Store (`.lasagna/cache/modules/<blake3>.bin`):** Stores serialized `ParsedModule` (`§3.2`) via `bincode`. Cache key formula:
   $$K = \texttt{blake3}(\text{file\_bytes} \parallel \text{resolved\_domain\_config\_hash} \parallel \text{lang\_profile\_hash} \parallel \text{resolver\_configs\_hash} \parallel \text{external\_contracts\_hash} \parallel \text{plugin\_abi\_hash})$$
   Zero stale reads: changing a rule in `lasagna.yaml` or updating a `lang-*` plugin invalidates only affected domain cache keys.
-* **Compiled Lifecycle Schema (`.lasagna/cache/lifecycle/<preset_or_plugin_hash>.bin`):** Caches resolved preset or `LifecyclePlugin::describe()` output so L1–L3 and L6 read phase write-locks, `approval` parity, and AST rules in `<1ms` without spawning plugins.
+* **Compiled Lifecycle Schema (`.lasagna/cache/lifecycle/<blake3(preset_or_plugin_hash || phase_overrides)>.bin`):** Caches merged `LifecycleSchema` (`preset` + `phase_overrides`) so L1–L3 and L6 read phase write-locks, `approval` parity, and AST rules in `<1ms` without spawning plugins.
 * **Worktree Head Anchor:** Evaluates dirty paths strictly against the worktree start commit SHA.
 * **Legacy Baseline Ratchet (`.lasagna/baseline.json`):** Records existing topology/cycle/token violations in brownfield codebases. `lasagna check` passes existing baseline errors as technical debt, but immediately fails if net-new violations are introduced.
 * **Plugin Command Index (`.lasagna/plugins.idx`):** Pre-parsed registry of external `cmd-*` `CommandSpec` definitions (`§4.2`), keeping core startup under `3ms`.
 * **Map Fingerprint Cache (`.lasagna/cache/repo_map.blake3`):** Avoids rewriting unchanged `REPO_MAP.md` on warm `check` passes.
-* **Audit Ledger, Anchor & Attestations:** `.lasagna/audit/events.jsonl` (append-only BLAKE3 hash-chained store with rotation bridge headers), `.lasagna/audit/head.sig` (signed/anchored rolling tip hash preventing local truncation), and `.lasagna/attestations/<domain>-<phase>.intoto.jsonl` (git-tracked signed SLSA v1.0 provenance bundles protected by Layer 6 `hard_control_locks`).
+* **Audit Ledger, Anchor & Attestations:** `.lasagna/audit/events.jsonl` (append-only BLAKE3 hash-chained store with rotation bridge headers), `.lasagna/audit/head.sig` (signed/anchored rolling tip hash preventing local truncation), and `.lasagna/attestations/<domain>[.<slice>]-<phase>.intoto.jsonl` (git-tracked signed SLSA v1.0 provenance bundles protected by Layer 6 `hard_control_locks`).
 
 ### 6.4 Affected-Only Graph Pruning
 When `--base <git-ref>` or `--affected` is supplied (default in `lasagna ci` PR mode):
@@ -610,14 +660,15 @@ pub trait LifecyclePlugin {
     /// Custom semantic checks beyond declarative AstRuleKind rules (runs in L3/L5)
     fn evaluate_domain(&self, input: &LifecycleEvalInput) -> Vec<Diagnostic>;
     fn plan_promote(
-        &self, dom: &DomainState, target: &PhaseId, graph: &DomainGraph, snap: &WorkspaceSnapshot,
+        &self, dom: &DomainState, target: &PhaseId, opts: &PromoteOpts, graph: &DomainGraph, snap: &WorkspaceSnapshot,
     ) -> Result<TransitionPlan, Vec<Diagnostic>>;
     fn plan_demote(
         &self, dom: &DomainState, target: &PhaseId, opts: &DemoteOpts, graph: &DomainGraph, snap: &WorkspaceSnapshot,
     ) -> Result<DemotionPlan, Vec<Diagnostic>>;
     fn on_transitioned(&self, event: TransitionEvent) -> Result<(), PluginErr>;
 }
-pub struct DemoteOpts { pub mode: DemoteMode, pub reason: String, pub forced: bool }
+pub struct PromoteOpts { pub slice: Option<String>, pub walk: bool, pub approve: bool }
+pub struct DemoteOpts { pub slice: Option<String>, pub mode: DemoteMode, pub reason: String, pub forced: bool }
 pub trait ContextPlugin {
     fn serialize(&self, slice: &ContextSlice) -> Result<String, PluginErr>;
 }
@@ -638,15 +689,28 @@ pub struct LifecycleSchema {
     pub initial_phase: PhaseId,
     pub phases: Vec<PhaseSpec>,
 }
+pub enum ApprovalEscalationTrigger { ContractsChanged, SchemaChanged, PublicApiChanged }
+pub struct QuarantineSpec {
+    pub min_upstream_phase: Option<PhaseId>,
+    pub allow_fake_fallback: bool,
+}
+pub enum MountPolicy { Forbidden, DevFlagged, Staging, Production }
+pub struct CiPhasePlan {
+    pub l1_l6_scope: Vec<u8>,
+    pub test_globs: Vec<String>,
+    pub app_mount_policy: MountPolicy,
+    pub strict: bool,
+}
 pub struct PhaseSpec {
     pub id: PhaseId,
     pub rank: u32,
     pub allowed_next: Vec<PhaseId>,
     pub approval: ApprovalPolicy,                    // Agent | CiOrHuman | Signed
+    pub escalate_signed_if: Vec<ApprovalEscalationTrigger>, // ContractsChanged | SchemaChanged | PublicApiChanged
     pub write_rules: Vec<(LayerGlob, WriteAccess)>,  // Writable | AdditiveContractOnly | Locked | Forbidden
     pub ast_rules: Vec<(LayerGlob, AstRuleKind)>,    // Evaluated natively in Rayon L3 pass
     pub lexical_bans: Vec<(LayerGlob, Vec<String>)>,
-    pub quarantine: QuarantineSpec,                  // min_upstream_rank + allow_fake_fallback
+    pub quarantine: QuarantineSpec,
     pub ci_plan: CiPhasePlan,                        // L1–L6 scope, test_globs, app_mount_policy, strict
 }
 pub enum AstRuleKind {
@@ -677,7 +741,7 @@ Every active plugin traverses six deterministic states per invocation:
 ### 7.4 Default-Deny Capability Model
 Plugins carry zero implicit OS privileges. Permissions are granted strictly per hook class in `lasagna.lock`:
 
-| Hook Class | `fs:read` | `fs:write` | `exec` (Subprocess) | `net` |
+| Hook Class | `fs_read` | `fs_write` | `exec` (Subprocess) | `net` |
 |---|---|---|---|---|
 | `rule-*`, `ctx-*` | Workspace only | **Denied** | **Denied** | **Denied** |
 | `lang-*` | Workspace only | **Denied** | Compiler delegate only | **Denied** |
@@ -741,10 +805,10 @@ Emits canonical `P0–P7` bounds enforcing spatial call sequence (`contracts` �
 
 ### 9.2 Transactional `promote` / `demote` Flow
 1. Acquire `.lasagna/.lock` advisory lockfile (prevents concurrent state mutation).
-2. Load active `LifecyclePlugin`; invoke `plan_promote` (enforces `PhaseSpec.allowed_next` single-step or `--walk` sequence and `approval` policy) or `plan_demote`.
+2. Load active `LifecyclePlugin`; invoke `plan_promote` (enforces `PhaseSpec.allowed_next`, `approval` policy, and `slice_target <= manifest.phase`, else `SLICE_EXCEEDS_DOMAIN_PHASE` Exit `2`) or `plan_demote` (clamping/quarantining any `slices` above `target` on domain-wide demotion).
 3. Execute all verification layers and test globs returned in `TransitionPlan` / `DemotionPlan`. Abort on any diagnostic.
-4. For `ApprovalPolicy::Signed` promotions or demotions out of `require_signature_for_phases`, generate the SLSA v1.0 `in-toto` transition/revocation statement, sign via `--sign` or attach detached `--sig <path>`, verify signature via configured verifier (`cosign` | `gpg` | `ssh-keygen`), and persist `AttestationBundle` to `.lasagna/attestations/<domain>-<phase>.intoto.jsonl`.
-5. For `demote --restore`, compute `pre_restore_diff_hash` and pre-checkout `ArtifactRef`s before running `git checkout`. Record `phase_anchors.<current_phase>: <HEAD_sha>` inside `manifest.yaml` (or apply `--cascade` / `--restore` mutations).
+4. For `ApprovalPolicy::Signed` promotions or demotions out of `require_signature_for_phases`, generate the SLSA v1.0 `in-toto` transition/revocation statement, sign via `--sign` or attach detached `--sig <path>`, verify signature via configured verifier (`cosign` | `gpg` | `ssh-keygen`), and persist `AttestationBundle` to `.lasagna/attestations/<domain>[.<slice>]-<phase>.intoto.jsonl`.
+5. For `demote --restore`, compute `pre_restore_diff_hash` and pre-checkout `ArtifactRef`s before running `git checkout` (scoped to `slices.<id>.paths` when `--slice` is active). Record `phase_anchors.<current_phase>: <HEAD_sha>` (or `slices.<id>.phase_anchors.<current_phase>`) inside `manifest.yaml` and update target `phase`.
 6. Atomically write updated `domains/<dom>/manifest.yaml` (`write temp -> fsync -> rename`), emit `LifecycleTransition` (`Promote | DemoteSoft | DemoteRestore`) `AuditEvent`, and synchronously flush remote SIEM/OTLP.
 7. Regenerate `REPO_MAP.md` atomically, run `lasagna sync`, and invoke `LifecyclePlugin::on_transitioned`. Restore original `manifest.yaml` on failure and release `.lasagna/.lock`.
 

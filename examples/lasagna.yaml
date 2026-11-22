@@ -11,9 +11,11 @@ schema_version: 1
 topology:
   max_depth: 3                         # From unit root; exceeding triggers TOPOLOGY_DEPTH_EXCEEDED
   enforce_strict_whitelist: true       # Unmapped files fail Layer 1 immediately
-  min_viable_mass_loc: 500             # <500 LOC domains forced to `flat` w/o ports/
+  min_viable_mass_loc: 500             # When manifest.layout is omitted, <500 LOC defaults to `flat` w/o ports/
+  max_loc_per_unit: 8000               # Exceeding emits TOPOLOGY_SPLIT_REQUIRED
+  max_files_per_layer: 16              # Prevents bloated horizontal folders inside dir layers
   reject_empty_layers: true            # In `dir` mode, 0-file layer dirs emit TOPOLOGY_EMPTY_LAYER
-  allow_barrel_reexports: false        # Bans index.ts / __init__.py masking (except domain root)
+  barrel_policy: domain_root_only      # deny | domain_root_only | allow
 
   file_limits:                         # Phase-gated; evaluated only on layers unlocked by phase
     dir_layer:
@@ -28,21 +30,48 @@ topology:
     core: [apps, domains, contracts, platform, packages, infra]
     extensions: plugins                # Enables plugins/* (WP §3.1, ARCH §2.1)
 
+  naming:
+    flat_pattern: "{unit}.{layer}.{ext}"
+    fakes_dir: "adapters/fakes"
+    test_tiers:
+      smoke: "*.smoke.*"
+      flow: "*.flow.*"
+      unit: "*.unit.*"
+      prop: "*.prop.*"
+      integration: "*.integration.*"
+      e2e: "*.e2e.*"
+
   defaults:
     domain:
       allowed_layers: [flow, core, ports, adapters, tests]
       layout:                          # flat | dir per layer; mixing inside one layer fails L1
-        flow: flat                     # <domain>.flow.ts
-        core: dir                      # core/*.ts
-        ports: flat                    # <domain>.ports.ts
-        adapters: dir                  # adapters/*.ts
-        tests: dir                     # tests/*.unit.* / *.prop.* / *.integration.*
+        flow: flat
+        core: dir
+        ports: flat
+        adapters: dir
+        tests: dir
     kernel:
       allowed_layers: [flow, core, ports, adapters, tests]
       layout: dir
     plugin:
       allowed_layers: [core, assets, tests]
       layout: dir
+    contract:
+      allowed_layers: [idl, gen, tests]
+      layout: dir
+    app:
+      allowed_layers: [routes, workers, wiring, tests]
+      layout: flat
+    platform:
+      allowed_layers: [core, adapters, tests]
+      layout: dir
+    package:
+      allowed_layers: [core, tests]
+      layout: flat
+    infra:
+      allowed_layers: [manifests, charts, tests]
+      layout: flat
+      enforce_flat_pattern: false      # Permits Dockerfile, compose.yaml, *.tf directly under infra/
 
   banned_stems:
     - utils
@@ -59,7 +88,9 @@ topology:
     - "^.*\\.tmp$"
 
   exemptions:
-    codegen: ["contracts/*/gen/**"]    # Exempt from AST cyclomatic & token caps; verified by IDL parity
+    codegen:
+      paths: ["contracts/*/gen/**"]    # Exempt from depth, AST cyclomatic & token caps; IDL parity checked
+      bypass_depth: true
 
 # ------------------------------------------------------------------------------
 # 2. BPE TOKEN BUDGETS & CONTEXT PACKER (WP §6.2–6.3, ARCH §5.5)
@@ -92,7 +123,7 @@ ast_rules:
     scope_layer: core
     min_domains: 3
     min_ast_nodes: 15
-    action: warn_promote_p7_error      # Warning in P1–P6; Exit 4/Error in P7 / --strict
+    action: warn_until_schema_rule     # Warning until active PhaseSpec enables RuleOfThreeClones / --strict
 
   flow_constraints:
     max_cyclomatic: 4                  # Control-flow & port calls only; math/SQL/regex -> FLOW_PURITY_LEAK
@@ -116,7 +147,7 @@ ast_rules:
     max_stubs_per_file: 5              # Hard ceiling on loud stubs per file in P2–P3
     enforce_stub_until: true           # Expired `// stub-until: P<n>` -> Exit 4
     require_pragma_reason: true        # `// lasagna-ignore: RULE (reason: ..., until: P<n>)` -> INVALID_PRAGMA
-    require_pragma_until: true         # Rejects open-ended suppressions and any active pragma at P7
+    require_pragma_until: true         # Rejects open-ended suppressions and active pragmas under ZeroPragmas
 
   semantic_drift:                      # Fuzzy & synonym collision checks across contracts & manifests
     enabled: true
@@ -228,6 +259,16 @@ languages:
 lifecycle:
   plugin: lifecycle-sdd
   preset: sdd-8                        # sdd-8 | lean-4 | lib-3 | custom bundle
+  enforce_monotonic_tightening: true   # Overrides may tighten, never relax, preset/root invariants
+  allow_domain_slices: true            # Permits sub-domain feature phase ceilings in manifest.yaml
+  phase_overrides:                     # Sparse PhaseSpec deltas merged over active preset
+    P4:
+      escalate_signed_if: [ContractsChanged, SchemaChanged]
+    P5:
+      escalate_signed_if: [SchemaChanged]
+    P6:
+      quarantine:
+        min_upstream_phase: P6
 
 # ------------------------------------------------------------------------------
 # 7. CONTAINMENT, HARNESS SYNC & SWEEP (WP §6.5, ARCH §8.1–8.3)

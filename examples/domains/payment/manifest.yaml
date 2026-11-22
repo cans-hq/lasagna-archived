@@ -6,7 +6,7 @@ contract_mode: owned
 phase: P4
 
 allowed_layers: [flow, core, ports, adapters, tests]
-layout: { flow: flat, core: dir, ports: flat, adapters: dir, tests: dir }
+layout: { flow: dir, core: dir, ports: flat, adapters: dir, tests: dir }
 reachability: { discovery: static }
 
 owns: [payment-lifecycle, ledger-entries]
@@ -21,11 +21,21 @@ owns_env: ["PAYMENT_GATEWAY_KEY", "PAYMENT_TIMEOUT_MS"]
 depends_on:
   - contract_id: contracts.identity
     pinned_abi_hash: "8f3c91a0d4e27b55c9120e4a1f882c01b3d9e0f4412a87c6509b1e2d3f4a5b6c"
+    min_phase: P5
   - contract_id: contracts.billing
     pinned_abi_hash: "2a71d0e89c4410f3b8e21a6d9c5f03e14b7a8c9d0e1f2a3b4c5d6e7f8a9b0c1d"
+    min_phase: P2
 
 quarantined_fakes:
   contracts.billing: adapters/fakes/billing_fake.rs
+
+slices:
+  refund:
+    phase: P2
+    paths: ["flow/refund.rs", "core/refund.rs", "tests/refund.smoke.rs"]
+    phase_anchors:
+      P1: "b7c8d9e"
+      P2: "e1f2a3b"
 
 phase_anchors:
   P0: "a1b2c3d"
@@ -33,5 +43,5 @@ phase_anchors:
   P2: "9a4f1c2"
   P3: "c8d9e0f"
 
-budgets:
-  per_file: 3500
+token_budget:
+  per_file: 3500                       # Effective post-multiplier cap (<= 3000 * 1.4 = 4200)
