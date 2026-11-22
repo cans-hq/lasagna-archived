@@ -81,10 +81,10 @@ The key words **MUST**, **MUST NOT**, **REQUIRED**, and **SHOULD** in this speci
 
 To prevent architectural decay, the following patterns are unconditionally forbidden:
 
-* **NO Cross-Domain Imports:** Domain `A` **MUST NOT** import anything from `domains/B/*`. Inter-domain communication targets only independent `contracts/B/*` packages.
+* **NO Cross-Unit Imports:** `domains/A` **MUST NOT** import `domains/B/*`, and `plugins/A` **MUST NOT** import `plugins/B/*` or `domains/*`. Inter-unit couplings target only independent `contracts/*` or `packages/*`.
 * **NO Framework Leakage in Core:** `core/` **MUST NOT** import web frameworks, ORMs, HTTP clients, filesystem APIs, or environment readers.
 * **NO Impure Inversion in Core:** `core/` functions **MUST NOT** accept closures, mutable references to external state, or interface/trait-object ports. `core/` processes pure value data only.
-* **NO Dumping-Ground Files:** Generic catch-all filenames (`utils.*`, `helpers.*`, `common.*`, `misc.*`, `shared.*`) **MUST NOT** exist inside domains or packages.
+* **NO Dumping-Ground Files:** Generic catch-all filenames (`utils.*`, `helpers.*`, `common.*`, `misc.*`, `shared.*`) **MUST NOT** exist inside domains, plugins, or packages.
 * **NO Barrel-File Masking:** Re-export index files (`index.ts`, `__init__.py` re-exports) **SHOULD NOT** obscure direct module paths from `rg`/grep traversal, except as explicit public domain entry points.
 * **NO Unmapped / Orphan Files:** Files outside the declared LASAGNA topology or unreferenced by any valid entry point/test **MUST NOT** persist in the repository.
 * **NO Premature Logic in Early Phases:** Business branching, persistence calls, or concrete runtime side effects **MUST NOT** exist inside domains whose `manifest.yaml` phase is `P0`, `P1`, or `P2`.
@@ -96,7 +96,7 @@ To prevent architectural decay, the following patterns are unconditionally forbi
 LASAGNA enforces a strict **whitelist-only filesystem topology**. Any file residing outside declared spatial units is treated as an architectural violation.
 
 ### 3.1 Macro-Unit Classification
-A repository MUST be partitioned into at most five top-level unit classes:
+A repository MUST be partitioned into five core top-level unit classes, plus an optional extension unit class (`plugins/*` or `extensions/*`) when explicitly declared in `lasagna.yaml`:
 
 ```text
 repo/
@@ -107,6 +107,7 @@ repo/
 ├── apps/                # Delivery Units (Composition roots)
 ├── domains/             # Business Units (Bounded contexts)
 ├── contracts/           # Independent Contract Packages (Public IDLs, ADTs, Interfaces, Constants, Tests)
+├── plugins/             # Optional Extension Units (Declared in lasagna.yaml topology.units.extensions)
 ├── platform/            # Technical Units (Observability, security, config)
 └── packages/            # Technical Units (Zero-logic primitives & IDLs)
 ```
@@ -116,11 +117,12 @@ repo/
 | `apps/*` | Runtime entry points (HTTP, CLI, Worker, UI) & dependency wiring. | Independently deployable. | **None** (wiring & delivery only). |
 | `domains/*` | Single bounded business context, invariants, and data schema. | Independently buildable & testable. | **Yes** (100% localized here). |
 | `contracts/*` | Public IDLs, behavioral contract test suites, DTOs, events, error unions, domain constants. | Independently versioned package/crate. | **None** (declarations and contract-tests only). |
+| `plugins/*` | Optional self-contained extensions implementing `contracts/*` ABIs (`topology.units.extensions`). | Independently buildable/loadable; zero cross-plugin edges. | Extension-scoped logic only. |
 | `platform/*` | Cross-cutting infrastructure (logging, telemetry, auth middleware). | Shared technical package. | **None** (infrastructure mechanics only). |
 | `packages/*` | Pure generic primitives (`Result`, `Money`), cross-language IDLs, technical utilities. | Versioned internal package. | **None** (zero business domain rules). |
 
 ### 3.2 Micro-Layer Classification (Intra-Domain)
-Every domain under `domains/<name>/` MUST organize code exclusively into these five horizontal layers. Unused layers MUST be omitted—empty directories are forbidden.
+By default, every domain under `domains/<name>/` MUST organize code exclusively into the five horizontal layers below. Unused layers MUST be omitted—empty directories are forbidden. Units configured with `kind: plugin` or explicit `allowed_layers` in `lasagna.yaml` / `manifest.yaml` MAY restrict active layers (e.g., `[core, assets, tests]`) where `assets/` holds static grammars, schemas, or templates.
 
 | Layer | Responsibility | Allowed Contents | Prohibited Contents |
 |---|---|---|---|
@@ -159,7 +161,17 @@ Structural topology is explicitly configurable per layer via the 3-tier cascade 
 * **Minimum Viable Mass:** Domains with total volume `< 500` LOC MUST default to `flat` layout with zero `ports/` directories until external I/O boundaries require isolation.
 * **`flat`:** Suffix-scoped files at domain root (`<dom>.flow.ts`, `<dom>.core.ts`, `<dom>.adapter.ts`).
 * **`dir`:** Dedicated layer subdirectories (`flow/*.ts`, `core/*.ts`, `adapters/*.ts`).
-* **Mixed Chaos Banned:** A layer configured as `dir` MUST NOT contain root-level suffixed files, and vice versa. Depth remains $\le 3$ levels from domain root.
+* **Mixed Chaos Banned:** A layer configured as `dir` MUST NOT contain root-level suffixed files, and vice versa. Depth remains $\le 3$ levels from unit root.
+
+### 3.5 Granular Unit & Extensibility Configuration
+Architectural topology is configurable per macro-unit or individual unit via the 3-tier cascade (`lasagna.yaml` → `manifest.yaml`), preserving zero overhead for standard domain repositories:
+* **`unit_kind` (`domain` | `kernel` | `plugin`):** Defaults to `domain`. Controls default layer constraints and ABI binding rules.
+* **`contract_mode` (`owned` | `consumer`):**
+  * `owned` *(default for `domains/*`)*: Unit authors `contracts/<id>/*` at `P1`.
+  * `consumer` *(default for `plugins/*`)*: Unit binds `implements: contracts/<abi>` and verifies parity against the shared ABI contract at `P1` without authoring a redundant per-unit contract package.
+* **`reachability.discovery` (`static` | `dynamic` | `hybrid`):**
+  * `static` *(default)*: Unit files must be reachable via static imports from `apps/*`, `contracts/*`, or `tests/*`.
+  * `dynamic` | `hybrid`: Unit `manifest.yaml` `reachability.entrypoint` serves as a valid BFS reachability root for dynamically loaded/registered units.
 
 ---
 
@@ -172,7 +184,8 @@ All internal imports MUST satisfy a strict acyclic dependency graph:
   apps/* (Composition Root: DI + Mounts)
     ├──▶ contracts/*
     ├──▶ domains/*/flow
-    └──▶ domains/*/adapters (implements ports)
+    ├──▶ domains/*/adapters (implements ports)
+    └──▶ plugins/* (static registration, when enabled)
             │
             ▼
   domains/A/flow ──▶ domains/A/core 
@@ -185,7 +198,7 @@ All internal imports MUST satisfy a strict acyclic dependency graph:
 ```
 
 * **Zero Cycles:** Circular dependencies between domains or intra-domain layers MUST fail static validation.
-* **Cross-Domain Isolation:** `domains/A` MUST NOT import `domains/B/*`. Inter-domain couplings MUST reference independent top-level `contracts/B/*`.
+* **Cross-Unit Isolation:** `domains/A` MUST NOT import `domains/B/*`, and `plugins/A` MUST NOT import `plugins/B/*` or `domains/*`. Inter-unit couplings MUST reference independent top-level `contracts/*` or `packages/*`.
 * **Pure Values at Core Boundary:** Functions in `core/` MUST receive pure data and return pure data. Inversion via ports/traits occurs strictly at `flow/`.
 
 ### 4.2 Functional Core, Imperative Shell
@@ -257,7 +270,7 @@ In multi-agent monorepos, mature domains (`P5+`) coexist with nascent domains (`
 * `apps/*` production entry points MUST ONLY mount domains at `P6+`.
 
 ### 5.7 Contract Drift & Controlled Evolution
-* **1:1 Contract Coverage:** Every public operation declared in `contracts/<id>` MUST map to a concrete `flow/` handler at `P3+` and adapter binding at `P5+`.
+* **1:1 Contract Coverage:** Under `contract_mode: owned`, every public operation declared in `contracts/<id>` MUST map to a concrete `flow/` handler at `P3+` and adapter binding at `P5+`. Under `contract_mode: consumer`, the unit MUST implement all required hooks of its declared `implements: contracts/<abi>` target.
 * **Breaking Change Protocol:** Modifying a locked `contracts/<id>` file at `P2+` triggers semantic `contract-diff`. Additive changes require `--allow-contract-change`; breaking changes require new major packages (`contracts/<id>-v2`) or cascading demotion (`demote --cascade`).
 * **Branch-Safe Rollback:** Phase transitions record commit SHAs in `manifest.yaml` `phase_anchors` so `demote --restore` operates deterministically per branch and worktree without global mutable tags.
 
@@ -309,7 +322,7 @@ Markdown instructions do not stop an agent from mutating files during error reco
 
 * **Mandatory Worktree Fencing:** Agents MUST operate inside ephemeral `git worktree` branches rooted at immutable commit SHAs.
 * **Phase-Aware Sweeper:** `lasagna sweep` inspects working tree diffs against the base commit SHA. Files mutated outside declared `--scope` or violating active `write_rules` are reverted immediately.
-* **Zombie & Orphan Pruning:** Static graph analysis from entry points (`apps/`, `contracts/*`, `tests/`) MUST flag any file in `flow/`, `core/`, or `adapters/` with **zero inbound references** as a residual zombie and block completion.
+* **Zombie & Orphan Pruning:** Static graph analysis from entry points (`apps/`, `contracts/*`, `tests/`, plus `manifest.yaml#reachability.entrypoint` for `dynamic`/`hybrid` units) MUST flag any unreferenced implementation file in `flow/`, `core/`, `adapters/`, or `plugins/` as a residual zombie and block completion.
 * **Residual Debris Sweeping:** Filenames matching transient patterns (`*temp*`, `*debug*`, `*_v2*`, `*_old*`, `*_copy*`, `*.bak`, `scratch*`) and untracked artifacts in `git status --porcelain` MUST be rejected or auto-purged prior to commit.
 
 ---
@@ -389,7 +402,7 @@ The enforcement engine MUST execute checks in **fail-fast latency order**, termi
 
 ### 8.4 Bridge to Implementation (`lasagna-cli.architecture.md`)
 To translate this whitepaper into tooling without recreating config bloat or slow plugin ecosystems, `lasagna-cli` MUST adhere to three implementation contracts:
-1. **Lifecycle-Agnostic Microkernel, Plugin-First Governance:** Structural topology, AST extraction, DAG solving, BPE budgeting, and post-execution git containment execute natively in the core binary. Languages, lifecycle state machines (`LifecyclePlugin` with built-in `P0–P7` plugin), custom rules, context formatters, and harness syncers bind exclusively through the plugin ABI using **WASM** (fast path) or **Batch JSON-RPC over stdio** (heavy path), compiled into cached schemas for sub-10ms hot-path enforcement.
+1. **Plugin-First Microkernel:** Workspace snapshotting, CST parsing/caching, capability sandboxing, L1–L6 orchestration, and git containment execute in the microkernel. Languages (`lang-*`), lifecycle state machines (`lifecycle-*`), architectural rules (`rule-*`), context packers (`ctx-*`), harness syncers (`sync-*`), and scaffolders (`cmd-*`) bind exclusively through the plugin ABI (with built-in defaults statically linked and third-party extensions executed via **WASM** or **Batch JSON-RPC over stdio**), compiled into cached schemas for sub-10ms hot-path enforcement.
 2. **3-Tier Config Cascade:** Zero-config opinionated defaults out of the box → Global/Profile overrides (`lasagna.yaml`) → Domain overrides (`manifest.yaml`) → Mandatory `reason:` inline pragmas.
 3. **Single Source of CI Truth:** Local agent loops (`lasagna check`) and remote CI (`lasagna ci --strict`) MUST execute the exact same verification binary.
 
