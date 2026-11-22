@@ -1,0 +1,25 @@
+# lasagna.lock (Managed exclusively by `lasagna plugin`)
+abi_version: "1.0.0"
+plugins:
+  - id: rule-sql-lint
+    source: "registry:lasagna-plugins/sql-lint@1.2.0"
+    runtime: wasm
+    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    hooks: [RulePlugin]
+    capabilities:
+      fs_read: ["domains/**/adapters/**"]
+      fs_write: []
+      exec: []
+      net: false
+
+  - id: cmd-openapi-gen
+    source: "local:./platform/plugins/openapi-gen"
+    runtime: stdio
+    binary: lasagna-plugin-openapi-gen
+    sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    hooks: [CommandPlugin]
+    capabilities:
+      fs_read: ["contracts/**"]
+      fs_write: ["contracts/**/idl/**"]
+      exec: ["spectral"]
+      net: false
