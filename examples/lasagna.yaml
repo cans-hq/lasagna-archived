@@ -104,7 +104,8 @@ ast_rules:
     reject_dummy_returns: true         # return true / return [] in stubs -> Exit 4
     require_loud_sentinels: true       # todo!(), unimplemented!(), NotImplementedError
     enforce_stub_until: true           # Expired `// stub-until: P<n>` -> Exit 4
-    require_pragma_reason: true        # `// lasagna-ignore: RULE (reason: ...)` -> INVALID_PRAGMA if empty
+    require_pragma_reason: true        # `// lasagna-ignore: RULE (reason: ..., until: P<n>)` -> INVALID_PRAGMA
+    require_pragma_until: true         # Rejects open-ended suppressions and any active pragma at P7
 
 # ------------------------------------------------------------------------------
 # 4. NAMESPACE ISOLATION & REACHABILITY (WP §4.3, ARCH §5.3)
@@ -202,157 +203,19 @@ languages:
 # ------------------------------------------------------------------------------
 lifecycle:
   plugin: lifecycle-sdd
-  initial_phase: P0
-
-  phases:
-    - id: P0
-      rank: 0
-      name: "Discovery"
-      allowed_next: [P1]
-      approval: Agent
-      write_rules:
-        - { glob: "manifest.yaml", access: Writable }
-        - { glob: "AGENT.md", access: Writable }
-        - { glob: "**/*.{ts,tsx,rs,go,py}", access: Forbidden }
-      ast_rules:
-        - { glob: "**", rule: ZeroCrossDomainImports }
-        - { glob: "**", rule: EnforceNamespaceOwnership }
-      quarantine: { min_upstream_rank: 0, allow_fake_fallback: false }
-      ci_plan: { scope: [L1, L2], test_globs: [], app_mount_policy: Forbidden, strict: false }
-
-    - id: P1
-      rank: 1
-      name: "Contract"
-      allowed_next: [P2, P0]
-      approval: Agent
-      write_rules:
-        - { glob: "contracts/**", access: Writable }
-        - { glob: "domains/**", access: Forbidden }
-        - { glob: "apps/**", access: Forbidden }
-      ast_rules:
-        - { glob: "contracts/**", rule: NoFunctionBodies }
-        - { glob: "contracts/**", rule: NoBranchingOrDefaults }
-        - { glob: "contracts/**", rule: NoUntypedEscapeHatches }
-      quarantine: { min_upstream_rank: 1, allow_fake_fallback: false }
-      ci_plan: { scope: [L1, L2, L3, L4], test_globs: [], app_mount_policy: Forbidden, strict: false }
-
-    - id: P2
-      rank: 2
-      name: "System Skeleton"
-      allowed_next: [P3, P1]
-      approval: Agent
-      write_rules:
-        - { glob: "contracts/**", access: AdditiveContractOnly }
-        - { glob: "domains/**/ports/**", access: Writable }
-        - { glob: "domains/**/flow/**", access: Writable }
-        - { glob: "domains/**/core/**", access: Writable }
-        - { glob: "domains/**/adapters/fakes/**", access: Writable }
-        - { glob: "domains/**/adapters/**/!(*fake*)*", access: Forbidden }
-        - { glob: "apps/**/mounts/**", access: Writable }
-      ast_rules:
-        - { glob: "domains/**/flow/**", rule: StubOnlyWithSentinel }
-        - { glob: "domains/**/core/**", rule: StubOnlyWithSentinel }
-        - { glob: "domains/**/adapters/fakes/**", rule: NoExternalIo }
-        - { glob: "**", rule: NoSilentSlop }
-      quarantine: { min_upstream_rank: 1, allow_fake_fallback: true }
-      ci_plan: { scope: [L1, L2, L3, L4, L5], test_globs: ["**/*.smoke.*"], app_mount_policy: DevFlagged, strict: false }
-
-    - id: P3
-      rank: 3
-      name: "Flow Orchestration"
-      allowed_next: [P4, P2]
-      approval: Agent
-      write_rules:
-        - { glob: "contracts/**", access: Locked }
-        - { glob: "domains/**/flow/**", access: Writable }
-        - { glob: "domains/**/ports/**", access: Writable }
-        - { glob: "domains/**/core/**", access: Locked }
-        - { glob: "domains/**/adapters/**/!(*fake*)*", access: Forbidden }
-      ast_rules:
-        - { glob: "domains/**/flow/**", rule: ZeroStubs }
-        - { glob: "domains/**/flow/**", rule: { MaxFlowCyclomatic: 4 } }
-        - { glob: "domains/**/flow/**", rule: ZeroCrossDomainImports }
-        - { glob: "domains/**/core/**", rule: StubOnlyWithSentinel }
-      quarantine: { min_upstream_rank: 1, allow_fake_fallback: true }
-      ci_plan: { scope: [L1, L2, L3, L4, L5], test_globs: ["**/*.flow.*"], app_mount_policy: DevFlagged, strict: false }
-
-    - id: P4
-      rank: 4
-      name: "Pure Core"
-      allowed_next: [P5, P3]
-      approval: Agent
-      write_rules:
-        - { glob: "contracts/**", access: Locked }
-        - { glob: "domains/**/flow/**", access: Locked }
-        - { glob: "domains/**/core/**", access: Writable }
-        - { glob: "domains/**/tests/**/*.unit.*", access: Writable }
-        - { glob: "domains/**/tests/**/*.prop.*", access: Writable }
-        - { glob: "domains/**/adapters/**/!(*fake*)*", access: Forbidden }
-      ast_rules:
-        - { glob: "domains/**/core/**", rule: ZeroStubs }
-        - { glob: "domains/**/core/**", rule: PureOnly }
-        - { glob: "domains/**/core/**", rule: RequirePureValueSignatures }
-        - { glob: "domains/**/core/**", rule: NoInfraAnnotations }
-      quarantine: { min_upstream_rank: 1, allow_fake_fallback: true }
-      ci_plan: { scope: [L1, L2, L3, L4, L5], test_globs: ["**/*.unit.*", "**/*.prop.*"], app_mount_policy: DevFlagged, strict: false }
-
-    - id: P5
-      rank: 5
-      name: "Adapters"
-      allowed_next: [P6, P4]
-      approval: CiOrHuman                # Blocks autonomous local self-certification to P5+
-      write_rules:
-        - { glob: "contracts/**", access: Locked }
-        - { glob: "domains/**/flow/**", access: Locked }
-        - { glob: "domains/**/core/**", access: Locked }
-        - { glob: "domains/**/adapters/**", access: Writable }
-        - { glob: "domains/**/tests/**/*.integration.*", access: Writable }
-      ast_rules:
-        - { glob: "domains/**/adapters/**", rule: EnforceNamespaceOwnership }
-        - { glob: "domains/**/adapters/**", rule: RequireBehavioralContractPass }
-      quarantine: { min_upstream_rank: 4, allow_fake_fallback: false }
-      ci_plan: { scope: [L1, L2, L3, L4, L5], test_globs: ["contracts/*/tests/**", "**/*.integration.*"], app_mount_policy: Staging, strict: false }
-
-    - id: P6
-      rank: 6
-      name: "Live Cutover"
-      allowed_next: [P7, P5]
-      approval: CiOrHuman
-      write_rules:
-        - { glob: "contracts/**", access: Locked }
-        - { glob: "domains/**", access: Locked }
-        - { glob: "apps/**/mounts/**", access: Writable }
-        - { glob: "domains/**/tests/**/*.e2e.*", access: Writable }
-      ast_rules:
-        - { glob: "domains/**", rule: RequireReachabilityBfs }
-      quarantine: { min_upstream_rank: 5, allow_fake_fallback: false }
-      ci_plan: { scope: [L1, L2, L3, L4, L5, L6], test_globs: ["**/*.e2e.*"], app_mount_policy: Production, strict: false }
-
-    - id: P7
-      rank: 7
-      name: "Hardening"
-      allowed_next: []
-      approval: Signed
-      write_rules:
-        - { glob: "contracts/**", access: Locked }
-        - { glob: "domains/**", access: Locked }
-      ast_rules:
-        - { glob: "domains/**/core/**", rule: RuleOfThreeClones }
-        - { glob: "**", rule: ZeroDeadExports }
-        - { glob: "**", rule: ZeroUnusedDeps }
-      quarantine: { min_upstream_rank: 5, allow_fake_fallback: false }
-      ci_plan: { scope: [L1, L2, L3, L4, L5, L6], test_globs: ["**/*.bench.*"], app_mount_policy: Production, strict: true }
+  preset: sdd-8                        # sdd-8 | lean-4 | lib-3 | custom bundle
 
 # ------------------------------------------------------------------------------
 # 7. CONTAINMENT, HARNESS SYNC & SWEEP (WP §6.5, ARCH §8.1–8.3)
 # ------------------------------------------------------------------------------
 containment:
   worktree_fencing: true
-  hard_control_locks:                  # Modified strictly via init/promote/demote; else Exit 6
+  hard_control_locks:                  # Modified strictly via kernel commands; else Exit 6
     - ".git/**"
     - ".lasagna/**"
     - "lasagna.yaml"
     - "lasagna.lock"
+    - "REPO_MAP.md"
     - "**/manifest.yaml"
 
   sync:
@@ -446,11 +309,13 @@ telemetry:
 
   redaction:
     enabled: true
-    scrub_env_keys_from_manifests: true
+    scrub_all_domain_envs: true
+    scrub_secret_patterns: true        # DSNs, private keys, AWS/GitHub/JWT/Bearer tokens
     entropy_threshold: 4.5
 
   audit_ledger:
     local_path: .lasagna/audit/events.jsonl
+    checkpoint_sig: .lasagna/audit/head.sig
     hash_chain: blake3                 # prev_event_hash -> event_hash integrity chain
     max_file_mb: 50
     rotate_keep: 10
@@ -467,6 +332,12 @@ telemetry:
       format: ocsf-jsonl               # ocsf-jsonl | cef | syslog-rfc5424
       sink: "${LASAGNA_SIEM_SINK}"     # https://... | syslog+tls://...
       emit_on_exit_codes: [2, 3, 4, 6, 7]
+      emit_on_categories:
+        - LifecycleTransition
+        - ContainmentViolation
+        - SupplyChainChange
+        - PragmaOverride
+        - ContractOverride
     attestation:
       format: slsa-v1-intoto
       output_dir: .lasagna/attestations/

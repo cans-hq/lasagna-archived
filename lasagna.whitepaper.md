@@ -135,7 +135,7 @@ By default, every domain under `domains/<name>/` MUST organize code exclusively 
 ### 3.3 Control-Plane Artifacts
 To enable stateless AI execution without conversational history, control metadata MUST be co-located:
 
-* **`REPO_MAP.md` (Root):** Machine-generated summary of all domains, current phases, and public exports.
+* **`REPO_MAP.md` (Root):** Kernel-locked summary of all domains, current phases, and public exports; automatically regenerated on `lasagna check` pass locally and verified byte-identical in CI.
 * **`AGENT.md` (Domain):** Hard-capped ($\le 600$ tokens) operational constraints, domain invariants, and local verification commands. MUST NOT duplicate code signatures.
 * **`manifest.yaml` (Domain):** Machine-readable state declaration:
   ```yaml
@@ -251,12 +251,13 @@ Phases act as strict spatial floors AND ceilings. Writing code reserved for futu
 ### 5.3 Progressive Stubbing Laws
 1. **Loud Sentinels Mandatory:** Stubs MUST panic or return explicit typed sentinels (`todo!()`, `unimplemented!()`, `throw new NotImplementedError()`, `Err(NotImplemented)`).
 2. **Silent Slop Banned:** Empty catch blocks, mock returns (`return true`, `return []`), and default payloads pretending completion trigger immediate failure (`NO_SILENT_SLOP`).
-3. **Phase-Bound Pragmas:** Transient loud stubs MUST declare target burn-down phase: `// stub-until: P4`. Compiling past target phase triggers immediate build failure.
+3. **Phase-Bound Pragmas & Expiration:** Transient loud stubs MUST declare `// stub-until: P<n>`, and inline suppressions MUST declare `// lasagna-ignore: <rule> (reason: <text>, until: P<n>)`. Compiling past target phase or reaching `P7` with any active pragma fails verification (`ZeroPragmas`).
 
 ### 5.4 Demotion & Containment
 Demoting a domain to $P_k$ enforces immediate spatial containment:
 * Artifacts belonging to phases $> P_k$ are marked `QuarantinedFuture`.
 * Quarantined files are excluded from `lasagna ctx` serialization and test runs.
+* Every demotion MUST declare an explicit `--reason`, enforce `max(current_phase.approval, target_phase.approval)`, capture pre-restore BLAKE3 diff hashes before destructive checkout, and emit a tamper-chained `AuditEvent` (plus `Signed` revocation attestation when leaving `Signed` phases).
 * Re-promotion requires running the full progressive verification chain from $P_k$ upward.
 
 ### 5.5 Progressive Green CI
@@ -394,26 +395,26 @@ The enforcement engine MUST execute checks in **fail-fast latency order**, termi
 | Order | Layer | Mechanism | Latency Target | Enforced Invariants |
 |---|---|---|---|---|
 | **1** | **Structural** | Filesystem & YAML scan | `< 5 ms` | Whitelist topology, depth $\le 3$, `manifest.yaml` schema, no empty layers or banned filenames. |
-| **2** | **Lexical & Token** | BPE Tokenizer + Regex | `< 15 ms` | Token caps; `NoSilentSlop` AST inspection; expired `// stub-until` sentinels. |
+| **2** | **Lexical & Token** | BPE Tokenizer + Regex | `< 15 ms` | Token caps; `NoSilentSlop` AST inspection; expired `// stub-until` sentinels and `// lasagna-ignore` pragmas. |
 | **3** | **Syntactic (AST)** | Native Tree-sitter | `< 50 ms` | DAG cycles, zero cross-domain imports, clone detection, phase ceilings, namespace ownership. |
 | **4** | **Semantic & Purity** | Compiler Delegate + AST | `1–5 s` | Native compiler pass (`tsc`/`cargo`/`go vet`/`mypy`) + AST purity checks in `core/`. |
 | **5** | **Behavioral** | Graph & Contract Tests | `2–15 s` | Behavioral contract test suites, reachability BFS, phase-gated integration suites. |
-| **6** | **Diff & Scope** | Git Head Inspection | `< 15 ms` | Git diff verification against base commit; control-plane & audit-ledger lock enforcement; pre-sweep forensic hashing; residual file cleanup. |
+| **6** | **Diff & Scope** | Git Head Inspection | `< 15 ms` | Git diff verification against base commit; control-plane, `REPO_MAP.md`, and audit-ledger lock enforcement; pre-sweep forensic hashing; residual file cleanup. |
 
 ### 8.4 Bridge to Implementation (`lasagna-cli.architecture.md`)
 To translate this whitepaper into tooling without recreating config bloat or slow plugin ecosystems, `lasagna-cli` MUST adhere to three implementation contracts:
 1. **Plugin-First Microkernel:** Workspace snapshotting, CST parsing/caching, capability sandboxing, L1–L6 orchestration, git containment, and redacted governance observability/attestation execute in the microkernel. Languages (`lang-*`), lifecycle state machines (`lifecycle-*`), architectural rules (`rule-*`), context packers (`ctx-*`), harness syncers (`sync-*`), and scaffolders (`cmd-*`) bind exclusively through the plugin ABI (with built-in defaults statically linked and third-party extensions executed via **WASM** or **Batch JSON-RPC over stdio**), compiled into cached schemas for sub-10ms hot-path enforcement.
-2. **3-Tier Config Cascade:** Zero-config opinionated defaults out of the box → Global/Profile overrides (`lasagna.yaml`) → Domain overrides (`manifest.yaml`) → Mandatory `reason:` inline pragmas.
+2. **3-Tier Config Cascade & Presets:** Named topology/lifecycle presets (`sdd-8`, `lean-4`, `lib-3`, or custom packs) keep `lasagna.yaml` compact → Global overrides (`lasagna.yaml`) → Domain overrides (`manifest.yaml`) → Expiring `reason:`/`until:` inline pragmas.
 3. **Single Source of CI Truth:** Local agent loops (`lasagna check`) and remote CI (`lasagna ci --strict`) MUST execute the exact same verification binary.
 
 ### 8.5 Governance Observability, Auditability & Cryptographic Attestation
 Zero-runtime governance requires full auditability of the enforcement kernel without injecting telemetry dependencies into production target binaries:
 
 1. **Standardized Ingestion Parity:** Governance executions MUST export traces via **OpenTelemetry (OTLP)**, security/containment events via **OCSF** (or RFC 5424 Syslog), and static findings via **SARIF 2.1.0** mapped to compliance taxonomies (`CWE`, `SOC2`, `ISO27001`).
-2. **Tamper-Evident Pre-Sweep Forensics:** Local audit logs MUST maintain a cryptographic hash chain (`BLAKE3`). Containment sweeps MUST hash and record violating diffs prior to reverting working tree state, streaming high-severity denials synchronously to out-of-band SIEM sinks.
-3. **Explicit Override Accounting:** Every inline suppression (`// lasagna-ignore`) MUST emit a structured risk-acceptance audit record; silent rule bypasses are prohibited.
-4. **Secret Redaction Boundary:** Audit and trace exporters MUST scrub environment keys and high-entropy credentials prior to serialization.
-5. **Cryptographic Phase Provenance:** Lifecycle gates requiring `Signed` approval (e.g., `P7`) MUST produce verified **SLSA v1.0 / in-toto** provenance attestations binding verified commit SHAs, lockfile digests, and passing L1–L6 checks.
+2. **Tamper-Anchored Forensics:** Local audit logs MUST maintain a `BLAKE3` hash chain anchored by a signed/external rolling tip checkpoint and rotation bridge hashes. Containment sweeps and `--restore` demotions MUST hash violating/discarded diffs prior to reverting working tree state, flushing high-severity denials and privileged state mutations synchronously to out-of-band SIEM sinks.
+3. **Complete Control-Plane & Actor Accounting:** Lifecycle transitions (promote and demote), supply-chain lockfile changes (`lasagna.lock`), `--allow-contract-change` overrides, `--force` bypasses, baseline debt mutations, and `// lasagna-ignore` pragmas MUST emit structured `AuditEvent`s bound to verified OS/OIDC/key-fingerprint actor provenance.
+4. **Secret Redaction Boundary:** Audit and trace exporters MUST scrub all workspace `owns_env` keys, deterministic credential patterns, and high-entropy tokens prior to disk write or network serialization.
+5. **Cryptographic Phase Provenance:** Lifecycle gates requiring `Signed` approval (entering or demoting out of `P7`) MUST produce verified **SLSA v1.0 / in-toto** provenance attestations binding verified commit SHAs, lockfile digests, and passing L1–L6 checks.
 
 ---
 
@@ -443,7 +444,7 @@ Applying LASAGNA outside its operational envelope produces net negative ROI. Do 
 ### 9.3 Failure Modes & Anti-Patterns
 1. **Folder Theater:** Creating five empty or single-function subdirectories inside a trivial 100-LOC domain solely for visual uniformity.
 2. **Config Hell (The ESLint Trap):** Letting `lasagna.yaml` balloon into hundreds of lines of micro-overrides, forcing agents to burn context deciphering project configuration.
-3. **Control-Plane Rot:** Hand-editing `REPO_MAP.md` or letting `manifest.yaml` `depends_on` drift from real AST imports. Control-plane metadata MUST be auto-generated or strictly verified against source ASTs.
+3. **Control-Plane Rot:** Hand-editing `REPO_MAP.md` or letting `manifest.yaml` `depends_on` drift from real AST imports. `REPO_MAP.md` is kernel-generated during `check` locally and verified byte-identical in CI.
 4. **Shared-Package Gravity:** Allowing `packages/` to accumulate domain business rules until it degenerates into a hidden monolith coupling all domains together.
 
 ---
