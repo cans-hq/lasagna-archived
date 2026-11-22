@@ -15,6 +15,15 @@ topology:
   reject_empty_layers: true            # In `dir` mode, 0-file layer dirs emit TOPOLOGY_EMPTY_LAYER
   allow_barrel_reexports: false        # Bans index.ts / __init__.py masking (except domain root)
 
+  file_limits:                         # Phase-gated; evaluated only on layers unlocked by phase
+    dir_layer:
+      min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER; 1 = warn (error at P7 / --strict)
+      min_exempt_layers: [ports, assets, tests]
+      max: 8                           # Per non-test `dir` layer (core, adapters, flow, ports)
+    unit_impl_max: 16                  # Combined flow + core + ports + adapters file ceiling
+    contract_max: 6                    # Per contracts/<id> excluding gen/** and tests/**
+    tests_max: 20                      # Per tests/ layer
+
   units:
     core: [apps, domains, contracts, platform, packages, infra]
     extensions: plugins                # Enables plugins/* (WP §3.1, ARCH §2.1)
@@ -57,6 +66,7 @@ topology:
 # ------------------------------------------------------------------------------
 token_budget:
   tokenizer: cl100k_base               # cl100k_base | o200k_base (tiktoken-rs)
+  warn_threshold: 0.8                  # Emit L2 warning & footer flag before hitting hard cap
 
   caps:
     per_file: 3000                     # Base cap * language token_multiplier (WP §6.3)
@@ -103,9 +113,21 @@ ast_rules:
     reject_empty_catch: true           # Exit 4 (NO_SILENT_SLOP)
     reject_dummy_returns: true         # return true / return [] in stubs -> Exit 4
     require_loud_sentinels: true       # todo!(), unimplemented!(), NotImplementedError
+    max_stubs_per_file: 5              # Hard ceiling on loud stubs per file in P2–P3
     enforce_stub_until: true           # Expired `// stub-until: P<n>` -> Exit 4
     require_pragma_reason: true        # `// lasagna-ignore: RULE (reason: ..., until: P<n>)` -> INVALID_PRAGMA
     require_pragma_until: true         # Rejects open-ended suppressions and any active pragma at P7
+
+  semantic_drift:                      # Fuzzy & synonym collision checks across contracts & manifests
+    enabled: true
+    fuzzy_max_distance: 2
+    fuzzy_min_word_length: 5
+    targets: [contracts_exports, owns_tables, owns_events, owns_routes, owns]
+    synonyms:
+      - [postgres, postgresql, pg]
+      - [auth, authentication, signin]
+      - [api, endpoint, route]
+      - [db, database, storage]
 
 # ------------------------------------------------------------------------------
 # 4. NAMESPACE ISOLATION & REACHABILITY (WP §4.3, ARCH §5.3)
@@ -118,10 +140,12 @@ namespaces:
     events: true                       # manifest.owns_events | subscribes_events
     routes: true                       # manifest.owns_routes
     env: true                          # manifest.owns_env
+  forbidden_targets: []                # [{ source: glob, pattern: regex, except: [glob], severity: error|warn }]
 
 reachability:
   static_roots: ["apps/**", "contracts/**", "*/tests/**"]
   honor_dynamic_entrypoints: true      # Uses manifest.reachability.entrypoint for dynamic/hybrid units
+  external_roots: {}                   # Sibling contract roots: { <alias>: "../repo/contracts" }
 
 # ------------------------------------------------------------------------------
 # 5. LANGUAGE PROFILES (WP §7, ARCH §7.1, §8.4)
@@ -210,6 +234,14 @@ lifecycle:
 # ------------------------------------------------------------------------------
 containment:
   worktree_fencing: true
+  isolation:
+    mode: require-target-prefix        # Isolate concurrent build outputs per worktree/session
+    prefix: "target/agent-"            # Enforced on compiler/test delegates and MCP sessions
+    scope: worktree_or_mcp             # Active for MCP sessions, worktree agents, and `--session`
+  negative_invariants:
+    required: true                     # Require `## Negative Invariants` heading in every AGENT.md
+    anchor: "Negative Invariants"
+
   hard_control_locks:                  # Modified strictly via kernel commands; else Exit 6
     - ".git/**"
     - ".lasagna/**"
