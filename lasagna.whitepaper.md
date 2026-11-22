@@ -1,7 +1,7 @@
 
 # LASAGNA: Layered Agentic System Architecture
 **Version:** 1.0-draft  
-**Status:** Architectural Specification (Zero-Runtime · Language-Agnostic · Spec-Driven)  
+**Status:** Architectural Specification (Zero-Runtime · Language-Agnostic · Contract-Driven)  
 
 > *"Good code has layers. Great agents know which layer to eat."*
 
@@ -10,13 +10,13 @@
 ## 0. Abstract & Core Thesis
 
 ### 0.1 Definition
-**LASAGNA** (*Layered Agentic System Architecture*) is a zero-runtime software architecture and development protocol designed natively for **multi-agent AI engineering**, **Spec-Driven Development (SDD)**, and **monorepo-first** scalability. It unifies three orthogonal axes:
+**LASAGNA** (*Layered Agentic System Architecture*) is a zero-runtime software architecture and development protocol designed natively for **multi-agent AI engineering**, **Contract-Driven Development**, and **monorepo-first** scalability. It unifies three orthogonal axes:
 1. **Spatial:** Vertical Domain Slicing × Horizontal Responsibility Layers.
-2. **Temporal:** Phase-Gated Execution (`P0–P7`) enforcing contract stability before implementation.
+2. **Temporal:** Plugin-Governed Phase-Gated Execution (default `P0–P7`) enforcing contract stability before implementation.
 3. **Behavioral:** Functional Core, Imperative Shell with strict mechanical containment.
 
 ### 0.2 The Paradigm Shift
-Classical architectures (MVC, 3-Tier, Clean, DDD) optimize for **human cognitive ergonomics** in long-lived IDEs. AI coding agents operate under radically different constraints: finite context windows, stateless sessions, shell-based traversal (`find`, `rg`, `cat`, `git`), and high probability of specification drift.
+Classical architectures (MVC, 3-Tier, Clean, DDD) optimize for **human cognitive ergonomics** in long-lived IDEs. AI coding agents operate under radically different constraints: finite context windows, stateless sessions, shell-based traversal (`find`, `rg`, `cat`, `git`), and high probability of contract drift.
 
 LASAGNA shifts the primary optimization target from *human code aesthetics* to **Context Economics** and **Mechanical Verifiability**—minimizing the exact token and navigation cost required for an agent to locate, comprehend, modify, and verify a unit of work without reading the entire repository.
 
@@ -35,7 +35,7 @@ Deploying autonomous coding agents onto conventional repositories exposes five s
 |---|---|---|
 | **1.1 Context Budget Exhaustion** | Horizontal file grouping (`controllers/`, `services/`, `models/`) scatters one feature across distant paths. | Agents over-read irrelevant domains, saturating context windows and degrading reasoning accuracy. |
 | **1.2 Navigation Entropy** | Deep nesting, barrel re-exports (`index.ts`), and implicit DI containers hide call graphs from `rg`/`grep`. | Agents burn tool-call budgets guessing file locations and tracing hidden runtime wiring. |
-| **1.3 Spec-to-Code Drift** | Specifications live in passive Markdown/Notion/OpenAPI files detached from compiled code. | Specs rot immediately; agents hallucinate undocumented behavior or silently violate invariants. |
+| **1.3 Contract-to-Impl Drift** | Contracts live in passive docs detached from compiled types and downstream bindings. | Contracts rot immediately; agents break consumers or silently violate invariants. |
 | **1.4 Phase Blindness** | Repositories lack lifecycle state awareness per module. | Agents prematurely write DB queries and business logic before system-wide type signatures stabilize, causing cascading rewrites. |
 | **1.5 Residual & Orphan Pollution** | Agents lack write-scope containment during panic debugging or refactoring. | Codebases accumulate unreferenced zombie files (`*_v2`, `temp.*`, `debug.*`) and cross-domain boundary leaks. |
 
@@ -65,7 +65,7 @@ The key words **MUST**, **MUST NOT**, **REQUIRED**, and **SHOULD** in this speci
 6. **Strict Dependency DAG**  
    Repository dependencies MUST form a Directed Acyclic Graph (DAG). Cross-domain dependencies MUST target only the public `contract/` layer of another domain—never its internal implementation.
 
-7. **Spec-First Phase Gating**  
+7. **Contract-First Phase Gating**  
    Executable contracts (`P1`) and compilable scaffolds (`P2`) MUST pass static verification before business implementation (`P3–P5`) is permitted within a domain.
 
 8. **Machine-Readable Control Plane**  
@@ -127,7 +127,6 @@ Every domain under `domains/<name>/` MUST organize code exclusively into these f
 To enable stateless AI execution without conversational history, control metadata MUST be co-located:
 
 * **`REPO_MAP.md` (Root):** Machine-generated summary of all domains, current phases, and public exports.
-* **`SPEC.md` (Domain):** Co-located functional requirements and acceptance invariants mapped 1:1 to `contract/`.
 * **`AGENT.md` (Domain):** Hard-capped ($\le 600$ tokens) operational constraints, domain invariants, and local verification commands. MUST NOT duplicate code signatures.
 * **`manifest.yaml` (Domain):** Machine-readable state declaration:
   ```yaml
@@ -135,14 +134,18 @@ To enable stateless AI execution without conversational history, control metadat
   language: typescript
   phase: P4
   owns: [payment-lifecycle, ledger-entries]
+  owns_tables: [payments, ledger_entries]
   depends_on: [domain.identity.contract, domain.billing.contract]
+  quarantined_fakes: {}
+  phase_anchors:
+    P1: 9a4f1c2
   exports: [contract/payment.service.ts, contract/payment.events.ts]
   ```
 
 ### 3.4 Topology Constraints
 * **Maximum Nesting Depth:** Paths inside a domain MUST NOT exceed **3 levels** from domain root (`domains/<domain>/<layer>/<file>`).
 * **Naming Determinism:** Filenames MUST encode responsibility (`calculate-fee.ts`, `payment.errors.ts`), enabling direct `rg` prediction.
-* **No Single-File Overload:** Domain smallness does NOT mandate 5 directories; a minimal domain MAY place `contract`, `core`, and `tests` as direct files (`payment.contract.ts`, `payment.core.ts`) provided layer boundaries remain explicit.
+* **Flat-Domain Classification:** A minimal domain MAY omit layer subdirectories and place direct files at domain root using explicit layer suffixes (`*.contract.*`, `*.core.*`, `*.flow.*`, `*.adapter.*`, `*.test.*`), subject to identical layer-boundary and depth rules.
 
 ---
 
@@ -182,53 +185,60 @@ All internal imports MUST satisfy a strict acyclic dependency graph:
 
 ---
 
-## 5. Temporal Taxonomy: Spec-Driven Phase Lifecycle (`P0–P7`)
+## 5. Temporal Taxonomy: Contract-Driven Phase Lifecycle (`P0–P7`)
 
-Development progresses through an explicit per-domain state machine. Agents MUST verify `manifest.yaml` `phase` before modifying any artifact.
+Development progresses through a plugin-governed per-domain state machine (default profile: `P0–P7`). Agents MUST verify `manifest.yaml` `phase` before modifying any artifact; `P4–P7` promotions require CI or human approval policy rather than autonomous agent self-certification.
 
 ### 5.1 The Phase State Machine
 
 | Phase | Name | Primary Deliverable | Exit Criterion |
 |---|---|---|---|
-| **P0** | Discovery | `SPEC.md`, domain boundaries, `manifest.yaml` draft. | Boundaries & `depends_on` DAG declared. |
-| **P1** | Executable Contract | `contract/*` (ADTs, schemas, error types, ports). | 100% typed signatures; zero `any`/`TBD`; compiles clean. |
-| **P2** | Compilable Scaffold | `flow/*` & `adapters/*` typed stubs + `InMemory` fakes. | Full build green; zero implementation logic. |
-| **P3** | Flow Orchestration | `flow/*` sequencing & port wiring. | Flow unit tests green using port mocks/fakes. |
-| **P4** | Pure Core | `core/*` deterministic business rules & invariants. | Core unit & property-based tests 100% green. |
-| **P5** | Infrastructure Adapters | `adapters/*` concrete DB, HTTP, and queue bindings. | Adapter contract & integration tests green. |
-| **P6** | Integration & E2E | Cross-domain wiring in `apps/*` & end-to-end suites. | Full contract compatibility & E2E suites green. |
-| **P7** | Hardening | Profiling, observability hooks, dead-code purge. | Token budget, latency & zero-unused-export checks pass. |
+| **P0** | Discovery | Domain boundaries, `AGENT.md`, `manifest.yaml` draft. | Acyclic `depends_on`, `owns` declared, zero code files. |
+| **P1** | Executable Contract | `contract/*` (ADTs, schemas, error types, ports). | 100% typed signatures; zero bodies/defaults/ORM tags; compiles clean. |
+| **P2** | Compilable Scaffold & Fakes | `core/*` & `flow/*` sentinel stubs + `adapters/fakes/*` in-memory doubles. | Full workspace build green; zero logic in `core`/`flow`; 100% fake port coverage. |
+| **P3** | Pure Core | `core/*` deterministic business rules & invariants. | Zero stubs in `core/`; strict purity pass; offline unit & property tests green. |
+| **P4** | Flow Orchestration | `flow/*` sequencing, port injection & abstract Port Contract Suite (`*.port.*`). | Zero stubs in `flow/`; `flow/` + Port Contract tests green on `adapters/fakes/*`. |
+| **P5** | Infrastructure Adapters | `adapters/*` concrete DB, HTTP, and queue bindings. | Concrete adapters pass identical `*.port.*` suite + integration tests; zero quarantined deps. |
+| **P6** | Integration & E2E | Composition wiring in `apps/*` (via `flow/` only) & E2E suites. | Zero zombie files via BFS reachability; full E2E & Saga/Outbox suites green. |
+| **P7** | Hardening | Observability in `adapters/`/`apps/`, perf tuning, dead-code purge. | Zero dead `contract/` exports, zero unused `depends_on`, strict token caps & pragmas. |
 
 ### 5.2 Phase Permission Matrix
 
-| Artifact Category | `P1` Contract | `P2` Scaffold | `P3–P4` Flow/Core | `P5+` Adapters/Prod |
-|---|---|---|---|---|
-| **Types / Interfaces / Ports** | **Create** | Minor fix | **Locked** (bump req.) | **Locked** (bump req.) |
-| **Function Stubs (`todo!()`)** | Forbidden | **Create** | Replace | Forbidden |
-| **Flow / Core Logic** | **Forbidden** | **Forbidden** | **Implement** | Refactor only |
-| **DB / External I/O Adapters** | Port only | In-memory fake | In-memory fake | **Implement** |
-| **Tests** | Type/Schema tests | Smoke compile | Pure unit tests | Integration & E2E |
+| Artifact Category | `P1` Contract | `P2` Scaffold | `P3` Core | `P4` Flow | `P5` Adapters | `P6–P7` Wiring/Prod |
+|---|---|---|---|---|---|---|
+| **`contract/` Types & Ports** | **Create** | Additive only | **Locked** | **Locked** | **Locked** | **Immutable** |
+| **`core/` & `flow/` Stubs** | Forbidden | **Create** (sentinel) | Replace `core/` | Replace `flow/` | Forbidden | Forbidden |
+| **`core/` Pure Logic** | Forbidden | Forbidden (stubs) | **Implement** | Bugfix only | **Locked** | **Locked** |
+| **`flow/` Orchestration** | Forbidden | Forbidden (stubs) | Stubs only | **Implement** | **Locked** | **Locked** |
+| **`adapters/fakes/*`** | Forbidden | **Implement** (mem) | Read-only | Port suite target | Keep/sync | Keep/sync |
+| **`adapters/*` (Real I/O)** | Forbidden | Forbidden | Forbidden | Forbidden | **Implement** | Observability/perf |
+| **`apps/*` Mount** | Forbidden | Forbidden | Forbidden | Flagged / Fake | Flagged / Staging | **Production** |
+| **Tests** | Type/Schema | Smoke compile | Offline Unit/Prop | Flow + `*.port.*` (fake) | `*.port.*` (real) + Integ | E2E + Perf/Strict |
 
 ### 5.3 Ratchet Promotion Gates
 Phase transitions in `manifest.yaml` operate as a **one-way ratchet** enforced automatically before merge:
-* `P1 → P2`: AST confirms zero function bodies in `contract/`, zero `any`/`unknown` leaks, zero DAG cycles.
-* `P2 → P3`: Compiler confirms all `contract/` ports have compilable stubs; zero syntax errors.
-* `P3/P4 → P5`: Zero `TBD`/`todo!()` markers remaining in `flow/` and `core/`; pure unit test suite passes offline.
-* `P5 → P6`: All concrete adapters pass the exact same **Port Contract Test Suite** previously passed by `InMemory` fakes.
+* `P0 → P1`: Valid `manifest.yaml`, acyclic `depends_on`, `AGENT.md` under budget, zero code files.
+* `P1 → P2`: Zero function bodies/defaults/ORM tags in `contract/`, zero `any`/`unknown` leaks, `contract/` compiles clean.
+* `P2 → P3`: Workspace compiles clean; `core/` and `flow/` contain only sentinel stubs; every `contract/` port has an in-memory fake in `adapters/fakes/`.
+* `P3 → P4`: Zero stubs in `core/`, strict AST purity pass, offline unit/property tests 100% green.
+* `P4 → P5`: Zero stubs in `flow/`, dependency inversion verified (`flow/` does not import `adapters/`), `*.flow.*` and `*.port.*` pass on fakes *(CI/human policy gated)*.
+* `P5 → P6`: Real `adapters/*` pass the exact `*.port.*` Port Contract Suite from `P4`, zero `quarantined_fakes` on critical path, `owns_tables` isolation clean *(CI/human policy gated)*.
+* `P6 → P7`: `apps/*` mounts via `flow/` only (no direct `core/` imports), BFS reachability detects zero zombie files, E2E suites green *(CI/human policy gated)*.
 
 ### 5.4 Progressive Green CI
 LASAGNA guarantees a **continuously green `main` branch** across incomplete features by scoping CI verification to each domain's declared `phase`:
-1. CI MUST NOT execute `P5` integration suites on a domain marked `P1` or `P2`.
+1. CI MUST NOT execute `P5` integration suites on a domain below `P5`.
 2. At `P2`, all stubs MUST return valid typed sentinel errors (`Err(NotImplemented)`) or bind to `InMemory` fake adapters so global typechecks and builds remain **100% green** from day one.
 
 ### 5.5 Mixed-Phase Quarantine
 In multi-agent monorepos, mature domains (`P5+`) frequently coexist with nascent domains (`P1–P2`):
-* A domain at `P5+` **MUST NOT** take a runtime execution dependency on any domain below `P4`. If an integration point is required early, it MUST bind against an `InMemory` fake or stub adapter satisfying the `P1` contract.
+* A domain at `P5+` **MUST NOT** take a runtime execution dependency on any domain below `P4`. Early integration MUST be declared in `manifest.yaml` `quarantined_fakes` binding an `InMemory` fake satisfying the upstream `P1` contract.
 * `apps/*` production entry points **MUST ONLY** mount domains at `P5+` (or isolate lower-phase domains behind build-time feature flags).
 
-### 5.6 Spec-Drift & Contract Evolution
-* **1:1 Spec Traceability:** Every public operation declared in `SPEC.md` and `contract/` MUST map to a corresponding `flow/` handler and `tests/` suite. Undocumented public functions added to `flow/` or `core/` MUST fail verification as **Spec Drift**.
-* **Breaking Change Protocol:** Modifying a locked `contract/` file at `P3+` MUST trigger an automated breaking-change gate—requiring either backward-compatible additive versioning (`v2`) or explicit phase downgrade of affected downstream consumers for re-verification.
+### 5.6 Contract Drift & Controlled Evolution
+* **1:1 Contract Coverage:** Every public port/operation declared in `contract/` MUST map to a concrete `flow/` handler at `P4+` and `adapters/` binding at `P5+`. Unbacked or unreferenced contract symbols fail verification as **Contract Drift**.
+* **Breaking Change Protocol:** Modifying a locked `contract/` file at `P2+` triggers semantic `contract-diff` (including transitive imported types). Additive changes require explicit opt-in; breaking changes MUST either introduce side-by-side `contract/v2/` or execute a cascading demotion (`demote --soft --cascade`) that rolls downstream `P5+` consumers back to `P4` or activates their `quarantined_fakes`.
+* **Branch-Safe Rollback:** Phase transitions record commit SHAs in `manifest.yaml` `phase_anchors` so `demote --restore` operates deterministically per branch and worktree without global mutable tags.
 
 
 ## 6. Agentic Ergonomics & Mechanical Containment
@@ -241,7 +251,7 @@ Agents MUST traverse repositories top-down via deterministic drill-down, halting
 | Tier | Scope | Artifacts Read | Explicitly Excluded |
 |---|---|---|---|
 | **Tier 1: Global** | System topology | `REPO_MAP.md`, root `AGENTS.md` | All `domains/*` implementations |
-| **Tier 2: Domain** | Bounded context | `domains/<target>/manifest.yaml`, `AGENT.md`, `SPEC.md`, `contract/*`, plus `contract/*` of `depends_on` | `core/`, `adapters/`, `flow/` of *other* domains |
+| **Tier 2: Domain** | Bounded context | `domains/<target>/manifest.yaml`, `AGENT.md`, `contract/*`, plus `contract/*` of `depends_on` | `core/`, `adapters/`, `flow/` of *other* domains |
 | **Tier 3: Execution** | Active task slice | Target layer file(s) (`core/` or `flow/`) + corresponding `tests/` | Unrelated files within the same domain |
 
 Agents **MUST NOT** perform unconstrained recursive searches (`rg` across root without path scoping) once a target domain is identified in `REPO_MAP.md`.
@@ -253,7 +263,7 @@ $$C_{\text{task}} = C_{\text{discovery}} + C_{\text{reading}} + C_{\text{depende
 
 * **BPE Token Budgeting:** Complexity limits MUST be measured in tokenizer units (BPE/`tiktoken`), not naive line counts, to normalize verbosity across languages.
 * **Default Caps:** Individual source files SHOULD NOT exceed `1,500` tokens; `AGENT.md` MUST NOT exceed `600` tokens; a full Tier 2 + Tier 3 task slice SHOULD remain below `12,000` tokens. Exceeding task budget triggers a mandatory domain split signal.
-* **Dependency Stripping:** When resolving `depends_on`, context packers MUST strip implementation bodies and inject **only `contract/` signatures** of upstream domains.
+* **Tiered Dependency Stripping:** When resolving `depends_on`, context packers strip implementation bodies and inject **only `contract/` signatures** (Tier A), degrading deterministically to comment-stripped signatures (Tier B) and referenced-symbol-only slices (Tier C) before failing with budget overflow.
 
 ### 6.3 Shell-Native Design
 Because agentic harnesses interact primarily through UNIX primitives (`find`, `rg`, `cat`, `sed`, `git diff`), the codebase MUST be **LSP-optional**:
@@ -271,7 +281,7 @@ Parallel agent execution MUST follow a strict **Freeze-then-Partition** protocol
 Polite Markdown instructions do not stop an agent from creating rogue debug scripts during error loops. Containment MUST be mechanical:
 
 * **Pre-Write Path Interception:** Agent tool harnesses (`PreToolUse` / MCP filesystem wrappers) MUST validate every write path against active domain locks and whitelisted layer paths *before* touching disk. Writes outside authorized `domains/<target>/<valid_layer>/` MUST return immediate permission failure.
-* **Ephemeral Worktree Isolation:** Concurrent tasks SHOULD execute in isolated `git worktree` sandboxes. Post-task validation MUST auto-revert any file modified outside the assigned `--scope`.
+* **Ephemeral Worktree Isolation & Session-Baselined Sweep:** Concurrent tasks SHOULD execute in isolated `git worktree` sandboxes. Where sharing a tree, pre-task dirty-file baselines prevent post-task `--scope` sweeps from reverting unrelated parallel edits.
 * **Zombie & Orphan Pruning:** Static graph analysis from entry points (`apps/`, `contract/`, `tests/`) MUST flag any file in `flow/`, `core/`, or `adapters/` with **zero inbound references** as a residual zombie (e.g., forgotten legacy files after refactoring) and block completion.
 * **Residual Debris Sweeping:** Filenames matching transient patterns (`*temp*`, `*debug*`, `*_v2*`, `*_old*`, `*_copy*`, `*.bak`, `scratch*`) and untracked artifacts in `git status --porcelain` MUST be rejected or auto-purged prior to commit.
 
@@ -344,15 +354,15 @@ The enforcement engine MUST execute checks in **fail-fast latency order**, termi
 | Order | Layer | Mechanism | Latency Target | Enforced Invariants |
 |---|---|---|---|---|
 | **1** | **Structural** | Filesystem & YAML scan | `< 5 ms` | Whitelist topology, depth $\le 3$, `manifest.yaml` schema, no empty layers or banned filenames. |
-| **2** | **Lexical & Token** | BPE Tokenizer + Regex | `< 15 ms` | File/`AGENT.md`/task token caps; ban `TBD`, `TODO`, `any`, `unwrap` at `P3+`. |
-| **3** | **Syntactic (AST)** | Tree-sitter queries | `< 60 ms` | DAG cycle detection, cross-domain `contract/`-only imports, framework ban in `core/`, `P1` body lock. |
+| **2** | **Lexical & Token** | BPE Tokenizer + Regex | `< 15 ms` | File/`AGENT.md`/task token caps; phase-scoped lexical bans (`TBD`, `TODO`, `any`, `unwrap`). |
+| **3** | **Syntactic (AST)** | Tree-sitter queries | `< 60 ms` | DAG cycle detection, cross-domain `contract/`-only imports, framework ban in `core/`, cached lifecycle AST rules. |
 | **4** | **Semantic & Purity** | Native Compiler Delegate | `1–5 s` | Wrap `tsc`/`cargo`/`go vet`/`mypy` (affected-only) + block impure I/O calls (`fetch`, `fs`, `Date.now`) in `core/`. |
-| **5** | **Behavioral** | Graph & Test Harness | `2–15 s` | 1:1 `contract/`-to-test mapping, phase-scoped test suites, dead-export & zombie-file pruning. |
+| **5** | **Behavioral** | Graph & Test Harness | `2–15 s` | Port contract parity, phase-scoped test suites, dead-export & zombie-file pruning. |
 | **6** | **Diff & Scope** | Git & Hook Guard | `< 10 ms` | `PreToolUse` write interception, `--scope` diff lock, `git status` residual debris sweep. |
 
 ### 8.4 Bridge to Implementation (`lasagna-cli.architecture.md`)
 To translate this whitepaper into tooling without recreating config bloat or slow plugin ecosystems, `lasagna-cli` MUST adhere to three implementation contracts:
-1. **Batteries-Included Core, Plugin-First Edges:** Structural, DAG, token budgeting, and git-scope engines MUST be compiled natively into the core binary. Extensibility (new languages, custom company policies, lifecycle gates, context formatters) MUST sit at plugin hooks using **WASM** (fast AST/rule path) or **Batch JSON over stdio** (external compilers/gates).
+1. **Lifecycle-Agnostic Microkernel, Plugin-First Governance:** Structural topology, AST extraction, DAG solving, BPE budgeting, and write containment execute natively in the core binary. Languages, lifecycle state machines (`LifecyclePlugin` with built-in `P0–P7` plugin), custom rules, context formatters, and harness syncers bind exclusively through the plugin ABI using **WASM** (fast path) or **Batch JSON-RPC over stdio** (heavy path), compiled into cached schemas for sub-10ms hot-path enforcement.
 2. **3-Tier Config Cascade:** Zero-config opinionated defaults out of the box → Global/Profile overrides (`lasagna.yaml`) → Domain overrides (`manifest.yaml`) → Mandatory `reason:` inline pragmas.
 3. **Single Source of CI Truth:** Local agent loops (`lasagna check`) and remote CI (`lasagna ci --strict`) MUST execute the exact same verification binary.
 
@@ -372,7 +382,7 @@ When benchmarked against conventional MVC or horizontal-layer repositories under
 | **First-Shot CI Pass Rate** | Percentage of agent task completions passing `lasagna ci` without retry loops. | Higher pass rate via `P1` type locks & tight feedback. |
 | **Cross-Domain Blast Radius** | Percentage of PRs modifying files in $> 1$ domain directory. | Near-zero for feature implementation tasks. |
 | **Parallel Conflict Rate** | Merge conflicts per 100 concurrent multi-agent task executions. | Approaches zero after `P1` contract freeze. |
-| **Spec-Drift Rate** | Undocumented exports or unverified spec clauses detected post-task. | Zero (mechanically blocked at merge). |
+| **Contract-Drift Rate** | Breaking contract mutations, unbacked ports, or dead exports detected post-task. | Zero (mechanically blocked at merge). |
 
 ### 9.2 Disqualification Criteria (When NOT to Use LASAGNA)
 Applying LASAGNA outside its operational envelope produces net negative ROI. Do **NOT** use LASAGNA for:
