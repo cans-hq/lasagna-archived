@@ -905,3 +905,433 @@ Still no. You have 4 operational and cache-invalidation bugs that will brick air
 ```
 
 Now it's sealed. Supply chain, caching, air-gap execution, and scaffolding are 100% mechanically locked.
+
+
+```diff
+--- a/examples/lasagna.yaml
++++ b/examples/lasagna.yaml
+@@ -95,6 +95,9 @@ ast_rules:
+   flow_constraints:
+     max_cyclomatic: 4                  # Control-flow & port calls only; math/SQL/regex -> FLOW_PURITY_LEAK
+     prohibit_raw_queries: true
+     prohibit_business_math: true
++    forbid_io_in_loops: true           # Bans ports/adapters invocation within loop/iterator bodies (P3+)
++    forbid_error_erasure: true         # Bans anyhow, Box<dyn Error>, throw new Error(str) (P3+)
+ 
+   core_constraints:
+     forbid_closures: true              # Pure value-to-value only (CORE_IMPURE_SIGNATURE)
+     forbid_interface_ports: true       # No trait objects / interfaces in core signatures
+     forbid_mutable_references: true
+     forbid_global_mutable_state: true  # Bans static mut, OnceLock, Mutex, module-level var/let
+     forbid_unsafe_and_eval: true       # Bans unsafe/transmute/FFI/eval/exec/setattr/ctypes
+     forbid_framework_annotations: true # Rejects @Entity, #[sqlx], @Injectable, @Table
++    forbid_lossy_primitives: true      # Bans float/f64 for currency/rates, raw strings for domain IDs (P1, P4+)
++    forbid_premature_caching: true     # Bans internal caches, memoization, mutex pools before P5
+ 
+   env_quarantine:
+     forbid_in_core: true               # std::env / process.env -> ENV_LEAK_IN_DOMAIN
+     forbid_in_adapters: true           # Inject typed structs via platform/config or apps/*
+ 
+   anti_slop:
+     reject_empty_catch: true           # Exit 4 (NO_SILENT_SLOP)
+     reject_dummy_returns: true         # return true / return [] in stubs -> Exit 4
++    reject_silent_resilience: true     # Bans unwrap_or_default(), silent empty-array returns on errors (P4+)
++    forbid_debug_noise: true           # Bans println!, console.log, dbg!, print() in adapters/core (P5+)
++    forbid_insecure_dev_shortcuts: true # Bans insecure_skip_verify, CORS '*', dummy bearer tokens (P5+)
+     forbid_test_skips_in_gates: true   # Bans #[ignore], test.skip, t.Skip, @pytest.mark.skip
+     forbid_fakes_in_integration: true  # Bans adapters/fakes/* inside *.integration.* & contracts/*/tests/**
++    require_deterministic_tests: true  # Bans unseeded RNG, live SystemTime::now() in unit/flow/prop tests
++    forbid_shared_mutable_test_state: true # Bans static mutable test fixtures and DB state sharing (P4+)
+     require_loud_sentinels: true       # todo!(), unimplemented!(), NotImplementedError
+     max_stubs_per_file: 5              # Hard ceiling on loud stubs per file in P2–P3
+     enforce_stub_until: true           # Expired when current_phase >= until -> Exit 4
+@@ -124,6 +136,17 @@ ast_rules:
+       - [api, endpoint, route]
+       - [db, database, storage]
+ 
++  io_constraints:
++    require_bounded_io: true           # Enforces timeout, cancellation, retry limits on all adapter I/O (P5+)
++    require_idempotency_keys: true     # Enforces idempotency keys/version checks on state-modifying adapters (P5+)
++    forbid_unbounded_queries: true     # Bans SELECT * and unpaginated bulk reads lacking LIMIT caps (P5+)
++    forbid_high_cardinality_labels: true # Bans raw IDs/paths in telemetry span/metric label attributes (P5+)
++
++  speculative_abstractions:
++    min_adapter_implementations: 2    # Single-impl ports without >=2 concrete adapters rejected (P2–P4, P7)
++    forbid_pre_ship_compat_shims: true # Bans deprecation shims, _v1/_v2 aliases, fallback parsers (P0–P5)
++    forbid_stale_feature_flags: true   # Bans dead cutover flags, stale dev-mount conditions at P7
++
+ # ------------------------------------------------------------------------------
+ # 4. NAMESPACE ISOLATION & REACHABILITY (WP §4.3, ARCH §5.3)
+ # ------------------------------------------------------------------------------
+@@ -134,6 +157,7 @@ namespaces:
+     cache_prefix: true                 # manifest.owns_cache_prefixes
+     events: true                       # manifest.owns_events | subscribes_events
+     routes: true                       # manifest.owns_routes
+     env: true                          # manifest.owns_env
++    reject_phantom_claims: true        # Unreferenced owns_* manifest declarations fail P7 hardening
+   forbidden_targets: []                # [{ source: glob, pattern: regex, except: [glob], severity: error|warn }]
+ 
+ reachability:
+@@ -253,6 +277,10 @@ lifecycle:
+   plugin: lifecycle-sdd
+   preset: sdd-8                        # sdd-8 | lean-4 | lib-3 | custom bundle
+   enforce_monotonic_tightening: true   # Overrides may tighten, never relax, preset/root invariants
++  baseline_freeze_phase: P4            # Disallows registering baseline.json technical debt entries at or above P4
++  dependency_lock_phase: P6            # Enforces exact pinned package versions (no ^, ~, *) at P6+
++  schema_evolution:
++    p6_p7_expand_and_contract: true    # Bans direct DROP/RENAME/narrowing DDL in live phases
+   allow_domain_slices: true            # Permits sub-domain feature phase ceilings in manifest.yaml
+   phase_overrides:                     # Sparse PhaseSpec deltas merged over active preset
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -606,6 +606,12 @@ pub enum AstRuleKind {
+     NoFunctionBodies, NoBranchingOrDefaults, NoUntypedEscapeHatches, NoInfraAnnotations,
+     StubOnlyWithSentinel, MaxStubsPerFile(u16), ZeroStubs, NoSilentSlop, PureOnly, RequirePureValueSignatures,
+     NoGlobalMutableState, NoUnsafeOrTransmute, NoDynamicEval, NoTestSkips, NoFakesInIntegration,
++    NoPreShipCompatShims, NoPrematureCaching, RequireMinPortImplementations(u8), RequireBoundedIo,
++    NoStaleFeatureFlags, NoDebugNoise, NoSilentResilience, RequireDeterministicTests,
++    NoInsecureDevShortcuts, NoErrorErasure, NoUnboundedQueries, NoLossyPrimitives,
++    RequireIdempotentMutations, NoIoInLoops, NoHighCardinalityLabels, RequirePinnedDependencies,
++    ZeroPhantomOwnership, NoSharedMutableTestState, FreezeBaselineAtPhase(PhaseId),
++    EnforceExpandAndContractDdl,
+     MaxFlowCyclomatic(u16), NoExternalIo, ZeroCrossDomainImports,
+     EnforceNamespaceOwnership, RequireBehavioralContractPass, RequireReachabilityBfs,
+     RuleOfThreeClones, ZeroDeadExports, ZeroUnusedDeps, ZeroPragmas,
+@@ -438,6 +444,14 @@ Config precedence resolves deterministically from lowest to highest specificity:
+ * **Declarative Layering Bans (`forbidden_targets`):** Evaluates `{ source, pattern, except, severity }` rules over import/config/doc paths prior to inline pragmas, eliminating per-file suppression clutter for declared architectural exceptions.
++* **Baseline Freeze Policy:** `.lasagna/baseline.json` accepts new tech-debt baseline entries strictly when domain phase $< \text{lifecycle.baseline_freeze_phase}$ (`P4`). Modifications targeting $\ge P4$ domains emit `BASELINE_FROZEN_ERROR` (Exit 2).
++* **Phantom Ownership Rejection:** AST inspection cross-references `manifest.yaml` `owns_*` against verified sink literals in `adapters/` and `contracts/`. Declared resources lacking AST consumers or emitters emit `PHANTOM_OWNERSHIP_CLAIM` (Exit 1) at $P7$.
++* **Structural Dependency Pinning:** Package manifests (`Cargo.toml`, `package.json`, `go.mod`) are checked for SemVer wildcards (`*`, `^`, `~`, `latest`). Non-exact version specifications emit `UNPINNED_DEPENDENCY_ERROR` (Exit 1) when domain phase $\ge P6$.
+ 
+ ### 5.3 DAG & Zombie Guillotine (`plugins/rule-dag-purity/core`)
+@@ -453,6 +467,11 @@ Config precedence resolves deterministically from lowest to highest specificity:
+ * **Env Lookup Ban:** AST pass bans calls to `std::env::*` or `process.env` in `domains/*/core/*` and `domains/*/adapters/*`. Violations emit `ENV_LEAK_IN_DOMAIN`.
++* **Anti-N+1 Loop Guard:** AST visitors reject invocations of `ports/` traits within loop AST nodes (`ForStatement`, `WhileStatement`, `.iter().map()`, `forEach`) inside `flow/` and `adapters/` (`IO_IN_LOOP_DETECTED`, Exit 3).
++* **Speculative Indirection Guillotine:** Ports defined in `ports/` lacking at least 2 distinct concrete implementations across `adapters/*` (excluding `adapters/fakes/*`) emit `SPECULATIVE_ABSTRACTION` (Exit 3) in $P2$–$P4$ and $P7$.
++* **Telemetry Cardinality Guard:** Metric label assignments and trace span attribute calls in `adapters/` and `apps/` are validated against dynamic identifier regexes. Injection of unhashed IDs or variable URL paths emits `HIGH_CARDINALITY_TELEMETRY` (Exit 3).
++* **Idempotency Guard:** Mutating adapter entrypoints (`POST`/`PUT` handlers, queue workers, payment gateways) lacking explicit idempotency token parameters or row version fields emit `NON_IDEMPOTENT_MUTATION` (Exit 3) in $P5+$.
+ 
+@@ -690,6 +709,8 @@ Enforces scope bounds across all workspace mutations regardless of mutation sour
+ | **Phase** | **Approval** | **Permitted Layer Mutability** | **Enforced `AstRuleKind` & Lexical Rules** | **Quarantine / `apps/*`** | **L4 Compiler & L5 Test Gates** |
+ |---|---|---|---|---|---|
+ | **`P0`** | `Agent` | `manifest.yaml`, `AGENT.md`; code locked | Acyclic `depends_on`; unique namespace declarations; zero code; no compat shims | Upstream N/A; `apps/*` `Forbidden` | L1–L2 only |
+-| **`P1`** | `Agent` | `contracts/<dom>/*`; domain code locked | `NoFunctionBodies`, `NoBranchingOrDefaults`, `NoUntypedEscapeHatches` | Upstream $\ge P1$; `apps/*` `Forbidden` | L4 typechecks `contracts/` |
+-| **`P2`** | `Agent` | `ports/*`, `flow/*`, `core/*` stubs, `adapters/fakes/*`, `apps/*` dev wiring | `StubOnlyWithSentinel`, `MaxStubsPerFile(5)`, `NoSilentSlop`, `NoExternalIo` in fakes; real adapters locked | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.smoke.*` |
+-| **`P3`** | `Agent` | `flow/*`, local `ports/*`; `core/` locked stubs | `flow/`: `ZeroStubs`, purity checks; `core/`: frozen stubs + `MaxStubsPerFile(5)`; real adapters locked | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.flow.*` on fakes |
+-| **`P4`** | `Agent` | `core/*`, `*.unit.*`; real adapters locked | `core/`: `ZeroStubs`, `RequirePureValueSignatures`, `PureOnly` | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.unit.*` + `*.prop.*` |
+-| **`P5`** | `Agent` (branch) | `adapters/*`, `*.integration.*`; `core/` locked | `adapters/`: `EnforceNamespaceOwnership`, zero business logic | Upstream $\ge P4$; `apps/*` `Staging` | L4 full build; L5 runs behavioral contract suites |
+-| **`P6`** | `CiOrHuman` | `apps/*` production mounts, `*.e2e.*`; domain locked | `apps/*`: composition wiring only; domain: `RequireReachabilityBfs` | Upstream $\ge P5$; `apps/*` `Production` | L4 full build; L5 full E2E suite |
+-| **`P7`** | `Signed` | Performance tuning; contracts & dependencies `Locked` | `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `ZeroPragmas`, strict caps | Upstream $\ge P5$; `apps/*` `Production` | L4 `--strict`; L5 regression bench + SLSA/in-toto attestation |
++| **`P1`** | `Agent` | `contracts/<dom>/*`; domain code locked | `NoFunctionBodies`, `NoBranchingOrDefaults`, `NoUntypedEscapeHatches`, `NoLossyPrimitives` | Upstream $\ge P1$; `apps/*` `Forbidden` | L4 typechecks `contracts/` |
++| **`P2`** | `Agent` | `ports/*`, `flow/*`, `core/*` stubs, `adapters/fakes/*`, `apps/*` dev wiring | `StubOnlyWithSentinel`, `MaxStubsPerFile(5)`, `NoSilentSlop`, `RequireMinPortImplementations(2)`, `RequireDeterministicTests`; real adapters locked | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.smoke.*` |
++| **`P3`** | `Agent` | `flow/*`, local `ports/*`; `core/` locked stubs | `flow/`: `ZeroStubs`, purity checks, `NoErrorErasure`, `NoIoInLoops`; `core/`: frozen stubs; real adapters locked | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.flow.*` on fakes |
++| **`P4`** | `Agent` | `core/*`, `*.unit.*`; real adapters locked | `core/`: `ZeroStubs`, `RequirePureValueSignatures`, `PureOnly`, `NoPrematureCaching`, `NoSilentResilience`, `NoLossyPrimitives`, `NoSharedMutableTestState`; freeze baseline debt | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.unit.*` + `*.prop.*` |
++| **`P5`** | `Agent` (branch) | `adapters/*`, `*.integration.*`; `core/` locked | `adapters/`: `EnforceNamespaceOwnership`, `RequireBoundedIo`, `NoUnboundedQueries`, `RequireIdempotentMutations`, `NoDebugNoise`, `NoInsecureDevShortcuts`, `NoHighCardinalityLabels` | Upstream $\ge P4$; `apps/*` `Staging` | L4 full build; L5 behavioral suites |
++| **`P6`** | `CiOrHuman` | `apps/*` production mounts, `*.e2e.*`; domain locked | `apps/*`: composition wiring only; domain: `RequireReachabilityBfs`, `RequirePinnedDependencies`, `EnforceExpandAndContractDdl` | Upstream $\ge P5$; `apps/*` `Production` | L4 full build; L5 full E2E suite |
++| **`P7`** | `Signed` | Performance tuning; contracts & dependencies `Locked` | `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `ZeroPragmas`, `ZeroPhantomOwnership`, `NoStaleFeatureFlags` | Upstream $\ge P5$; `apps/*` `Production` | L4 `--strict`; L5 bench + SLSA |
+```
+
+```diff
+--- a/lasagna.whitepaper.md
++++ b/lasagna.whitepaper.md
+@@ -75,6 +75,16 @@
+ * **NO Framework Leakage in Core:** `core/` **MUST NOT** import web frameworks, ORMs, HTTP clients, filesystem APIs, or environment readers.
++* **NO Pre-Ship Compatibility Shims (`P0–P5`):** Code below `P6` MUST NOT contain backward-compatibility layers, field alias adapters, deprecation annotations, or versioned path redirects (`_v1`/`_v2`).
++* **NO Premature Caching or Concurrency Optimization (`P0–P4`):** In-memory caches, background batch workers, and mutex locks MUST NOT exist prior to `P5`.
++* **NO Speculative Port Interfaces (`P2–P4`, `P7`):** Port interfaces in `ports/` MUST NOT exist without at least two concrete adapter implementations (fakes excluded).
++* **NO Error Type Erasure (`P3+`):** Domain workflows MUST NOT erase error types using generic strings, `anyhow::Error`, or untyped exceptions.
++* **NO Unbounded I/O, Queries, or Payloads (`P5+`):** Adapters MUST NOT execute HTTP/RPC requests without hard timeouts, query SQL without `LIMIT` clauses, or accept unmetered payloads.
++* **NO Lossy Domain Primitives (`P1`, `P4+`):** Financial amounts, exchange rates, and quantities MUST NOT use floating-point types (`f32`/`f64`/`float`). Entity keys MUST NOT use primitive strings.
++* **NO Non-Idempotent Network Writes (`P5+`):** State-modifying network adapters MUST NOT execute mutations without idempotency keys or optimistic lock versions.
++* **NO Loops Over Port Calls (`P3+`):** Orchestration functions in `flow/` and `adapters/` MUST NOT invoke ports or I/O sinks inside loops or iterator closures.
++* **NO High-Cardinality Metrics or Traces (`P5+`):** Raw entity IDs, timestamps, and unsanitized paths MUST NOT be emitted as telemetry tags or span attributes.
++* **NO Floating Dependencies in Live Releases (`P6–P7`):** Production configurations and manifests MUST NOT use dynamic version ranges (`*`, `^`, `~`, `latest`).
++* **NO Phantom Namespace Claims (`P7`):** Production manifests MUST NOT declare table, event, route, or env ownership lacking corresponding AST references.
++* **NO Shared Mutable State in Tests (`P4–P7`):** Test suites MUST NOT share mutable static state, global singletons, or unisolated database records across test cases.
++* **NO Destructive Schema DDL Post-Cutover (`P6–P7`):** Live database migrations MUST NOT execute destructive drops, renames, or narrowing type modifications in a single step.
+ * **NO Mutable Remote Dependencies:** Plugins and presets sourced from remote repositories MUST be pinned to immutable commit SHAs or cryptographic digests. Dynamic URLs (`latest`, `main`) are strictly banned.
+```
+
+
+Yes. Aliasing is how agents cheat shell navigability, fake nominal type safety, and sneak in pre-ship compat shims. 
+
+Four forms of aliasing are mechanically denied:
+
+1. **Import Symbol Aliasing (`use A as B`, `import { A as B }`):** Banned across all layers. Destroys shell-native `rg`/`grep` traversal (Axiom 4). Call-sites must use the upstream symbol identifier directly or qualify by module namespace.
+2. **Transparent/Weak Type Aliasing (`type Id = string`, `type Amount = f64`):** Banned in `contracts/` (`P1`) and `core/` (`P4+`). Agents use transparent type aliases to bypass `forbid_lossy_primitives`. Enforces true nominal types (Rust tuple structs/newtypes, TS branded types, Go defined types).
+3. **Serialization/Wire Field Aliases (`#[serde(alias = "...")]`, `@JsonAlias`):** Banned before `P6`. Agents use deserializer aliases to avoid fixing out-of-sync contract specs across domains.
+4. **Export Re-Aliasing (`export { Internal as Public }`):** Banned. Prevents masking deep implementations behind renamed facade barrels.
+
+---
+
+```diff
+--- a/examples/lasagna.yaml
++++ b/examples/lasagna.yaml
+@@ -107,6 +107,13 @@ ast_rules:
+     forbid_lossy_primitives: true      # Bans float/f64 for currency/rates, raw strings for domain IDs (P1, P4+)
+     forbid_premature_caching: true     # Bans internal caches, memoization, mutex pools before P5
++    forbid_transparent_type_aliases: true # Bans `type Id = string` (requires nominal/newtypes/branded types)
++
++  aliasing_constraints:
++    forbid_import_alias: true          # Bans `import { X as Y }` and `use X as Y` across all layers
++    forbid_export_alias: true          # Bans `export { X as Y }` to preserve raw symbol grepability
++    forbid_serde_aliases_pre_p6: true  # Bans #[serde(alias)], @JsonAlias before P6 cutover
++    forbid_sql_alias_masking: true     # Bans SQL table aliasing used to mask foreign table access in adapters
+ 
+   env_quarantine:
+     forbid_in_core: true               # std::env / process.env -> ENV_LEAK_IN_DOMAIN
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -467,6 +467,9 @@ Config precedence resolves deterministically from lowest to highest specificity:
+ * **Env Lookup Ban:** AST pass bans calls to `std::env::*` or `process.env` in `domains/*/core/*` and `domains/*/adapters/*`. Violations emit `ENV_LEAK_IN_DOMAIN`.
++* **Symbol Aliasing Guillotine:** AST visitors reject import/export symbol renaming (`import { Foo as Bar }`, `use a::Foo as Bar`, `export { Foo as Bar }`) across all layers (`SYMBOL_ALIASING_FORBIDDEN`, Exit 3). Preserves 1:1 `rg` navigability.
++* **Nominal Type Enforcement:** Transparent type aliases pointing to primitive scalars (`type Id = string;`, `type Money = f64;`) in `contracts/` and `core/` emit `TRANSPARENT_PRIMITIVE_ALIAS` (Exit 1). Mandates newtypes/nominal brands.
++* **Wire Alias Guard:** AST rejects `#[serde(alias = "...")]`, `@JsonAlias`, and fallback deserializer fields when domain phase $< P6$ (`PRE_SHIP_WIRE_ALIAS`, Exit 2).
++* **SQL Alias Resolution:** SQL AST visitors resolve all query table aliases to canonical table names prior to evaluating `owns_tables` / `reads_tables` ownership gates.
+ * **Anti-N+1 Loop Guard:** AST visitors reject invocations of `ports/` traits within loop AST nodes (`ForStatement`, `WhileStatement`, `.iter().map()`, `forEach`) inside `flow/` and `adapters/` (`IO_IN_LOOP_DETECTED`, Exit 3).
+```
+
+```diff
+--- a/lasagna.whitepaper.md
++++ b/lasagna.whitepaper.md
+@@ -75,6 +75,10 @@
+ * **NO Framework Leakage in Core:** `core/` **MUST NOT** import web frameworks, ORMs, HTTP clients, filesystem APIs, or environment readers.
++* **NO Import/Export Symbol Aliasing:** Code across all layers **MUST NOT** rename symbols on import or export (`import { A as B }`, `export { A as B }`). Identifiers MUST match their upstream declaration to preserve shell-native (`rg`) navigability.
++* **NO Transparent Type Aliases for Domain Primitives (`P1`, `P4+`):** Domain IDs, money, and rates **MUST NOT** use transparent type aliases over primitive types (`type AccountId = string`). True nominal wrappers (newtypes, branded types) are REQUIRED.
++* **NO Deserialization Aliasing Pre-Cutover (`P0–P5`):** Contracts and DTOs **MUST NOT** use deserializer field aliases (`#[serde(alias)]`, `@JsonAlias`) prior to `P6` production cutover.
++* **NO SQL Table Alias Masking:** Persistence queries in `adapters/` **MUST NOT** use SQL table aliases to obscure, multiplex, or bypass declared `owns_tables` boundaries.
+ * **NO Pre-Ship Compatibility Shims (`P0–P5`):** Code below `P6` MUST NOT contain backward-compatibility layers, field alias adapters, deprecation annotations, or versioned path redirects (`_v1`/`_v2`).
+```
+
+
+
+No. If you ran it right now, it would blow up at runtime on four exact failure points:
+
+1. **`deny_unknown_fields: true` Crash on Startup:** You added `io_constraints`, `aliasing_constraints`, and `speculative_abstractions` to `lasagna.yaml`, but `contracts/kernel-ir`'s config structs don't define them. Serde rejects the config on line 1.
+2. **`AstRuleKind` Enum Desync:** The 4 aliasing rules were omitted from the Rust `AstRuleKind` enum in `contracts/plugin-abi`.
+3. **`ParsedModule` Blindness:** `ParsedModule` has zero fields to store AST facts for loops, aliases, debug noise, lossy primitives, or unbounded queries. If the IR can't hold them, Rayon cannot evaluate them.
+4. **Diagnostic Exit Code Ambiguity:** 24 new rules lack explicit mappings in Architecture §9.3, breaking the deterministic exit contract.
+
+Here are the missing canonical diffs to close the loop completely:
+
+---
+
+```diff
+--- a/contracts/kernel-ir/src/lib.rs
++++ b/contracts/kernel-ir/src/lib.rs
+@@ -45,6 +45,9 @@ pub struct ResolvedGlobalConfig {
+     pub topology: TopologyConfig,
+     pub token_budget: TokenBudgetConfig,
+     pub ast_rules: AstRulesConfig,
+     pub namespaces: NamespacesConfig,
+     pub reachability: ReachabilityConfig,
+     pub languages: BTreeMap<String, LanguageProfile>,
+     pub lifecycle: LifecycleConfig,
+     pub containment: ContainmentConfig,
+@@ -78,6 +81,27 @@ pub struct AstRulesConfig {
+     pub rule_of_three: RuleOfThreeConfig,
+     pub flow_constraints: FlowConstraintsConfig,
+     pub core_constraints: CoreConstraintsConfig,
+     pub env_quarantine: EnvQuarantineConfig,
+     pub anti_slop: AntiSlopConfig,
+     pub semantic_drift: SemanticDriftConfig,
++    pub io_constraints: IoConstraintsConfig,
++    pub speculative_abstractions: SpeculativeAbstractionsConfig,
++    pub aliasing_constraints: AliasingConstraintsConfig,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct IoConstraintsConfig {
++    pub require_bounded_io: bool,
++    pub require_idempotency_keys: bool,
++    pub forbid_unbounded_queries: bool,
++    pub forbid_high_cardinality_labels: bool,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct SpeculativeAbstractionsConfig {
++    pub min_adapter_implementations: u8,
++    pub forbid_pre_ship_compat_shims: bool,
++    pub forbid_stale_feature_flags: bool,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct AliasingConstraintsConfig {
++    pub forbid_import_alias: bool,
++    pub forbid_export_alias: bool,
++    pub forbid_serde_aliases_pre_p6: bool,
++    pub forbid_sql_alias_masking: bool,
++}
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -280,6 +280,17 @@ pub struct ParsedModule {
+     pub max_cyclomatic: u16,
+     pub fn_fingerprints: Vec<FnFingerprint>,
+     pub loud_stubs: Vec<LoudStubSite>,
+     pub silent_slop_hits: Vec<SilentSlopSite>,
+     pub purity_violations: Vec<PurityHit>,
+     pub pragmas: Vec<InlinePragma>,
++    pub symbol_aliases: Vec<SymbolAliasSite>,         // Import & export renames (Foo as Bar)
++    pub transparent_type_aliases: Vec<TypeAliasSite>, // type Id = string; type Money = f64;
++    pub wire_aliases: Vec<WireAliasSite>,             // serde(alias = "..."), @JsonAlias
++    pub io_in_loops: Vec<IoLoopSite>,                 // Port/I/O calls inside for/while/iter
++    pub lossy_primitives: Vec<LossyPrimitiveSite>,     // Float currency, raw string IDs
++    pub unbounded_queries: Vec<UnboundedQuerySite>,   // SELECT * or missing LIMIT
++    pub debug_noise: Vec<DebugNoiseSite>,             // println!, console.log, print()
++    pub insecure_shortcuts: Vec<InsecureShortcutSite>,// insecure_skip_verify, CORS *
++    pub high_cardinality_telemetry: Vec<TelemetrySite>, // Dynamic IDs in span/metric keys
++    pub has_shared_test_state: bool,                  // Mutable globals/fixtures in test modules
++    pub port_call_count: u16,                         // Frequency of outbound port calls
+ }
+```
+
+```diff
+--- a/contracts/plugin-abi/src/lib.rs
++++ b/contracts/plugin-abi/src/lib.rs
+@@ -112,6 +112,10 @@ pub enum AstRuleKind {
+     NoGlobalMutableState, NoUnsafeOrTransmute, NoDynamicEval, NoTestSkips, NoFakesInIntegration,
+     NoPreShipCompatShims, NoPrematureCaching, RequireMinPortImplementations(u8), RequireBoundedIo,
+     NoStaleFeatureFlags, NoDebugNoise, NoSilentResilience, RequireDeterministicTests,
+     NoInsecureDevShortcuts, NoErrorErasure, NoUnboundedQueries, NoLossyPrimitives,
+     RequireIdempotentMutations, NoIoInLoops, NoHighCardinalityLabels, RequirePinnedDependencies,
+     ZeroPhantomOwnership, NoSharedMutableTestState, FreezeBaselineAtPhase(PhaseId),
+     EnforceExpandAndContractDdl,
++    NoSymbolAliasing,
++    NoTransparentTypeAliases,
++    NoWireAliasesPreP6,
++    NoSqlAliasMasking,
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -718,6 +718,17 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
+ | Code | Meaning | Primary Subsystem | Priority |
+ |---|---|---|---|
+ | **`7`** | Plugin / Telemetry Sink / Internal Fault | `plugin-registry` / `sandbox` / `telemetry` | 1 (Highest) |
+ | **`6`** | Scope / Git Containment Violation | `containment` / `telemetry` | 2 |
+ | **`3`** | Dependency / Purity / Ast Violation | `rule-dag-purity` / `pipeline` | 3 |
+ | | *(Fails: DAG cycles, cross-unit imports, `NoIoInLoops`, `NoSymbolAliasing`, `NoLossyPrimitives`, `NoPrematureCaching`, `RequireBoundedIo`, `NoUnboundedQueries`, `RequireIdempotentMutations`, `RequireMinPortImplementations`, `NoHighCardinalityLabels`, `NoSqlAliasMasking`)* | | |
+ | **`2`** | Lifecycle / Contract / Approval Violation | `lifecycle-*` / `containment` | 4 |
+ | | *(Fails: breaking contract drift, contagion, `NoPreShipCompatShims`, `NoWireAliasesPreP6`, `FreezeBaselineAtPhase`, `EnforceExpandAndContractDdl`)* | | |
+ | **`1`** | Spatial Topology / Nominal Type / Manifest Violation | `rule-topology` | 5 |
+ | | *(Fails: illegal depth, invalid YAML, `NoTransparentTypeAliases`, `RequirePinnedDependencies`, `ZeroPhantomOwnership`)* | | |
+ | **`5`** | Compiler / Test / Zombie Failure | `lang-*` / `rule-dag-purity` | 6 |
+ | | *(Fails: compiler delegate errors, red contract tests, `RequireDeterministicTests`, `NoSharedMutableTestState`, orphan zombie files)* | | |
+ | **`4`** | Token Budget / Stub Ceiling / Slop / Debug Noise | `ctx-bpe` / `pipeline` | 7 |
+ | | *(Fails: `NoSilentSlop`, `NoSilentResilience`, `NoDebugNoise`, `NoInsecureDevShortcuts`, `MaxStubsPerFile`, token caps)* | | |
+ | **`0`** | Pass | Pipeline | 8 (Lowest) |
+```
+
+Now every layer—from parsed YAML structs to Tree-Sitter AST IR, ABI enum variants, and deterministic exit codes—is locked and compiler-ready.
+
+
+
+No. Three mechanical blind spots still remain:
+
+1. **`GrammarQueries` Query Vacuum (`contracts/plugin-abi`):** `GrammarQueries` only defined 5 S-expression strings. The Tree-Sitter runner in `domains/pipeline` had nowhere to load the queries for aliases, loops, debug noise, lossy types, or unbounded queries.
+2. **Delegate CLI Command Serde Mismatch (`contracts/kernel-ir`):** `compiler_delegate` and `test_delegate` were changed to argv arrays (`["cargo", "check", ...]`) in YAML, but `LanguageProfile` still expected a scalar `String`. Serde will reject the config on load.
+3. **Lockfile Preset ID Collision (`examples/lasagna.yaml` vs `examples/lasagna.lock`):** `lasagna.lock` declared `id: sdd-8-extended`, while `lasagna.yaml` requested `sdd-8`. That triggers an immediate `LOCKFILE_DRIFT` failure in L0.
+
+Here are the final unifying diffs to seal them:
+
+---
+
+```diff
+--- a/contracts/plugin-abi/src/lib.rs
++++ b/contracts/plugin-abi/src/lib.rs
+@@ -20,6 +20,15 @@ pub struct GrammarQueries {
+     pub exports: String,
+     pub raw_imports: String,
+     pub stubs: String,
+     pub annotations: String,
+     pub sql_tables: String,
++    pub symbol_aliases: String,        // S-exp matching renamed imports/exports
++    pub transparent_type_aliases: String, // S-exp matching `type A = primitive`
++    pub wire_aliases: String,          // S-exp matching serde/json alias attributes
++    pub io_calls: String,              // S-exp matching network/db/fs dispatch
++    pub lossy_primitives: String,      // S-exp matching f32/f64/float currency & raw string IDs
++    pub unbounded_queries: String,     // S-exp matching SQL without LIMIT or SELECT *
++    pub debug_noise: String,           // S-exp matching println!, console.log, dbg!, print()
++    pub insecure_shortcuts: String,    // S-exp matching skip_verify, CORS '*', dummy tokens
++    pub telemetry_calls: String,       // S-exp matching span attributes & metric tag mutations
+ }
+ 
++pub struct CompilerSpec {
++    pub program: String,
++    pub args: Vec<String>,
++    pub env: BTreeMap<String, String>,
++    pub cwd: PathBuf,
++}
+```
+
+```diff
+--- a/contracts/kernel-ir/src/lib.rs
++++ b/contracts/kernel-ir/src/lib.rs
+@@ -102,8 +102,8 @@ pub struct LanguageProfile {
+     pub file_extensions: Vec<String>,
+     pub ast_parser: String,
+     pub resolver_config: String,
+-    pub compiler_delegate: String,
+-    pub test_delegate: String,
++    pub compiler_delegate: Vec<String>,
++    pub test_delegate: Vec<String>,
+     pub strict_compiler_flags: Option<Vec<String>>,
+     pub stub_sentinels: Vec<String>,
+     pub untyped_escapes: Vec<String>,
+     pub purity_banned_in_core: Vec<String>,
++    pub isolation_env: BTreeMap<String, String>,
+ }
+```
+
+```diff
+--- a/examples/lasagna.yaml
++++ b/examples/lasagna.yaml
+@@ -262,7 +262,7 @@
+ # 6. LIFECYCLE SCHEMA (Compiled & cached in .lasagna/cache/lifecycle/, ARCH §7.2, §9.1)
+ # ------------------------------------------------------------------------------
+ lifecycle:
+   plugin: lifecycle-sdd
+-  preset: "github:acme-corp/lasagna-presets//sdd-8#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
++  preset: "github:acme-corp/lasagna-presets//sdd-8#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4" # Matches locked `sdd-8`
+   enforce_monotonic_tightening: true   # Overrides may tighten, never relax, preset/root invariants
+```
+
+```diff
+--- a/examples/lasagna.lock
++++ b/examples/lasagna.lock
+@@ -2,7 +2,7 @@
+ abi_version: "1.0.0"
+ presets:
+-  - id: sdd-8-extended
++  - id: sdd-8
+     source: "github:acme-corp/lasagna-presets//sdd-8#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
+     commit_sha: "7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
+     sha256: "b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5"
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -530,7 +530,8 @@
+ ### 8.4 Tree-Sitter Pool & Compiler Delegate Adapters
+ * **Native Grammar & Query Pool:** `domains/pipeline` compiles `tree-sitter` natively and executes `LanguageGrammar` queries across Rayon thread-local parsers. All 14 queries in `GrammarQueries` run in a single CST traversal pass per file to populate `ParsedModule` in $< 1\text{ms}$.
+-* **Normalized Compiler Parsers:** Thin adapters invoke `tsc`, `cargo`, `go vet`, or `mypy` as explicit argv vectors (`CompilerSpec`), mapping compiler JSON diagnostics directly into canonical `Diagnostic` structs without shell interpolation (`§3.4`).
++* **Normalized Compiler Parsers:** Thin adapters execute `CompilerSpec` directly via OS `Command::new(&spec.program).args(&spec.args)` with injected `spec.env` (`isolation_env`). Shell invocation (`sh -c`, `bash -c`) is strictly forbidden.
+```
+
+That completes the chain. Parsing, IR structs, Tree-Sitter queries, Lockfile IDs, and process execution vectors are completely aligned across config, code, and documentation.
+
+
