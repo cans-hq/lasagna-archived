@@ -15,3 +15,11 @@ depends_on:
     pinned_abi_hash: "f0e1d2c3b4a5968778695a4b3c2d1e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
   - contract_id: contracts.plugin-abi
     pinned_abi_hash: "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff"
+
+phase_anchors:
+  P0: "0102030"
+  P1: "1234567"
+  P2: "2345678"
+  P3: "3456789"
+  P4: "456789a"
+  P5: "56789ab"

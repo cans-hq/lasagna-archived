@@ -1,10 +1,17 @@
-# lasagna.lock (Managed exclusively by `lasagna plugin`)
+# lasagna.lock (Managed exclusively by `lasagna plugin` and `lasagna preset`)
 abi_version: "1.0.0"
+presets:
+  - id: sdd-8
+    source: "github:acme-corp/lasagna-presets//sdd-8#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
+    commit_sha: "7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
+    sha256: "b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5"
+
 plugins:
   - id: rule-sql-lint
-    source: "registry:lasagna-plugins/sql-lint@1.2.0"
+    source: "github:lasagna-plugins/sql-lint//rules#d670112da68c1f83c0613d0584a9d686f9076057"
     runtime: wasm
     sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    commit_sha: "d670112da68c1f83c0613d0584a9d686f9076057"
     hooks: [RulePlugin]
     capabilities:
       fs_read: ["domains/**/adapters/**"]
@@ -13,9 +20,11 @@ plugins:
       net: false
 
   - id: cmd-openapi-gen
-    source: "local:./platform/plugins/openapi-gen"
+    source: "https://internal.acme.com/releases/openapi-gen/v1.2.0.json#sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
     runtime: stdio
-    binary: lasagna-plugin-openapi-gen
+    targets:
+      x86_64-unknown-linux-gnu: "https://internal.acme.com/releases/openapi-gen/linux-x64#sha256:a1b2..."
+      aarch64-apple-darwin: "https://internal.acme.com/releases/openapi-gen/darwin-arm64#sha256:c3d4..."
     sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
     hooks: [CommandPlugin]
     capabilities:
