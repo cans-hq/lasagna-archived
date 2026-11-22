@@ -1,0 +1,15 @@
+[package]
+name = "plugin-cmd-scaffolder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+kernel-ir = { path = "../../contracts/kernel-ir" }
+plugin-abi = { path = "../../contracts/plugin-abi" }
+minijinja.workspace = true
+serde_json.workspace = true

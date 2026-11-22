@@ -1,0 +1,28 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA PROMOTE · unit: apps.api · P3 ──▶ P4 · approval: Signed (ssh-keygen) · 1,420ms
+ gate: L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ (strict) · verifier: allowed_signers · trace: 9f8a1c04
+════════════════════════════════════════════════════════════════════════════════════════════
+
+TRANSITION PLAN & GATE CHECKLIST (P3 ──▶ P4)
+  Current Phase   : apps.api@P3 complete (0 errors, 0 stubs)                       [PASS]
+  Approval Policy : Signed (verifier: ssh-keygen · signer: release-ci@acme)
+  Upstream Floor  : min_upstream_phase = P4 · allow_fake_fallback = false          [PASS]
+  Gate Checks     : L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ · test_globs: ["*"] · e2e: 18/18 green  [PASS]
+  P4 Invariants   : MaxPragmasPerUnit (0/3) · ZeroDeadExports (0) · ZeroUnusedDeps (0)  [PASS]
+                    ZeroPhantomOwnership (0) · NoStaleFeatureFlags (0)               [PASS]
+                    RuleOfThreeClones (0) · StrictSingleFileDir                      [PASS]
+
+POST-TRANSITION MUTABILITY SHIFT (P4)
+  WRITABLE NOW    : flow/**, core/**, ports/**, adapters/**, tests/**
+  LOCKED (P4)     : contracts/**, Cargo.toml, Cargo.lock, package.json, go.mod
+  APP MOUNT       : Production (immutable contracts & dependency lockfiles)
+
+TRANSACTIONAL COMMIT LEDGER
+  ✔ Recorded anchor phase_anchors.P3 = 9a4f1c2 → apps/api/manifest.yaml
+  ✔ Updated apps/api/manifest.yaml (phase: P3 → P4) via atomic tmp → fsync → rename
+  ✔ Regenerated REPO_MAP.md (blake3: 4c18e90b) & synced harnesses (AGENTS.md)
+  ✔ Appended AuditEvent (Promote) → .lasagna/audit/events.jsonl
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 0 · Promoted apps.api P3 ──▶ P4 · Next: `lasagna check`
+════════════════════════════════════════════════════════════════════════════════════════════

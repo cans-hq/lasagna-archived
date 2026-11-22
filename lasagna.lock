@@ -1,0 +1,6 @@
+schema_version: 1
+presets:
+  sdd-5:
+    source: "local:builtin/sdd-5"
+    sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+plugins: {}

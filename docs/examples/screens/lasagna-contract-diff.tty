@@ -1,0 +1,31 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CONTRACT DIFF · base: HEAD~1 ──▶ HEAD · target: contracts.billing@P2 · 31ms
+ mode: domain_federated · blast_radius: 2/8 dependents · offline · trace: 9f8a1c05
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CONTRACT ABI & POLICY POSTURE (Pre-Ship Branch-Mutable · published_anchor: null)
+  Contract        : contracts.billing (owner: billing · phase: P2 · published_anchor: null)
+  ABI Hash Shift  : 2a71d0e8 ──▶ 9c4410f3 (Signature update on branch)
+  Transitive Deps : contracts.identity (8f3c91a0 · unchanged)
+
+SEMANTIC AST DIFF (Page 1 of 1 · 2 of 2 shown)
+  1. [PRE_SHIP_UPDATE · BRANCH_MUTABLE · OK]
+     contracts/billing/idl/types.rs:14:1 (contracts.billing@P2)
+     `normalized_sig_hash` mutated on `reserve_invoice`:
+       - fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
+       + fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor, key: IdempotencyKey) -> Result<...>;
+     note: Pre-ship mutation permitted. Update branch consumer call-sites and verify via L4.
+
+  2. [ADDITIVE · NON_BREAKING · OK]
+     contracts/billing/idl/types.rs:28:1 (contracts.billing@P2)
+     Added `ExportedSymbol`: `pub struct CreditNoteId(pub Uuid);`
+     note: Permitted under `AdditiveContractOnly` with `--allow-contract-change`.
+
+CONSUMER BLAST RADIUS & PIN PARITY (2 / 8 max_dependents)
+  CONSUMER         PHASE    PINNED ABI   LIVE ABI     STATUS
+  payment          P3       2a71d0e8     9c4410f3     ~ PRE_SHIP_WAIVED (L4_VERIFY)
+  billing          P2       9c4410f3     9c4410f3     ✓ NOMINAL
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 0 · Pre-Ship Contract Evolved · Next: `lasagna check`
+════════════════════════════════════════════════════════════════════════════════════════════

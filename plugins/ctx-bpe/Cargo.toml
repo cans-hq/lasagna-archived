@@ -1,0 +1,15 @@
+[package]
+name = "plugin-ctx-bpe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+kernel-ir = { path = "../../contracts/kernel-ir" }
+plugin-abi = { path = "../../contracts/plugin-abi" }
+serde_json.workspace = true
+tiktoken-rs.workspace = true

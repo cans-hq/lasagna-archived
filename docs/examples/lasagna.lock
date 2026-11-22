@@ -1,0 +1,39 @@
+# lasagna.lock (Managed exclusively by `lasagna plugin` and `lasagna preset`)
+schema_version: 1
+presets:
+  sdd-5:
+    source: "github:acme-corp/lasagna-presets//sdd-5#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
+    commit_sha: "7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
+    sha256: "b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5"
+
+plugins:
+  rule-sql-lint:
+    source: "github:lasagna-plugins/sql-lint//rules#d670112da68c1f83c0613d0584a9d686f9076057"
+    runtime: stdio
+    platform_binaries:
+      x86_64-unknown-linux-gnu: "https://github.com/lasagna-plugins/sql-lint/releases/download/d670112/sql-lint-linux-x64#sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      aarch64-apple-darwin: "https://github.com/lasagna-plugins/sql-lint/releases/download/d670112/sql-lint-darwin-arm64#sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      x86_64-pc-windows-msvc: "https://github.com/lasagna-plugins/sql-lint/releases/download/d670112/sql-lint-win-x64.exe#sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    commit_sha: "d670112da68c1f83c0613d0584a9d686f9076057"
+    hooks: [RulePlugin]
+    capabilities:
+      fs_read: ["domains/**/adapters/**"]
+      fs_write: []
+      exec: []
+      net: false
+
+  cmd-openapi-gen:
+    source: "https://internal.acme.com/releases/openapi-gen/v1.2.0.json#sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    runtime: stdio
+    platform_binaries:
+      x86_64-unknown-linux-gnu: "https://internal.acme.com/releases/openapi-gen/linux-x64#sha256:3a41c1fe6e03657fc0e27f0535e5d1656c07a044d03e94cd811a216c5cc85f67"
+      aarch64-apple-darwin: "https://internal.acme.com/releases/openapi-gen/darwin-arm64#sha256:7b1e45e998a68b55695627f42621415259cf57cb0e768ec03ebcdbe107293a38"
+      x86_64-pc-windows-msvc: "https://internal.acme.com/releases/openapi-gen/win-x64.exe#sha256:4a44dc15364204a80fe80e9039455cc1608281820fe2b24f1e5233ade6af1dd5"
+    sha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    hooks: [CommandPlugin]
+    capabilities:
+      fs_read: ["contracts/**"]
+      fs_write: ["contracts/**/idl/**"]
+      exec: ["spectral"]
+      net: false

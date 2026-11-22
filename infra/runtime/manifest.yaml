@@ -1,0 +1,14 @@
+id: runtime
+kind: infra
+language: rust
+contract_mode: consumer
+reachability:
+  discovery: static
+allowed_layers: [manifests, charts, tests]
+layout: flat
+phase: P0
+owns:
+  - ci-container-specs
+depends_on: []
+quarantined_fakes: {}
+phase_anchors: {}

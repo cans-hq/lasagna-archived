@@ -1,0 +1,47 @@
+# ==============================================================================
+# DOMAIN MANIFEST: payment
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. IDENTITY & SPATIAL TOPOLOGY (PHASE-INVARIANT)
+# ------------------------------------------------------------------------------
+id: payment
+kind: domain
+language: rust
+contract_mode: owned
+allowed_layers: [flow, core, ports, adapters, tests]
+layout: { flow: dir, core: dir, ports: flat, adapters: dir, tests: dir }
+reachability: { discovery: static }
+token_budget: { per_file: 3500 }
+
+owns: [payment-lifecycle, ledger-entries]
+owns_tables: [payments, ledger_entries]
+reads_tables: [currency_rates]
+owns_cache_prefixes: ["pay:"]
+owns_events: ["payment.authorized", "payment.settled"]
+subscribes_events: ["order.finalized"]
+owns_routes: ["/v1/payments/*"]
+owns_env: ["PAYMENT_GATEWAY_KEY", "PAYMENT_TIMEOUT_MS"]
+
+# ------------------------------------------------------------------------------
+# 2. SPATIAL DEPENDENCIES & CONTRACT PINNING
+# ------------------------------------------------------------------------------
+depends_on:
+  - contract_id: contracts.identity
+    pinned_abi_hash: "8f3c91a0d4e27b55c9120e4a1f882c01b3d9e0f4412a87c6509b1e2d3f4a5b6c"
+    min_phase: P3
+  - contract_id: contracts.billing
+    pinned_abi_hash: "2a71d0e89c4410f3b8e21a6d9c5f03e14b7a8c9d0e1f2a3b4c5d6e7f8a9b0c1d"
+    min_phase: P2
+
+# ------------------------------------------------------------------------------
+# 3. TEMPORAL LIFECYCLE & STATE
+# ------------------------------------------------------------------------------
+phase: P3
+quarantined_fakes:
+  contracts.billing: adapters/fakes/billing_fake.rs
+
+phase_anchors:
+  P0: "a1b2c3d"
+  P1: "4e5f6a7"
+  P2: "9a4f1c2"

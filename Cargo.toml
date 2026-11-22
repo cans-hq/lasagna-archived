@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+# P0 = zero code. Uncomment crates incrementally at P1 (contracts) and P2 (domains/plugins/apps).
+members = [
+  "contracts/kernel-ir",
+  "contracts/plugin-abi",
+  "domains/pipeline",
+  "domains/containment",
+  "domains/plugin-registry",
+  "domains/sandbox",
+  "apps/cli",
+  "apps/mcp-server",
+  "platform/cache",
+  "platform/telemetry",
+  "plugins/lang-rust",
+  "plugins/lang-typescript",
+  "plugins/lang-go",
+  "plugins/lang-python",
+  "plugins/lifecycle-sdd",
+  "plugins/rule-topology",
+  "plugins/rule-dag-purity",
+  "plugins/ctx-bpe",
+  "plugins/sync-harnesses",
+  "plugins/cmd-scaffolder",
+  "plugins/codegen-idl",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+clap = { version = "4.5.20", features = ["derive"] }
+ignore = "0.4.23"
+rayon = "1.10.0"
+tree-sitter = "0.24.4"
+petgraph = "0.6.5"
+tiktoken-rs = "0.6.0"
+blake3 = "1.5.5"
+bincode = "1.3.3"
+gix = { version = "0.68.0", default-features = false, features = ["status", "revision", "blob-diff"] }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_yml = "0.0.12"
+serde_json = "1.0.133"
+minijinja = "2.5.0"
+uuid = { version = "1.11.0", features = ["v7"] }
+globset = "0.4.15"
+which = "7.0.0"
+
+# Minimum-resource profile: minimal RAM, zero debug symbols, single codegen unit, no incremental cache bloat
+[profile.min-res]
+inherits = "dev"
+opt-level = 0
+debug = 0
+strip = "debuginfo"
+debug-assertions = false
+overflow-checks = false
+lto = false
+panic = "abort"
+incremental = false
+codegen-units = 1
+
+[profile.release-min]
+inherits = "release"
+opt-level = "s"
+debug = 0
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"

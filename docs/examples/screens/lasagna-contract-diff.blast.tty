@@ -1,0 +1,36 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CONTRACT DIFF · base: main ──▶ HEAD · target: contracts.identity@P4 · 41ms
+ mode: domain_federated · blast_radius: 18/8 dependents (EXCEEDED) · p1/2 · trace: 9f8a1e08
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CONTRACT ABI & TOPOLOGY VIOLATIONS (EXIT 2 · 4 BREAKING CLUSTERS)
+  [1] E2/L3 · CONTRACT_BLAST_RADIUS_EXCEEDED
+      contracts/identity/manifest.yaml:1:1 · 18 consumers > `domain_federated` cap (`max_dependents: 8`)
+      fix: Split contract or switch `topology_mode: hub_and_spoke` (additive-only across 3 minor tags).
+  [2] E2/L3 · CONTRACT_DRIFT_DETECTED (3 breaking AST diffs on Locked P4 contract)
+      contracts/identity/idl/types.rs:22:1  removed ExportedSymbol `pub struct SessionToken(pub String)`
+      contracts/identity/idl/types.rs:41:1  mutated `normalized_sig_hash`: `verify_session` (+1 arg)
+      contracts/identity/idl/types.rs:68:1  changed error union `AuthErr` (dropped `TokenRevoked`)
+      fix: Revert breaking edits and `lasagna contract add identity-v2`, or `demote --cascade`.
+  [3] E3/L3 · DIAMOND_PARITY_CONFLICT + ABI_PIN_MISMATCH (14/18 consumers stale across 4 hashes)
+      apps/api/Cargo.toml + apps/admin/Cargo.toml disagree on pinned ABI for `contracts.identity`.
+
+CONSUMER BLAST MATRIX (18 / 8 max_dependents · Page 1/2 · 12 of 18 shown)
+  CONSUMER         KIND     PH  PINNED     LIVE       STATUS
+  apps.api         app      P4  8f3c91a0   9c4410f3   ✗ DIAMOND_CONFLICT + ABI_PIN_MISMATCH
+  apps.admin       app      P4  2a71d0e8   9c4410f3   ✗ DIAMOND_CONFLICT + ABI_PIN_MISMATCH
+  apps.worker      app      P3  8f3c91a0   9c4410f3   ! ABI_PIN_MISMATCH
+  ledger           domain   P4  8f3c91a0   9c4410f3   ! ABI_PIN_MISMATCH (Locked P4 broken!)
+  payment          domain   P3  8f3c91a0   9c4410f3   ! ABI_PIN_MISMATCH
+  payouts          domain   P3  8f3c91a0   9c4410f3   ! ABI_PIN_MISMATCH
+  fraud-eval       domain   P3  4b11c0e2   9c4410f3   ! ABI_PIN_MISMATCH
+  billing          domain   P2  2a71d0e8   9c4410f3   ! ABI_PIN_MISMATCH
+  settlement       domain   P2  2a71d0e8   9c4410f3   ! ABI_PIN_MISMATCH
+  tax-engine       domain   P2  4b11c0e2   9c4410f3   ! ABI_PIN_MISMATCH
+  recon            domain   P1  --         9c4410f3   ! UNPINNED_DEPENDENCY
+  identity         domain   P4  9c4410f3   9c4410f3   ✓ LIVE (owner)
+  [+6 more consumers · `lasagna contract diff --page 2`]
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 2 · Blast Radius (18/8) & 3 Breaking Diffs · Next: `lasagna demote identity P2 --soft --cascade --reason BREAKING_DRIFT --sign`
+════════════════════════════════════════════════════════════════════════════════════════════

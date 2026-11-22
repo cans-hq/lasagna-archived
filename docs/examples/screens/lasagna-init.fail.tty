@@ -1,0 +1,28 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA INIT · --preset sdd-5 --domain utils --yes · ABORTED · 14ms
+ detected: Rust (Cargo) · ~3,420 LOC · 1 harness · trace: 9f8a1e07
+════════════════════════════════════════════════════════════════════════════════════════════
+
+! LOW-MASS ROI DISQUALIFICATION WARNING (< 5,000 LOC)
+  Detected workspace mass (~3,420 LOC) is below LASAGNA's 5,000 LOC ROI floor.
+  Control-plane overhead (`manifest.yaml`, `AGENT.md`, `contracts/`) exceeds single-file read cost.
+  Proceed only if rapid multi-domain expansion is planned (`--force` required in non-TTY).
+
+INITIALIZATION & VALIDATION FAILURES (EXIT 1)
+  1. [TOPOLOGY · BANNED_DOMAIN_STEM · E1/L1]
+     --domain utils
+     Unit ID `utils` matches `topology.banned_stems`; entire batch aborted.
+     fix: Replace `utils` with a bounded business context name (e.g. `ledger`, `payouts`).
+
+  2. [YAML_STRICT · ANCHOR_ALIAS_FORBIDDEN · E1/L1]
+     domains/billing/manifest.yaml:8:12
+     Existing manifest contains YAML anchor/alias (`&defaults` / `*defaults`) or unknown field.
+     fix: Inline keys explicitly (`yaml_strict.reject_anchors_aliases: true`).
+
+ATOMIC 2PC ROLLBACK
+  ✔ Purged staging dir `.lasagna/tmp/init/`
+  ✔ Zero files written (`lasagna.yaml`, `lasagna.lock`, `.lasagna/baseline.json` untouched)
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 1 · Init Aborted (0 disk mutations) · Next: `lasagna init --preset lean-4 --domain ledger`
+════════════════════════════════════════════════════════════════════════════════════════════

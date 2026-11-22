@@ -1,0 +1,16 @@
+id: codegen-idl
+kind: plugin
+language: rust
+contract_mode: consumer
+implements: contracts.plugin-abi
+reachability: { discovery: static }
+allowed_layers: [core, assets, tests]
+layout: dir
+phase: P2
+owns: [strict-idl-codegen]
+depends_on:
+  - { contract_id: contracts.kernel-ir, pinned_abi_hash: "c40c556a9119809ca996ce0f774761dd3573185d3c83853443931394d50ec554" }
+  - { contract_id: contracts.plugin-abi, pinned_abi_hash: "bb3cd2842bb2944dfed6099eb2c65894bff1ee6cb4f85aca11cc0b7e6594b47d" }
+quarantined_fakes: {}
+phase_anchors:
+  P0: "d2a167b4146eca57a2935cc5811b0a325416c8da"

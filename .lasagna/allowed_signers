@@ -1,0 +1,2 @@
+# SSH signing keys for `lasagna promote ... --sign` (P1/P4)
+# Format: <principal> namespaces="lasagna" <ssh-ed25519 AAAA...>

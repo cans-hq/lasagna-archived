@@ -1,0 +1,16 @@
+{
+  "plugin": "rule-dag-purity",
+  "rules": [
+    "rule-dag-purity/zero-cross-domain-imports",
+    "rule-dag-purity/no-function-bodies",
+    "rule-dag-purity/stub-only-core",
+    "rule-dag-purity/stubs-with-sentinels",
+    "rule-dag-purity/no-premature-tests",
+    "rule-dag-purity/no-premature-domain-tests",
+    "rule-dag-purity/no-wire-aliases",
+    "rule-dag-purity/zero-stubs",
+    "rule-dag-purity/no-silent-slop",
+    "rule-dag-purity/pure-only",
+    "rule-dag-purity/require-reachability-bfs"
+  ]
+}

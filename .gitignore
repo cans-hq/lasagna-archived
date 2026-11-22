@@ -1,0 +1,7 @@
+/target/
+.lasagna/cache/
+.lasagna/tmp/
+.lasagna/quarantine/
+.lasagna/reports/
+.lasagna/.lock
+repomix.md

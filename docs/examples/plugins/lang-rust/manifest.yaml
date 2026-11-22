@@ -1,0 +1,35 @@
+# ==============================================================================
+# PLUGIN MANIFEST: lang-rust
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. IDENTITY & SPATIAL TOPOLOGY (PHASE-INVARIANT)
+# ------------------------------------------------------------------------------
+id: lang-rust
+kind: plugin
+language: rust
+contract_mode: consumer
+implements: contracts/plugin-abi
+allowed_layers: [core, assets, tests]
+layout: dir
+reachability: { discovery: dynamic, entrypoint: lib.rs }
+
+# ------------------------------------------------------------------------------
+# 2. SPATIAL DEPENDENCIES & CONTRACT PINNING
+# ------------------------------------------------------------------------------
+depends_on:
+  - contract_id: contracts.kernel-ir
+    pinned_abi_hash: "f0e1d2c3b4a5968778695a4b3c2d1e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
+  - contract_id: contracts.plugin-abi
+    pinned_abi_hash: "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff"
+
+# ------------------------------------------------------------------------------
+# 3. TEMPORAL LIFECYCLE & STATE
+# ------------------------------------------------------------------------------
+phase: P4
+phase_anchors:
+  P0: "0102030"
+  P1: "1234567"
+  P2: "2345678"
+  P3: "3456789"
+  P4: "456789a"

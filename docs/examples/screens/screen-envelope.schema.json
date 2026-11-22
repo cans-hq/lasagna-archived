@@ -1,0 +1,334 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lasagna.dev/schemas/screen-envelope.v1.json",
+  "title": "LasagnaAgentScreenEnvelope",
+  "description": "Uniform agent-json output contract for all LASAGNA report, diagnostic, context, and mutation receipt screens.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "screen_id",
+    "command",
+    "trace_id",
+    "scope",
+    "exit_code",
+    "items"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "screen_id": {
+      "type": "string",
+      "enum": [
+        "init.receipt",
+        "preset.list",
+        "preset.receipt",
+        "domain.add.receipt",
+        "contract.add.receipt",
+        "contract.extract.receipt",
+        "contract.codegen.report",
+        "contract.diff.report",
+        "contract.pin.receipt",
+        "check.global",
+        "check.scoped",
+        "ctx.pack",
+        "sweep.receipt",
+        "demote.plan",
+        "promote.plan",
+        "promote.receipt",
+        "plugin.list_doctor",
+        "plugin.receipt",
+        "plugin.dynamic_cmd"
+      ]
+    },
+    "command": { "type": "string", "minLength": 1 },
+    "trace_id": { "type": "string", "pattern": "^[0-9a-f]{8,32}$" },
+    "git_ref": { "type": "string" },
+    "git_sha": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
+    "offline": { "type": "boolean" },
+    "elapsed_ms": { "type": "integer", "minimum": 0 },
+    "cache_hit_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+    "scope": { "$ref": "#/$defs/ExecutionScope" },
+    "exit_code": { "type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7] },
+    "layer_health": {
+      "type": "array",
+      "minItems": 7,
+      "maxItems": 7,
+      "items": { "type": "string", "enum": ["pass", "warn", "fail", "skip"] }
+    },
+    "phase_posture": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "units": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/UnitPhaseStatus" }
+    },
+    "unit_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "failing", "drifting", "nominal_hidden"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "failing": { "type": "integer", "minimum": 0 },
+        "drifting": { "type": "integer", "minimum": 0 },
+        "nominal_hidden": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cross_phase_edges": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/CrossPhaseCoupling" }
+    },
+    "hygiene": { "$ref": "#/$defs/HygieneReport" },
+    "pagination": { "$ref": "#/$defs/PaginationState" },
+    "truncated": { "type": "boolean", "default": false },
+    "items": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ScreenItem" }
+    },
+    "footer": { "$ref": "#/$defs/CheckStateFooter" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "screen_id": { "enum": ["check.global", "check.scoped"] } }
+      },
+      "then": {
+        "required": ["layer_health", "footer", "pagination"]
+      }
+    }
+  ],
+  "$defs": {
+    "ExecutionScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["global", "wave", "domain", "app"] },
+        "target": { "type": "string" }
+      }
+    },
+    "UnitPhaseStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "kind", "current_phase", "phase_status", "layer_health", "boundary_locks"],
+      "properties": {
+        "unit": { "type": "string" },
+        "kind": { "type": "string", "enum": ["domain", "kernel", "plugin", "contract", "app", "frontend", "platform", "package", "infra"] },
+        "current_phase": { "type": "string" },
+        "phase_status": {
+          "type": "string",
+          "enum": ["complete", "incomplete", "drift_warn"]
+        },
+        "errors": { "type": "integer", "minimum": 0 },
+        "warnings": { "type": "integer", "minimum": 0 },
+        "layer_health": { "type": "object", "additionalProperties": { "type": "string" } },
+        "boundary_locks": { "type": "array", "items": { "type": "string" } },
+        "stubs_allowed": { "type": "integer", "minimum": 0 },
+        "stubs_illegal": { "type": "integer", "minimum": 0 },
+        "drill_down": { "$ref": "#/$defs/AgentAction" }
+      }
+    },
+    "CrossPhaseCoupling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["consumer", "consumer_phase", "dependency", "dependency_phase", "pin_status"],
+      "properties": {
+        "consumer": { "type": "string" },
+        "consumer_phase": { "type": "string" },
+        "dependency": { "type": "string" },
+        "dependency_phase": { "type": "string" },
+        "pin_status": { "type": "string", "enum": ["nominal", "mismatch"] },
+        "pinned_abi_hash": { "type": "string" },
+        "live_abi_hash": { "type": "string" },
+        "fake_adapter": { "type": "string" },
+        "fake_drops_at": { "type": "string" }
+      }
+    },
+    "HygieneReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline_debt_count", "is_baseline_frozen", "dirty_files_count"],
+      "properties": {
+        "token_warn_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "tokens", "cap"],
+            "properties": {
+              "file": { "type": "string" },
+              "tokens": { "type": "integer", "minimum": 0 },
+              "cap": { "type": "integer", "minimum": 1 }
+            }
+          }
+        },
+        "active_pragmas": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "line", "until"],
+            "properties": {
+              "file": { "type": "string" },
+              "line": { "type": "integer", "minimum": 1 },
+              "until": { "type": "string" }
+            }
+          }
+        },
+        "baseline_debt_count": { "type": "integer", "minimum": 0 },
+        "is_baseline_frozen": { "type": "boolean" },
+        "dirty_files_count": { "type": "integer", "minimum": 0 },
+        "hard_lock_violations": { "type": "integer", "minimum": 0 },
+        "zero_loc_violations": { "type": "integer", "minimum": 0 },
+        "scope_violations": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "PaginationState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "page", "limit", "total_pages", "total_items", "bypassed"],
+          "properties": {
+            "mode": { "const": "page_limit" },
+            "page": { "type": "integer", "minimum": 1 },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
+            "total_pages": { "type": "integer", "minimum": 1 },
+            "total_items": { "type": "integer", "minimum": 0 },
+            "bypassed": { "type": "boolean" },
+            "bypass_reason": { "type": "string", "enum": ["file_output", "sarif"] },
+            "next_argv": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "has_more"],
+          "properties": {
+            "mode": { "const": "cursor" },
+            "cursor": { "type": "string" },
+            "next_cursor": { "type": "string" },
+            "has_more": { "type": "boolean" },
+            "tokens_used": { "type": "integer", "minimum": 0 },
+            "tokens_budget": { "type": "integer", "minimum": 1 },
+            "next_argv": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": { "const": "none" }
+          }
+        }
+      ]
+    },
+    "ScreenItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item_id", "kind", "summary"],
+      "properties": {
+        "item_id": { "type": "string" },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "diagnostic",
+            "ctx_chunk",
+            "contract_diff",
+            "transition_step",
+            "artifact_mutation",
+            "plugin_status"
+          ]
+        },
+        "rule_id": { "type": "string" },
+        "severity": { "type": "string", "enum": ["error", "warning", "info"] },
+        "exit_code": { "type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7] },
+        "pipeline_layer": { "type": "string", "enum": ["L0", "L1", "L2", "L3", "L4", "L5", "L6"] },
+        "unit": { "type": "string" },
+        "phase": { "type": "string" },
+        "next_phase": { "type": "string" },
+        "location": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file"],
+          "properties": {
+            "file": { "type": "string" },
+            "line": { "type": "integer", "minimum": 1 },
+            "col": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "boundary_locks": { "type": "array", "items": { "type": "string" } },
+        "tokens": { "type": "integer", "minimum": 0 },
+        "hash_before": { "type": "string" },
+        "hash_after": { "type": "string" },
+        "summary": { "type": "string" },
+        "content": { "type": "string" },
+        "evidence": { "type": "object" },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AgentAction" }
+        },
+        "occurrences": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "line", "col"],
+            "properties": {
+              "file": { "type": "string" },
+              "line": { "type": "integer", "minimum": 1 },
+              "col": { "type": "integer", "minimum": 1 },
+              "symbol": { "type": "string" },
+              "snippet": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "AgentAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "safe_auto", "argv"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["inspect", "context", "remediate", "promote", "demote", "sweep", "paginate"] },
+        "label": { "type": "string" },
+        "safe_auto": { "type": "boolean" },
+        "requires_approval": { "type": "string", "enum": ["Auto", "Signed"] },
+        "argv": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string" }
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tool", "args"],
+          "properties": {
+            "tool": { "type": "string" },
+            "args": { "type": "object" }
+          }
+        }
+      }
+    },
+    "CheckStateFooter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit_code", "status", "next_actions"],
+      "properties": {
+        "exit_code": { "type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7] },
+        "status": {
+          "type": "string",
+          "enum": ["pass", "phase_incomplete", "gate_blocked", "scope_violation", "containment_fault", "internal_fault", "token_cap_breached", "compiler_fault", "breaking_contract_drift"]
+        },
+        "token_count": { "type": "integer", "minimum": 0, "maximum": 250 },
+        "next_actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AgentAction" }
+        }
+      }
+    }
+  }
+}

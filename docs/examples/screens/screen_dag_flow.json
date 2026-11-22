@@ -1,0 +1,483 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schema_version": 1,
+  "description": "Complete screen flow for all 11 core commands (§4.1) + dynamic cmd-* plugins (§4.2). `nodes.*.edges` forms a strict forward DAG; fix-and-recheck loops live in `remediation_cycles`.",
+  "entry_screens": [
+    "init.wizard",
+    "init.receipt",
+    "check.global",
+    "contract.extract.receipt",
+    "ctx.pack",
+    "contract.diff.report",
+    "sweep.receipt",
+    "promote.plan",
+    "demote.plan",
+    "plugin.list_doctor",
+    "mcp.server"
+  ],
+  "terminal_screens": [
+    "promote.receipt",
+    "mcp.server"
+  ],
+  "exit_precedence": [7, 6, 3, 2, 1, 5, 4, 0],
+  "nodes": {
+    "init.wizard": {
+      "command": "lasagna init",
+      "requires_tty": true,
+      "headless_fallback": "init.receipt",
+      "fixture_tty": "lasagna-init.baseline.tty",
+      "formats": ["tty"],
+      "pagination": "none",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "action:commit",
+          "to": "init.receipt",
+          "cli": "lasagna init --preset {preset} --lang {lang} --yes"
+        }
+      ]
+    },
+    "init.receipt": {
+      "command": "lasagna init --yes",
+      "requires_tty": false,
+      "fixture_tty": "lasagna-init.frame2.tty",
+      "formats": ["tty", "agent-json"],
+      "pagination": "none",
+      "report_output_mode": "summary_log",
+      "footer_required": false,
+      "embedded_checks": ["L0", "L1", "L2", "L3", "L4", "L5", "L6"],
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "exit:0",
+          "to": "check.global",
+          "cli": "lasagna check"
+        },
+        {
+          "on": "action:add_domain",
+          "to": "domain.add.receipt",
+          "cli": "lasagna domain add {ids}"
+        },
+        {
+          "on": "action:add_contract",
+          "to": "contract.add.receipt",
+          "cli": "lasagna contract add {ids} --idl {idl}"
+        }
+      ]
+    },
+    "preset.list": {
+      "command": "lasagna preset list|validate",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "action:install_or_update",
+          "to": "preset.receipt",
+          "cli": "lasagna preset add {uri}"
+        }
+      ]
+    },
+    "preset.receipt": {
+      "command": "lasagna preset add|update {target}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "none",
+      "report_output_mode": "summary_log",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "exit:0",
+          "to": "check.global",
+          "cli": "lasagna check"
+        }
+      ]
+    },
+    "domain.add.receipt": {
+      "command": "lasagna domain add {ids}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "none",
+      "report_output_mode": "summary_log",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "exit:0",
+          "to": "check.scoped",
+          "cli": "lasagna check --scope {unit}"
+        }
+      ]
+    },
+    "contract.add.receipt": {
+      "command": "lasagna contract add {ids}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "none",
+      "report_output_mode": "summary_log",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "exit:0",
+          "to": "contract.codegen.report",
+          "cli": "lasagna contract codegen {contract_id}"
+        }
+      ]
+    },
+    "contract.extract.receipt": {
+      "command": "lasagna contract extract --from {unit} --out {contract_id}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "none",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "exit:0",
+          "to": "promote.plan",
+          "cli": "lasagna promote {unit} P1"
+        }
+      ]
+    },
+    "contract.codegen.report": {
+      "command": "lasagna contract codegen {contract_id}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "exit:0",
+          "to": "check.global",
+          "cli": "lasagna check"
+        }
+      ]
+    },
+    "check.global": {
+      "command": "lasagna check",
+      "scope_default": "global",
+      "requires_tty": false,
+      "fixture_tty": "lasagna-check.tty",
+      "json_contract": "CheckReport",
+      "formats": ["tty", "agent-json", "sarif"],
+      "pagination": "page_limit",
+      "pagination_bypass_on": ["file_output", "sarif"],
+      "footer_required": true,
+      "footer_max_tokens": 250,
+      "mcp_tool": "lasagna_check",
+      "edges": [
+        {
+          "on": "exit:1|2|3|4|5",
+          "to": "check.scoped",
+          "cli": "lasagna check --scope {unit}"
+        },
+        {
+          "on": "exit:1|2|3|4|5",
+          "to": "ctx.pack",
+          "cli": "lasagna ctx {unit}"
+        },
+        {
+          "on": "rule:ABI_PIN_MISMATCH|CONTRACT_DRIFT_DETECTED",
+          "to": "contract.diff.report",
+          "cli": "lasagna contract diff --base HEAD~1"
+        },
+        {
+          "on": "rule:CODEGEN_PARITY_MISMATCH",
+          "to": "contract.codegen.report",
+          "cli": "lasagna contract codegen {contract_id} --strict"
+        },
+        {
+          "on": "exit:4|rule:TOKEN_CAP",
+          "to": "ctx.pack",
+          "cli": "lasagna ctx {unit} --budget"
+        },
+        {
+          "on": "exit:6|rule:CONTAINMENT_VIOLATION|BOUNDARY_LOCK_VIOLATION|LEGACY_EXPANSION_FORBIDDEN",
+          "to": "sweep.receipt",
+          "cli": "lasagna sweep"
+        },
+        {
+          "on": "exit:7",
+          "to": "plugin.list_doctor",
+          "cli": "lasagna plugin doctor"
+        },
+        {
+          "on": "action:promote",
+          "to": "promote.plan",
+          "cli": "lasagna promote {unit} {next_phase} --dry-run"
+        },
+        {
+          "on": "action:paginate",
+          "to": "check.global",
+          "kind": "self_page",
+          "cli": "lasagna check --page {next_page}"
+        }
+      ]
+    },
+    "check.scoped": {
+      "command": "lasagna check --scope {unit}",
+      "requires_tty": false,
+      "json_contract": "CheckReport",
+      "formats": ["tty", "agent-json", "sarif"],
+      "pagination": "page_limit",
+      "pagination_bypass_on": ["file_output", "sarif"],
+      "footer_required": true,
+      "footer_max_tokens": 250,
+      "mcp_tool": "lasagna_check",
+      "edges": [
+        {
+          "on": "exit:1|2|3|4|5",
+          "to": "ctx.pack",
+          "cli": "lasagna ctx {unit}"
+        },
+        {
+          "on": "exit:3|rule:ABI_PIN_MISMATCH",
+          "to": "demote.plan",
+          "cli": "lasagna demote {unit} {target_phase} --soft --reason {rule_id}"
+        },
+        {
+          "on": "exit:6|rule:CONTAINMENT_VIOLATION|BOUNDARY_LOCK_VIOLATION|LEGACY_EXPANSION_FORBIDDEN",
+          "to": "sweep.receipt",
+          "cli": "lasagna sweep --scope {unit}"
+        },
+        {
+          "on": "exit:7",
+          "to": "plugin.list_doctor",
+          "cli": "lasagna plugin doctor"
+        },
+        {
+          "on": "action:promote",
+          "to": "promote.plan",
+          "cli": "lasagna promote {unit} {next_phase} --dry-run"
+        }
+      ]
+    },
+    "ctx.pack": {
+      "command": "lasagna ctx {unit} [--budget]",
+      "scope_default": "global",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "cursor",
+      "rejected_flags": ["--page", "--limit"],
+      "footer_required": false,
+      "mcp_tool": "lasagna_ctx",
+      "edges": [
+        {
+          "on": "action:paginate",
+          "to": "ctx.pack",
+          "kind": "self_cursor",
+          "cli": "lasagna ctx {unit} --cursor {next_cursor}"
+        }
+      ]
+    },
+    "contract.diff.report": {
+      "command": "lasagna contract diff --base {base_ref}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": "lasagna_contract_diff",
+      "edges": [
+        {
+          "on": "diff:non_breaking_or_pin_update",
+          "to": "contract.pin.receipt",
+          "cli": "lasagna contract pin {contract_id} --scope {unit} --reason {reason}"
+        },
+        {
+          "on": "diff:breaking_preship",
+          "to": "check.scoped",
+          "cli": "lasagna check"
+        },
+        {
+          "on": "diff:breaking_published",
+          "to": "demote.plan",
+          "cli": "lasagna demote {unit} {target_phase} --soft --cascade --reason breaking_contract_diff"
+        },
+        {
+          "on": "diff:version_fork",
+          "to": "contract.add.receipt",
+          "cli": "lasagna contract add {contract_id}-v2 --idl native"
+        }
+      ]
+    },
+    "contract.pin.receipt": {
+      "command": "lasagna contract pin {contract_id}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": "lasagna_contract_pin",
+      "edges": []
+    },
+    "sweep.receipt": {
+      "command": "lasagna sweep",
+      "scope_default": "global",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "none",
+      "report_output_mode": "summary_log",
+      "footer_required": false,
+      "mcp_tool": "lasagna_sweep",
+      "edges": [
+        {
+          "on": "action:restore_quarantine",
+          "to": "sweep.receipt",
+          "kind": "self_restore",
+          "cli": "lasagna sweep --restore {quarantine_id}"
+        }
+      ]
+    },
+    "demote.plan": {
+      "command": "lasagna demote {unit} {target_phase} --soft|--restore --reason {reason}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "approval:Signed",
+          "to": "demote.plan",
+          "kind": "self_sign",
+          "cli": "lasagna demote {unit} {target_phase} --soft --reason {reason} --sign"
+        }
+      ]
+    },
+    "promote.plan": {
+      "command": "lasagna promote {unit} {next_phase} --dry-run",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": "lasagna_promote",
+      "edges": [
+        {
+          "on": "gate:ready_for_commit",
+          "to": "promote.receipt",
+          "cli": "lasagna promote {unit} {next_phase}"
+        },
+        {
+          "on": "approval:Signed",
+          "to": "promote.receipt",
+          "cli": "lasagna promote {unit} {next_phase} --sign"
+        },
+        {
+          "on": "exit:2|rule:MISSING_CRYPTO_SIGNATURE",
+          "to": "promote.plan",
+          "kind": "self_sign",
+          "cli": "lasagna promote {unit} {next_phase} --sign"
+        }
+      ]
+    },
+    "promote.receipt": {
+      "command": "lasagna promote {unit} {next_phase}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": "lasagna_promote",
+      "edges": []
+    },
+    "plugin.list_doctor": {
+      "command": "lasagna plugin list|doctor",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "page_limit",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": [
+        {
+          "on": "action:mutate_plugin",
+          "to": "plugin.receipt",
+          "cli": "lasagna plugin add|update|remove|fetch {target}"
+        }
+      ]
+    },
+    "plugin.receipt": {
+      "command": "lasagna plugin add|update|remove|fetch {target}",
+      "requires_tty": false,
+      "formats": ["tty", "agent-json"],
+      "pagination": "none",
+      "report_output_mode": "summary_log",
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": []
+    },
+    "plugin.dynamic_cmd": {
+      "command": "lasagna [x <plugin_id>] <subcommand>",
+      "requires_tty": false,
+      "supports_report_gated": true,
+      "supports_scope_gated": true,
+      "pagination": "conditional_page_limit",
+      "footer_required": false,
+      "mcp_tool": "dynamic_registered",
+      "edges": []
+    },
+    "mcp.server": {
+      "command": "lasagna mcp --stdio|--sse {addr}",
+      "requires_tty": false,
+      "formats": ["json-rpc"],
+      "pagination": "none",
+      "rejected_flags": ["--output", "--page", "--limit"],
+      "footer_required": false,
+      "mcp_tool": null,
+      "edges": []
+    }
+  },
+  "remediation_cycles": [
+    {
+      "from": "ctx.pack",
+      "on": "after_edit",
+      "to": "check.scoped",
+      "cli": "lasagna check --scope {unit}"
+    },
+    {
+      "from": "contract.pin.receipt",
+      "on": "exit:0",
+      "to": "check.scoped",
+      "cli": "lasagna check --scope {unit}"
+    },
+    {
+      "from": "demote.plan",
+      "on": "exit:0",
+      "to": "check.scoped",
+      "cli": "lasagna check --scope {unit}"
+    },
+    {
+      "from": "sweep.receipt",
+      "on": "exit:0",
+      "to": "check.global",
+      "cli": "lasagna check"
+    },
+    {
+      "from": "plugin.receipt",
+      "on": "exit:0",
+      "to": "check.global",
+      "cli": "lasagna check"
+    },
+    {
+      "from": "contract.codegen.report",
+      "on": "after_idl_fix",
+      "to": "check.global",
+      "cli": "lasagna check"
+    },
+    {
+      "from": "ctx.pack",
+      "on": "exit:4|rule:TOKEN_CAP",
+      "to": "ctx.pack",
+      "cli": "lasagna ctx {unit} --budget"
+    },
+    {
+      "from": "promote.plan",
+      "on": "exit:3|5",
+      "to": "check.scoped",
+      "cli": "lasagna check --scope {unit}"
+    }
+  ]
+}
