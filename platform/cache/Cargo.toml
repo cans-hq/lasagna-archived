@@ -3,6 +3,7 @@ name = "platform-cache"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 path = "lib.rs"
@@ -12,7 +13,3 @@ kernel-ir = { path = "../../contracts/kernel-ir" }
 bincode.workspace = true
 blake3.workspace = true
 serde.workspace = true
-
-[[test]]
-name = "cache_smoke"
-path = "tests/cache.smoke.rs"

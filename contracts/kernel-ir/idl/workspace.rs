@@ -74,6 +74,22 @@ pub enum PluginHookKind {
     CommandPlugin,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PlatformTriple {
+    #[serde(rename = "x86_64-unknown-linux-gnu")]
+    X86_64UnknownLinuxGnu,
+    #[serde(rename = "x86_64-unknown-linux-musl")]
+    X86_64UnknownLinuxMusl,
+    #[serde(rename = "aarch64-unknown-linux-gnu")]
+    Aarch64UnknownLinuxGnu,
+    #[serde(rename = "aarch64-apple-darwin")]
+    Aarch64AppleDarwin,
+    #[serde(rename = "x86_64-apple-darwin")]
+    X86_64AppleDarwin,
+    #[serde(rename = "x86_64-pc-windows-msvc")]
+    X86_64PcWindowsMsvc,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LockedPlugin {
     pub id: String,
@@ -82,7 +98,7 @@ pub struct LockedPlugin {
     pub commit_sha: Option<String>,
     pub hooks: Vec<PluginHookKind>,
     pub capabilities: CapabilitySpec,
-    pub platform_binaries: Option<BTreeMap<String, String>>,
+    pub platform_binaries: Option<BTreeMap<PlatformTriple, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,7 +261,7 @@ pub struct LockfilePluginEntry {
     pub hooks: Vec<PluginHookKind>,
     pub capabilities: CapabilitySpec,
     #[serde(default)]
-    pub platform_binaries: Option<BTreeMap<String, String>>,
+    pub platform_binaries: Option<BTreeMap<PlatformTriple, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

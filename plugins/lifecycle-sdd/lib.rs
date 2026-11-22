@@ -14,42 +14,36 @@ pub struct LifecycleSddPlugin;
 
 impl LifecyclePlugin for LifecycleSddPlugin {
     fn describe(&self, _cfg: &Value) -> Result<LifecycleSchema, PluginErr> {
-        Ok(core::schema::default_sdd_5_schema())
+        todo!("describe merged sdd-5 LifecycleSchema")
     }
 
-    fn evaluate_domain(&self, input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic> {
-        if input.modules.is_empty() {
-            return Vec::new();
-        }
-        core::planner::evaluate_unit_lifecycle(input)
+    fn evaluate_domain(&self, _input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic> {
+        todo!("evaluate unit lifecycle diagnostics")
     }
 
     fn plan_promote(
         &self,
-        unit: &UnitState,
-        target: &PhaseId,
-        opts: &PromoteOpts,
-        graph: &DomainGraph,
-        snap: &WorkspaceSnapshot,
+        _unit: &UnitState,
+        _target: &PhaseId,
+        _opts: &PromoteOpts,
+        _graph: &DomainGraph,
+        _snap: &WorkspaceSnapshot,
     ) -> Result<TransitionPlan, Vec<Diagnostic>> {
-        core::planner::plan_promote_unit(unit, target, opts, graph, snap)
+        todo!("plan transactional promotion")
     }
 
     fn plan_demote(
         &self,
-        unit: &UnitState,
-        target: &PhaseId,
-        opts: &DemoteOpts,
-        graph: &DomainGraph,
-        snap: &WorkspaceSnapshot,
+        _unit: &UnitState,
+        _target: &PhaseId,
+        _opts: &DemoteOpts,
+        _graph: &DomainGraph,
+        _snap: &WorkspaceSnapshot,
     ) -> Result<DemotionPlan, Vec<Diagnostic>> {
-        core::planner::plan_demote_unit(unit, target, opts, graph, snap)
+        todo!("plan transactional demotion")
     }
 
     fn on_transitioned(&self, _event: TransitionEvent) -> Result<(), PluginErr> {
-        Err(PluginErr {
-            code: "NOT_IMPLEMENTED".into(),
-            message: "transition hook pending P3".into(),
-        })
+        todo!("handle transitioned anchor event")
     }
 }

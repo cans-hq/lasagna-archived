@@ -1,17 +1,27 @@
 mod core;
 
 use kernel_ir::idl::module_ir::ParsedModule;
-use kernel_ir::idl::telemetry::Diagnostic;
-use plugin_abi::idl::hooks::RulePlugin;
+use kernel_ir::idl::telemetry::{ContractDiffReport, Diagnostic};
+use kernel_ir::idl::workspace::WorkspaceSnapshot;
+use plugin_abi::idl::hooks::{ContractDiffHook, RulePlugin};
 use serde_json::Value;
 
 pub struct RuleDagPurityPlugin;
 
+impl ContractDiffHook for RuleDagPurityPlugin {
+    fn diff_contracts(
+        &self,
+        _base_ref: &str,
+        _target: Option<&str>,
+        _allow_contract_change: bool,
+        _snap: &WorkspaceSnapshot,
+    ) -> ContractDiffReport {
+        todo!("compute branch-aware contract diff report")
+    }
+}
+
 impl RulePlugin for RuleDagPurityPlugin {
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-        if batch.is_empty() {
-            return Vec::new();
-        }
-        core::dag::evaluate_batch(batch, cfg)
+    fn evaluate(&self, _batch: &[ParsedModule], _cfg: &Value) -> Vec<Diagnostic> {
+        todo!("evaluate DAG and purity rules over module batch")
     }
 }

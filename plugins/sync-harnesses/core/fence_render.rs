@@ -1,7 +1,5 @@
 use plugin_abi::idl::hooks::RepoMapSummary;
 
-pub fn render_summary_fence(map: &RepoMapSummary) -> String {
-    let begin = &map.config.containment.sync.fence_begin;
-    let end = &map.config.containment.sync.fence_end;
-    format!("{begin}\n- **Tracked Units:** {}\n{end}", map.units.len())
+pub fn render_summary_fence(_map: &RepoMapSummary) -> String {
+    todo!("render <400 BPE fenced AGENTS.md summary block")
 }

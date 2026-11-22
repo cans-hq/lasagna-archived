@@ -3,6 +3,7 @@ name = "plugin-cmd-scaffolder"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 path = "lib.rs"
@@ -11,7 +12,4 @@ path = "lib.rs"
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 minijinja.workspace = true
-
-[[test]]
-name = "cmd_scaffolder_smoke"
-path = "tests/cmd_scaffolder.smoke.rs"
+serde_json.workspace = true

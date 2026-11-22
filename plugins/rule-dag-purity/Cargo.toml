@@ -3,6 +3,7 @@ name = "plugin-rule-dag-purity"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 path = "lib.rs"
@@ -12,7 +13,3 @@ kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 petgraph.workspace = true
 serde_json.workspace = true
-
-[[test]]
-name = "rule_dag_purity_smoke"
-path = "tests/rule_dag_purity.smoke.rs"

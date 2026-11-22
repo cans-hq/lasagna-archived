@@ -46,6 +46,7 @@ serde_json = "1.0.133"
 minijinja = "2.5.0"
 uuid = { version = "1.11.0", features = ["v7"] }
 globset = "0.4.15"
+which = "7.0.0"
 
 # Minimum-resource profile: minimal RAM, zero debug symbols, single codegen unit, no incremental cache bloat
 [profile.min-res]

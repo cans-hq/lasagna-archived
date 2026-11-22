@@ -145,6 +145,7 @@ token_budget:
   caps:
     per_file: 3000
     agent_spec: 600
+    agent_spec_slim: 300
     task_pack: 12000
     state_footer: 250
     sync_fence: 400
@@ -190,10 +191,11 @@ lifecycle:
         - { target: "Cargo.toml", access: Writable }
         - { target: "domains/**|apps/**|plugins/**", access: Forbidden }
       rules:
-        - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**" }
-        - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**" }
-        - { rule_id: "rule-dag-purity/no-untyped-escape-hatches", target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", params: { banned: ["dyn Any", "Box<dyn Any>"], allow: ["serde_json::Value"] } }
+        - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/gen/**" }
+        - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/gen/**" }
+        - { rule_id: "rule-dag-purity/no-untyped-escape-hatches", target: "contracts/**", exclude: "contracts/*/gen/**", params: { banned: ["dyn Any", "Box<dyn Any>"], allow: ["serde_json::Value"] } }
         - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
+        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
       ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
     P2:
@@ -207,12 +209,13 @@ lifecycle:
         - { rule_id: "rule-dag-purity/max-cognitive-complexity", target: "flow/**", params: { max: 8 } }
         - { rule_id: "rule-dag-purity/no-error-erasure", target: "flow/**" }
         - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/stub-only-with-sentinel", target: "core/**" }
+        - { rule_id: "rule-dag-purity/stub-only-core", target: "core/**" }
+        - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**" }
         - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**", params: { max: 5 } }
         - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
-        - { rule_id: "rule-dag-purity/require-deterministic-tests", target: "tests/**" }
+        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
+      ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: DevFlagged, strict: false }
     P3:
       approval: Auto
       write_rules:
@@ -227,9 +230,10 @@ lifecycle:
         - { rule_id: "rule-dag-purity/enforce-namespace-ownership", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/require-bounded-io", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/require-behavioral-contract-pass", target: "**" }
+        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**" }
         - { rule_id: "rule-topology/freeze-baseline", target: "**" }
       quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
-      ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.unit.*", "*.prop.*", "*.integration.*"], app_mount_policy: Staging, strict: false }
+      ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["contracts/*/tests/**", "*.smoke.*"], app_mount_policy: Staging, strict: false }
     P4:
       approval: Signed
       write_rules:

@@ -6,6 +6,7 @@ use plugin_abi::idl::wire::{
 };
 
 pub use crate::core::capability_guard::SandboxError;
+pub use crate::core::wire_codec::{decode_command_response, encode_rule_batch_rpc};
 pub use crate::ports::process_sandbox::StdioProcessPort;
 
 #[derive(Debug, Default)]

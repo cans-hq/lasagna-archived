@@ -3,8 +3,10 @@ use std::path::PathBuf;
 use kernel_ir::idl::lifecycle::LifecycleSchema;
 use kernel_ir::idl::module_ir::ParsedModule;
 
-pub use crate::core::cache_key::{compute_module_key, CacheKeyInputs, ModuleCacheKey};
-pub use crate::core::codec::CacheError;
+pub use crate::core::cache_key::{
+    compute_lifecycle_key, compute_module_key, CacheKeyInputs, ModuleCacheKey,
+};
+pub use crate::core::codec::{decode_lifecycle, decode_module, encode_lifecycle, encode_module, CacheError};
 
 pub trait ModuleCacheStore: Send + Sync {
     fn get_module(&self, key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError>;

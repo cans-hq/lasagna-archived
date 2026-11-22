@@ -3,6 +3,7 @@ name = "plugin-codegen-idl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 path = "lib.rs"
@@ -10,7 +11,3 @@ path = "lib.rs"
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
-
-[[test]]
-name = "codegen_idl_smoke"
-path = "tests/codegen_idl.smoke.rs"

@@ -15,25 +15,19 @@ pub struct MemoryCacheStore {
 }
 
 impl ModuleCacheStore for MemoryCacheStore {
-    fn get_module(&self, key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError> {
-        let guard = self.modules.lock().map_err(|e| CacheError::IoFault(e.to_string()))?;
-        Ok(guard.get(&key.0).cloned())
+    fn get_module(&self, _key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError> {
+        todo!("read cached ParsedModule from memory map")
     }
 
-    fn put_module(&self, key: &ModuleCacheKey, module: &ParsedModule) -> Result<(), CacheError> {
-        let mut guard = self.modules.lock().map_err(|e| CacheError::IoFault(e.to_string()))?;
-        guard.insert(key.0, module.clone());
-        Ok(())
+    fn put_module(&self, _key: &ModuleCacheKey, _module: &ParsedModule) -> Result<(), CacheError> {
+        todo!("write ParsedModule into memory map")
     }
 
-    fn get_lifecycle(&self, key: &[u8; 32]) -> Result<Option<LifecycleSchema>, CacheError> {
-        let guard = self.lifecycles.lock().map_err(|e| CacheError::IoFault(e.to_string()))?;
-        Ok(guard.get(key).cloned())
+    fn get_lifecycle(&self, _key: &[u8; 32]) -> Result<Option<LifecycleSchema>, CacheError> {
+        todo!("read cached LifecycleSchema from memory map")
     }
 
-    fn put_lifecycle(&self, key: &[u8; 32], schema: &LifecycleSchema) -> Result<(), CacheError> {
-        let mut guard = self.lifecycles.lock().map_err(|e| CacheError::IoFault(e.to_string()))?;
-        guard.insert(*key, schema.clone());
-        Ok(())
+    fn put_lifecycle(&self, _key: &[u8; 32], _schema: &LifecycleSchema) -> Result<(), CacheError> {
+        todo!("write LifecycleSchema into memory map")
     }
 }

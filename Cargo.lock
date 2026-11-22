@@ -125,8 +125,23 @@ version = "0.1.0"
 dependencies = [
  "domain-containment",
  "domain-pipeline",
+ "domain-plugin-registry",
+ "domain-sandbox",
  "kernel-ir",
+ "platform-cache",
+ "platform-telemetry",
  "plugin-abi",
+ "plugin-cmd-scaffolder",
+ "plugin-codegen-idl",
+ "plugin-ctx-bpe",
+ "plugin-lang-go",
+ "plugin-lang-python",
+ "plugin-lang-rust",
+ "plugin-lang-typescript",
+ "plugin-lifecycle-sdd",
+ "plugin-rule-dag-purity",
+ "plugin-rule-topology",
+ "plugin-sync-harnesses",
  "serde_json",
 ]
 
@@ -383,10 +398,12 @@ dependencies = [
  "globset",
  "ignore",
  "kernel-ir",
+ "petgraph",
  "plugin-abi",
  "rayon",
  "serde_json",
  "tree-sitter",
+ "which",
 ]
 
 [[package]]
@@ -407,6 +424,7 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "serde_json",
+ "which",
 ]
 
 [[package]]
@@ -434,6 +452,12 @@ dependencies = [
  "scopeguard",
  "simdutf8",
 ]
+
+[[package]]
+name = "env_home"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7f84e12ccf0a7ddc17a6c41c93326024c42920d7ee630d04950e6926645c0fe"
 
 [[package]]
 name = "equivalent"
@@ -1540,7 +1564,6 @@ dependencies = [
  "petgraph",
  "serde",
  "serde_json",
- "serde_yml",
 ]
 
 [[package]]
@@ -1738,7 +1761,6 @@ dependencies = [
  "kernel-ir",
  "serde",
  "serde_json",
- "serde_yml",
 ]
 
 [[package]]
@@ -1748,6 +1770,7 @@ dependencies = [
  "kernel-ir",
  "minijinja",
  "plugin-abi",
+ "serde_json",
 ]
 
 [[package]]
@@ -2383,6 +2406,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "which"
+version = "7.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24d643ce3fd3e5b54854602a080f34fb10ab75e0b813ee32d00ca2b44fa74762"
+dependencies = [
+ "either",
+ "env_home",
+ "rustix 1.1.6",
+ "winsafe",
+]
+
+[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2496,6 +2531,12 @@ checksum = "1e90edd2ac1aa278a5c4599b1d89cf03074b610800f866d4026dc199d7929a28"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "winsafe"
+version = "0.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d135d17ab770252ad95e9a872d365cf3090e3be864a34ab46f48555993efc904"
 
 [[package]]
 name = "writeable"

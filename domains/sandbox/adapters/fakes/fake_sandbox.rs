@@ -21,14 +21,14 @@ impl Default for FakeStdioSandbox {
     fn default() -> Self {
         Self {
             manifest: PluginManifest {
-                id: "fake-plugin".into(),
-                abi_version: "1.0.0".into(),
-                hooks: vec![PluginHookKind::RulePlugin],
-                commands: vec![],
+                id: String::new(),
+                abi_version: String::new(),
+                hooks: Vec::new(),
+                commands: Vec::new(),
                 requested_caps: CapabilitySpec {
-                    fs_read: vec!["domains/**".into()],
-                    fs_write: vec![],
-                    exec: vec![],
+                    fs_read: Vec::new(),
+                    fs_write: Vec::new(),
+                    exec: Vec::new(),
                     net: false,
                 },
             },
@@ -47,12 +47,7 @@ impl StdioProcessPort for FakeStdioSandbox {
         _init: &InitRequest,
         _req: &BatchRuleEvalRequest,
     ) -> Result<(PluginManifest, BatchRuleEvalResponse), SandboxError> {
-        Ok((
-            self.manifest.clone(),
-            BatchRuleEvalResponse {
-                diagnostics: self.diagnostics.clone(),
-            },
-        ))
+        todo!("fake dispatch rule evaluation batch over stdio")
     }
 
     fn dispatch_command(
@@ -63,11 +58,6 @@ impl StdioProcessPort for FakeStdioSandbox {
         _init: &InitRequest,
         _req: &CommandExecRequest,
     ) -> Result<(PluginManifest, CommandExecResponse), SandboxError> {
-        Ok((
-            self.manifest.clone(),
-            CommandExecResponse {
-                exit_code: self.exit_code,
-            },
-        ))
+        todo!("fake dispatch command execution over stdio")
     }
 }

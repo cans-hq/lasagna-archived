@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::workspace::{LockfileManifest, PluginIndex, SourceUri};
 
@@ -24,6 +24,13 @@ impl LockfileStorePort for FsRegistryStore {
     fn verify_artifact_sha256(&self, _path: &Path, _expected_hex: &str) -> Result<bool, RegistryError> {
         Err(RegistryError::NotImplemented)
     }
+
+    fn verify_artifacts_batch(
+        &self,
+        _items: &[(String, PathBuf, String)],
+    ) -> Result<Vec<(String, bool, String)>, RegistryError> {
+        Err(RegistryError::NotImplemented)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -36,9 +43,7 @@ impl RemoteFetchPort for OfflineBlockedFetcher {
         _download_dir: &Path,
         offline_enforced: bool,
     ) -> Result<Vec<[u8; 32]>, RegistryError> {
-        if offline_enforced {
-            return Err(RegistryError::OfflineNetworkForbidden);
-        }
-        Err(RegistryError::NotImplemented)
+        let _ = offline_enforced;
+        todo!("fetch plugin sources batch (offline-aware)")
     }
 }

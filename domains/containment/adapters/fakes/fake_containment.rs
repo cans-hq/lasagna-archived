@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use kernel_ir::idl::telemetry::{QuarantineEntry, QuarantineManifest};
+use kernel_ir::idl::telemetry::QuarantineManifest;
 use kernel_ir::idl::workspace::DomainManifest;
 
 use crate::core::scope_guard::ContainmentError;
@@ -16,7 +16,7 @@ pub struct FakeWorktreeAdapter {
 impl Default for FakeWorktreeAdapter {
     fn default() -> Self {
         Self {
-            head_sha: "deadbeef00000000000000000000000000000000".into(),
+            head_sha: String::new(),
             dirty: Vec::new(),
             restored: Mutex::new(Vec::new()),
         }
@@ -25,53 +25,58 @@ impl Default for FakeWorktreeAdapter {
 
 impl WorktreePort for FakeWorktreeAdapter {
     fn acquire_lock(&self, _lock_path: &Path) -> Result<(), ContainmentError> {
-        Ok(())
+        todo!("fake acquire OS-kernel worktree lock")
     }
 
     fn release_lock(&self, _lock_path: &Path) -> Result<(), ContainmentError> {
-        Ok(())
+        todo!("fake release worktree lock")
     }
 
     fn head_sha(&self, _root: &Path) -> Result<String, ContainmentError> {
-        Ok(self.head_sha.clone())
+        todo!("fake resolve HEAD sha")
     }
 
     fn dirty_files(&self, _root: &Path) -> Result<Vec<PathBuf>, ContainmentError> {
-        Ok(self.dirty.clone())
+        todo!("fake list dirty worktree files")
+    }
+
+    fn is_clean(&self, _root: &Path) -> Result<bool, ContainmentError> {
+        todo!("fake report worktree cleanliness")
+    }
+
+    fn hash_diff(&self, _root: &Path, _anchor_sha: &str) -> Result<[u8; 32], ContainmentError> {
+        todo!("fake compute blake3 diff hash against anchor")
     }
 
     fn move_to_quarantine(
         &self,
         _root: &Path,
-        paths: &[PathBuf],
-        quarantine_dir: &Path,
+        _paths: &[PathBuf],
+        _quarantine_dir: &Path,
     ) -> Result<QuarantineManifest, ContainmentError> {
-        let entries = paths
-            .iter()
-            .map(|p| QuarantineEntry {
-                original_path: p.clone(),
-                quarantined_path: quarantine_dir.join(p),
-                pre_blake3: [0u8; 32],
-                reason: "out_of_scope".into(),
-            })
-            .collect();
-        Ok(QuarantineManifest {
-            quarantine_id: "q-fake-1".into(),
-            timestamp_utc_ns: 0,
-            entries,
-        })
+        todo!("fake classify paths into quarantine manifest")
+    }
+
+    fn restore_from_quarantine(
+        &self,
+        _root: &Path,
+        _quarantine_dir: &Path,
+        _quarantine_id: &str,
+    ) -> Result<QuarantineManifest, ContainmentError> {
+        todo!("fake restore quarantined manifest")
     }
 
     fn checkout_restore(
         &self,
         _root: &Path,
-        anchor_sha: &str,
+        _anchor_sha: &str,
         _unit_root: &Path,
     ) -> Result<(), ContainmentError> {
-        if let Ok(mut g) = self.restored.lock() {
-            g.push(anchor_sha.to_string());
-        }
-        Ok(())
+        todo!("fake checkout-restore to anchor sha")
+    }
+
+    fn sync_harnesses_batch(&self, _updates: &[(PathBuf, String)]) -> Result<(), ContainmentError> {
+        todo!("fake sync harness fences batch")
     }
 }
 
@@ -83,7 +88,7 @@ pub struct FakeSignerAdapter {
 impl Default for FakeSignerAdapter {
     fn default() -> Self {
         Self {
-            allow_signature: true,
+            allow_signature: false,
             written: Mutex::new(Vec::new()),
         }
     }
@@ -96,21 +101,22 @@ impl SignerVerifyPort for FakeSignerAdapter {
         _sig_path: Option<&Path>,
         _payload: &[u8],
     ) -> Result<String, ContainmentError> {
-        if self.allow_signature {
-            Ok("ssh-ed25519:fake-principal".into())
-        } else {
-            Err(ContainmentError::SignatureInvalid("rejected by fake".into()))
-        }
+        let _ = self.allow_signature;
+        todo!("fake verify detached signature")
     }
 
     fn write_manifest_atomic(
         &self,
         _manifest_path: &Path,
-        manifest: &DomainManifest,
+        _manifest: &DomainManifest,
     ) -> Result<(), ContainmentError> {
-        if let Ok(mut g) = self.written.lock() {
-            g.push(manifest.clone());
-        }
-        Ok(())
+        todo!("fake write manifest atomically")
+    }
+
+    fn write_manifests_batch(
+        &self,
+        _updates: &[(PathBuf, DomainManifest)],
+    ) -> Result<(), ContainmentError> {
+        todo!("fake write manifests batch")
     }
 }

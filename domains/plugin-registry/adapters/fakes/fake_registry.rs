@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use kernel_ir::idl::workspace::{LockfileManifest, PluginIndex, SourceUri};
@@ -30,22 +30,26 @@ impl Default for FakeRegistryStore {
 
 impl LockfileStorePort for FakeRegistryStore {
     fn read_lockfile(&self, _path: &Path) -> Result<LockfileManifest, RegistryError> {
-        Ok(self.lockfile.clone())
+        todo!("fake read lockfile manifest")
     }
 
     fn read_index(&self, _path: &Path) -> Result<PluginIndex, RegistryError> {
-        let g = self.index.lock().map_err(|e| RegistryError::IoFault(e.to_string()))?;
-        Ok(g.clone())
+        todo!("fake read plugin index")
     }
 
-    fn write_index(&self, _path: &Path, index: &PluginIndex) -> Result<(), RegistryError> {
-        let mut g = self.index.lock().map_err(|e| RegistryError::IoFault(e.to_string()))?;
-        *g = index.clone();
-        Ok(())
+    fn write_index(&self, _path: &Path, _index: &PluginIndex) -> Result<(), RegistryError> {
+        todo!("fake write plugin index")
     }
 
     fn verify_artifact_sha256(&self, _path: &Path, _expected_hex: &str) -> Result<bool, RegistryError> {
-        Ok(true)
+        todo!("fake verify artifact sha256")
+    }
+
+    fn verify_artifacts_batch(
+        &self,
+        _items: &[(String, PathBuf, String)],
+    ) -> Result<Vec<(String, bool, String)>, RegistryError> {
+        todo!("fake verify artifacts batch")
     }
 }
 
@@ -55,13 +59,10 @@ pub struct FakeRemoteFetcher;
 impl RemoteFetchPort for FakeRemoteFetcher {
     fn fetch_batch(
         &self,
-        uris: &[SourceUri],
+        _uris: &[SourceUri],
         _download_dir: &Path,
-        offline_enforced: bool,
+        _offline_enforced: bool,
     ) -> Result<Vec<[u8; 32]>, RegistryError> {
-        if offline_enforced {
-            return Err(RegistryError::OfflineNetworkForbidden);
-        }
-        Ok(vec![[0u8; 32]; uris.len()])
+        todo!("fake fetch plugin sources batch")
     }
 }

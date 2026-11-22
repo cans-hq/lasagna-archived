@@ -10,24 +10,20 @@ pub struct RecordingTelemetrySink {
 
 impl RecordingTelemetrySink {
     pub fn span_count(&self) -> usize {
-        self.spans.lock().map(|g| g.len()).unwrap_or(0)
+        todo!("count recorded spans")
     }
 
     pub fn audit_count(&self) -> usize {
-        self.audits.lock().map(|g| g.len()).unwrap_or(0)
+        todo!("count recorded audit events")
     }
 }
 
 impl TelemetrySink for RecordingTelemetrySink {
-    fn record_span(&self, span: TraceSpan) {
-        if let Ok(mut guard) = self.spans.lock() {
-            guard.push(span);
-        }
+    fn record_span(&self, _span: TraceSpan) {
+        todo!("record trace span in memory")
     }
 
-    fn record_audit(&self, event: AuditEvent) {
-        if let Ok(mut guard) = self.audits.lock() {
-            guard.push(event);
-        }
+    fn record_audit(&self, _event: AuditEvent) {
+        todo!("record audit event in memory")
     }
 }

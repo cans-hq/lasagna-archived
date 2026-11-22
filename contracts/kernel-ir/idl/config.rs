@@ -10,10 +10,25 @@ use super::lifecycle::{
 use super::telemetry::Severity;
 use super::workspace::{ContractTopologyMode, LayoutOverride, LayerKind, UnitKind};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceMode {
+    Greenfield,
+    Brownfield,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceModeConfig {
+    pub mode: WorkspaceMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedGlobalConfig {
     pub schema_version: u32,
+    #[serde(default)]
+    pub workspace: Option<WorkspaceModeConfig>,
     pub topology: TopologyConfig,
     pub contracts: ContractsGlobalConfig,
     pub namespaces: NamespacesConfig,
@@ -212,6 +227,7 @@ pub struct ReachabilityConfig {
 pub struct TokenCapsConfig {
     pub per_file: u32,
     pub agent_spec: u32,
+    pub agent_spec_slim: u32,
     pub task_pack: u32,
     pub state_footer: u32,
     pub sync_fence: u32,

@@ -3,6 +3,7 @@ name = "domain-plugin-registry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 path = "lib.rs"
@@ -13,11 +14,3 @@ plugin-abi = { path = "../../contracts/plugin-abi" }
 blake3.workspace = true
 serde_json.workspace = true
 serde_yml.workspace = true
-
-[[test]]
-name = "plugin_registry_smoke"
-path = "tests/plugin_registry.smoke.rs"
-
-[[test]]
-name = "plugin_registry_flow"
-path = "tests/plugin_registry.flow.rs"

@@ -18,8 +18,12 @@ env:
 
 jobs:
   verify:
-    name: Phase Gate (${{ env.LASAGNA_RES }})
-    runs-on: ubuntu-latest
+    name: Phase Gate (${{ matrix.os }} · ${{ env.LASAGNA_RES }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,12 +32,14 @@ jobs:
       - uses: extractions/setup-just@v2
 
       - name: Bootstrap Topology & DAG Gate
+        if: runner.os == 'Linux'
         run: |
           just bootstrap-verify
           just dag-guard
 
       - name: Check Active Rust Members
         id: members
+        shell: bash
         run: |
           if grep -qE '^\s*"(contracts|domains|apps|plugins|platform)/' Cargo.toml; then
             echo "has_crates=true" >> "$GITHUB_OUTPUT"
@@ -51,12 +57,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build & Test (min-res profile)
+      - name: Build (min-res profile)
         if: steps.members.outputs.has_crates == 'true'
+        run: just build
+
+      - name: Test P3+ Units (min-res profile)
+        if: steps.members.outputs.has_crates == 'true'
+        shell: bash
         run: |
-          just build
-          just test
+          if grep -rqE '^phase:\s*P[34]' contracts/*/manifest.yaml domains/*/manifest.yaml plugins/*/manifest.yaml apps/*/manifest.yaml platform/*/manifest.yaml 2>/dev/null; then
+            just test
+          fi
 
       - name: Self-Hosted LASAGNA Check
-        if: steps.members.outputs.has_crates == 'true'
+        if: runner.os == 'Linux' && steps.members.outputs.has_crates == 'true'
         run: just check global

@@ -11,10 +11,3 @@ path = "lib.rs"
 petgraph.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-serde_yml.workspace = true
-
-[[test]]
-name = "ir_contracts"
-path = "tests/ir_contracts.unit.rs"

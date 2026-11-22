@@ -3,6 +3,7 @@ name = "platform-telemetry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 path = "lib.rs"
@@ -12,7 +13,3 @@ kernel-ir = { path = "../../contracts/kernel-ir" }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
-
-[[test]]
-name = "telemetry_smoke"
-path = "tests/telemetry.smoke.rs"

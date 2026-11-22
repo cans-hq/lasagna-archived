@@ -1,30 +1,17 @@
 use kernel_ir::idl::workspace::{IndexedCommandSpec, PluginIndex};
 
-use super::uri_guard::{is_reserved_verb, RegistryError};
+use super::uri_guard::RegistryError;
 
-pub fn verify_abi_major(host_abi: &str, plugin_abi: &str) -> Result<(), RegistryError> {
-    let host_major = host_abi.split('.').next().unwrap_or("");
-    let plugin_major = plugin_abi.split('.').next().unwrap_or("");
-    if host_major.is_empty() || host_major != plugin_major {
-        return Err(RegistryError::AbiMajorMismatch {
-            expected: host_abi.to_string(),
-            actual: plugin_abi.to_string(),
-        });
-    }
-    Ok(())
+pub fn verify_abi_major(_host_abi: &str, _plugin_abi: &str) -> Result<(), RegistryError> {
+    todo!("verify SemVer major ABI compatibility")
 }
 
-pub fn validate_command_index(index: &PluginIndex) -> Result<(), RegistryError> {
-    for cmd in &index.commands {
-        if is_reserved_verb(&cmd.name) {
-            return Err(RegistryError::ReservedVerbShadowed(cmd.name.clone()));
-        }
-    }
-    Ok(())
+pub fn validate_command_index(_index: &PluginIndex) -> Result<(), RegistryError> {
+    todo!("reject command names shadowing reserved CLI verbs")
 }
 
-pub fn find_command<'a>(index: &'a PluginIndex, verb: &str) -> Option<&'a IndexedCommandSpec> {
-    index.commands.iter().find(|c| c.name == verb)
+pub fn find_command<'a>(_index: &'a PluginIndex, _verb: &str) -> Option<&'a IndexedCommandSpec> {
+    todo!("lookup IndexedCommandSpec by verb")
 }
 
 pub fn verify_digest_hex(_actual: &[u8; 32], _expected_hex: &str) -> bool {

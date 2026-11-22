@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::lifecycle::{LifecycleSchema, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
-use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope};
+use kernel_ir::idl::telemetry::{
+    CascadeImpactRow, CodegenReport, ContextPackReport, ContractDiffReport, Diagnostic,
+    ExecutionScope, GateCheckItem, MutabilityShift,
+};
 use kernel_ir::idl::workspace::{
     ContractId, ContractState, DomainId, LayerKind, UnitId, UnitState, WorkspaceSnapshot,
 };
@@ -63,6 +66,16 @@ pub trait RulePlugin: Send + Sync {
     fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic>;
 }
 
+pub trait ContractDiffHook: Send + Sync {
+    fn diff_contracts(
+        &self,
+        base_ref: &str,
+        target: Option<&str>,
+        allow_contract_change: bool,
+        snap: &WorkspaceSnapshot,
+    ) -> ContractDiffReport;
+}
+
 pub struct LifecycleEvalInput<'a> {
     pub unit: &'a UnitState,
     pub modules: &'a [ParsedModule],
@@ -97,6 +110,12 @@ pub struct TransitionPlan {
     pub stages: Vec<u8>,
     pub test_globs: Vec<String>,
     pub requires_signature: bool,
+    pub gate_checks: Vec<GateCheckItem>,
+    pub e2e_passed: u32,
+    pub e2e_total: u32,
+    pub upstream_floor: Option<PhaseId>,
+    pub allow_fake_fallback: bool,
+    pub mutability_shift: Option<MutabilityShift>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +126,8 @@ pub struct DemotionPlan {
     pub cascaded_domains: Vec<DomainId>,
     pub restore_anchor_sha: Option<String>,
     pub requires_signature: bool,
+    pub impact_rows: Vec<CascadeImpactRow>,
+    pub pre_restore_diff_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,7 +180,7 @@ pub struct ContextSlice {
 }
 
 pub trait ContextPlugin: Send + Sync {
-    fn serialize(&self, slice: &ContextSlice) -> Result<String, PluginErr>;
+    fn serialize(&self, slice: &ContextSlice) -> Result<ContextPackReport, PluginErr>;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,7 +202,12 @@ pub trait SyncPlugin: Send + Sync {
 }
 
 pub trait CodegenPlugin: Send + Sync {
-    fn compile_idl(&self, idl_path: &Path, out_dir: &Path) -> Result<(), PluginErr>;
+    fn compile_idl(
+        &self,
+        idl_path: &Path,
+        out_dir: &Path,
+        strict: bool,
+    ) -> Result<CodegenReport, PluginErr>;
     fn supported_idls(&self) -> Vec<String>;
 }
 

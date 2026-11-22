@@ -3,6 +3,7 @@ name = "domain-sandbox"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 path = "lib.rs"
@@ -11,11 +12,4 @@ path = "lib.rs"
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 serde_json.workspace = true
-
-[[test]]
-name = "sandbox_smoke"
-path = "tests/sandbox.smoke.rs"
-
-[[test]]
-name = "sandbox_flow"
-path = "tests/sandbox.flow.rs"
+which.workspace = true

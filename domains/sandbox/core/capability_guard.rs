@@ -5,37 +5,16 @@ use kernel_ir::idl::workspace::PluginHookKind;
 pub enum SandboxError {
     NotImplemented,
     CapabilityDenied { hook: PluginHookKind, detail: String },
-    TimeoutSigkill { timeout_ms: u64 },
+    TimeoutKilled { timeout_ms: u64 },
     ProtocolFault(String),
     SpawnFault(String),
 }
 
 pub fn validate_hook_capabilities(
-    hooks: &[PluginHookKind],
-    caps: &CapabilitySpec,
+    _hooks: &[PluginHookKind],
+    _caps: &CapabilitySpec,
 ) -> Result<(), SandboxError> {
-    for hook in hooks {
-        match hook {
-            PluginHookKind::RulePlugin | PluginHookKind::ContextPlugin => {
-                if !caps.fs_write.is_empty() || !caps.exec.is_empty() || caps.net {
-                    return Err(SandboxError::CapabilityDenied {
-                        hook: *hook,
-                        detail: "rule/ctx plugins forbid fs_write, exec, and net".into(),
-                    });
-                }
-            }
-            PluginHookKind::LanguagePlugin | PluginHookKind::CodegenPlugin | PluginHookKind::LifecyclePlugin => {
-                if caps.net {
-                    return Err(SandboxError::CapabilityDenied {
-                        hook: *hook,
-                        detail: "net capability forbidden".into(),
-                    });
-                }
-            }
-            PluginHookKind::SyncPlugin | PluginHookKind::CommandPlugin => {}
-        }
-    }
-    Ok(())
+    todo!("enforce default-deny CapabilitySpec per PluginHookKind")
 }
 
 pub fn resolve_scrubbed_env(_env_scrub: &[String]) -> Vec<String> {

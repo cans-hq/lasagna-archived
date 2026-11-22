@@ -23,29 +23,23 @@ impl LanguagePlugin for LangPythonPlugin {
         }
     }
 
-    fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge> {
-        if modules.is_empty() {
-            return Vec::new();
-        }
-        core::resolver::resolve_pyproject_imports(root, modules)
+    fn resolve_imports(&self, _root: &Path, _modules: &[ParsedModule]) -> Vec<ImportEdge> {
+        todo!("resolve pyproject ImportEdges")
     }
 
-    fn compiler_cmd(&self, unit: &UnitState) -> Option<CompilerSpec> {
-        core::delegate::mypy_spec(unit)
+    fn compiler_cmd(&self, _unit: &UnitState) -> Option<CompilerSpec> {
+        todo!("build python compiler spec")
     }
 
-    fn semantic_analyzer_cmd(&self, unit: &UnitState) -> Option<CompilerSpec> {
-        core::delegate::mypy_spec(unit)
+    fn semantic_analyzer_cmd(&self, _unit: &UnitState) -> Option<CompilerSpec> {
+        todo!("build python analyzer spec")
     }
 
-    fn evaluate_semantics(&self, input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
-        if input.modules.is_empty() && input.compiler_diagnostics.is_empty() {
-            return Vec::new();
-        }
-        core::delegate::eval_python_semantics(input)
+    fn evaluate_semantics(&self, _input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
+        todo!("evaluate Python semantic diagnostics")
     }
 
-    fn behavioral_test_cmd(&self, contract: &ContractState) -> Option<CompilerSpec> {
-        core::delegate::pytest_contract_spec(contract)
+    fn behavioral_test_cmd(&self, _contract: &ContractState) -> Option<CompilerSpec> {
+        todo!("build pytest contract test spec")
     }
 }

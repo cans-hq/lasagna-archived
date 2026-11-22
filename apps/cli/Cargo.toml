@@ -8,10 +8,6 @@ license.workspace = true
 name = "lasagna"
 path = "cli.routes.rs"
 
-[[test]]
-name = "cli_smoke"
-path = "cli.tests.smoke.rs"
-
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }

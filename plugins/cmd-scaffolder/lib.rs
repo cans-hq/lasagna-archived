@@ -19,14 +19,11 @@ impl CommandPlugin for CmdScaffolderPlugin {
 
     fn run(
         &self,
-        args: &[String],
-        snapshot: &WorkspaceSnapshot,
+        _args: &[String],
+        _snapshot: &WorkspaceSnapshot,
         _scope: Option<ExecutionScope>,
         _report_sink: Option<&dyn ReportSink>,
     ) -> ExitCode {
-        if args.is_empty() {
-            return ExitCode(1);
-        }
-        core::repo_map::execute_scaffold(args, snapshot)
+        todo!("execute scaffold command")
     }
 }

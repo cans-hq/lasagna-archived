@@ -8,11 +8,8 @@ pub struct SweepPlan {
     pub quarantine_targets: Vec<PathBuf>,
 }
 
-pub fn required_demote_approval(current: ApprovalPolicy, target: ApprovalPolicy) -> ApprovalPolicy {
-    match (current, target) {
-        (ApprovalPolicy::Signed, _) | (_, ApprovalPolicy::Signed) => ApprovalPolicy::Signed,
-        _ => ApprovalPolicy::Auto,
-    }
+pub fn required_demote_approval(_current: ApprovalPolicy, _target: ApprovalPolicy) -> ApprovalPolicy {
+    todo!("resolve max(current, target) approval policy")
 }
 
 pub fn plan_sweep_targets(

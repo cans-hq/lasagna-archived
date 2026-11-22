@@ -8,10 +8,7 @@ use serde_json::Value;
 pub struct RuleTopologyPlugin;
 
 impl RulePlugin for RuleTopologyPlugin {
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-        if batch.is_empty() {
-            return Vec::new();
-        }
-        core::whitelist::evaluate_batch(batch, cfg)
+    fn evaluate(&self, _batch: &[ParsedModule], _cfg: &Value) -> Vec<Diagnostic> {
+        todo!("evaluate topology whitelist rules over module batch")
     }
 }

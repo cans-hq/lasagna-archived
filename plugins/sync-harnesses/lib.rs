@@ -7,11 +7,11 @@ use plugin_abi::idl::hooks::{RepoMapSummary, SyncPlugin};
 pub struct SyncHarnessesPlugin;
 
 impl SyncPlugin for SyncHarnessesPlugin {
-    fn target_files(&self, root: &Path) -> Vec<PathBuf> {
-        core::targets::default_targets(root)
+    fn target_files(&self, _root: &Path) -> Vec<PathBuf> {
+        todo!("resolve harness target files")
     }
 
-    fn render_fence(&self, map: &RepoMapSummary) -> String {
-        core::fence_render::render_summary_fence(map)
+    fn render_fence(&self, _map: &RepoMapSummary) -> String {
+        todo!("render fenced summary block")
     }
 }

@@ -42,9 +42,9 @@ CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · 48 of 48 shown)
       domains/payment/core/types_prep.rs:1:1      payment@P3     ZERO_LOC_FILE_FORBIDDEN (0 lines)
       domains/payment/adapters/temp_fix.rs:1:1    payment@P3     BANNED_STEM (`temp_*`)
 
-  [6] E5/L5 · NO_SHARED_MUTABLE_TEST_STATE + NO_FAKES_IN_INTEGRATION (4 hits) · fix: isolate fixtures
-      domains/payment/tests/refund.integration.rs:14:1  payment@P3  imports `adapters/fakes/billing_fake.rs`
-      domains/payment/tests/payout.integration.rs:8:1   payment@P3  `static mut GLOBAL_DB` shared across cases
+  [6] E1/L1 · PREMATURE_DOMAIN_TESTS (4 hits) · fix: `lasagna sweep` (domain tests/ forbidden below P4)
+      domains/payment/tests/refund.integration.rs:1:1   payment@P3  domain tests/ forbidden below P4
+      domains/payment/tests/payout.integration.rs:1:1   payment@P3  domain tests/ forbidden below P4
       [+2 more]
 
   [7] E4/L2 · NO_DEBUG_NOISE + NO_INSECURE_DEV_SHORTCUTS (2 hits) · fix: remove dbg!/insecure TLS

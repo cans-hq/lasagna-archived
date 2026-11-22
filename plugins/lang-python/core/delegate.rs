@@ -1,19 +1,9 @@
-use std::collections::BTreeMap;
-
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::{ContractState, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
 
-pub fn mypy_spec(unit: &UnitState) -> Option<CompilerSpec> {
-    if unit.manifest.language != "python" {
-        return None;
-    }
-    Some(CompilerSpec {
-        program: "mypy".into(),
-        args: vec!["--strict".into(), ".".into()],
-        env: BTreeMap::new(),
-        cwd: unit.root_dir.clone(),
-    })
+pub fn mypy_spec(_unit: &UnitState) -> Option<CompilerSpec> {
+    todo!("build mypy CompilerSpec")
 }
 
 pub fn pytest_contract_spec(_contract: &ContractState) -> Option<CompilerSpec> {

@@ -26,11 +26,28 @@ impl WorktreePort for GixWorktreeAdapter {
         Err(ContainmentError::NotImplemented)
     }
 
+    fn is_clean(&self, _root: &Path) -> Result<bool, ContainmentError> {
+        Err(ContainmentError::NotImplemented)
+    }
+
+    fn hash_diff(&self, _root: &Path, _anchor_sha: &str) -> Result<[u8; 32], ContainmentError> {
+        Err(ContainmentError::NotImplemented)
+    }
+
     fn move_to_quarantine(
         &self,
         _root: &Path,
         _paths: &[PathBuf],
         _quarantine_dir: &Path,
+    ) -> Result<QuarantineManifest, ContainmentError> {
+        Err(ContainmentError::NotImplemented)
+    }
+
+    fn restore_from_quarantine(
+        &self,
+        _root: &Path,
+        _quarantine_dir: &Path,
+        _quarantine_id: &str,
     ) -> Result<QuarantineManifest, ContainmentError> {
         Err(ContainmentError::NotImplemented)
     }
@@ -41,6 +58,10 @@ impl WorktreePort for GixWorktreeAdapter {
         _anchor_sha: &str,
         _unit_root: &Path,
     ) -> Result<(), ContainmentError> {
+        Err(ContainmentError::NotImplemented)
+    }
+
+    fn sync_harnesses_batch(&self, _updates: &[(PathBuf, String)]) -> Result<(), ContainmentError> {
         Err(ContainmentError::NotImplemented)
     }
 }
@@ -62,6 +83,13 @@ impl SignerVerifyPort for SshSignerAdapter {
         &self,
         _manifest_path: &Path,
         _manifest: &DomainManifest,
+    ) -> Result<(), ContainmentError> {
+        Err(ContainmentError::NotImplemented)
+    }
+
+    fn write_manifests_batch(
+        &self,
+        _updates: &[(PathBuf, DomainManifest)],
     ) -> Result<(), ContainmentError> {
         Err(ContainmentError::NotImplemented)
     }
