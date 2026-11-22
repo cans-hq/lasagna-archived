@@ -313,9 +313,8 @@ $$\text{Built-in Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{
 * **Normalized Token Cap:** Computes `effective_cap = base_cap * profile.token_multiplier` (`[WP §7.1]`). Flags files exceeding `per_file` or `AGENT.md` exceeding `600` BPE tokens.
 * **AST Body Slicer (`ctx`):** For the target domain, includes `AGENT.md`, `manifest.yaml`, `SPEC.md`, target layer files, and matching tests verbatim. For every upstream `depends_on` domain, reads `contract/` files and replaces all `ExportedSymbol.body_span` byte ranges with `/* stripped */`, keeping only `signature_span` and type definitions (`[WP §6.2]`).
 * **Budget Overflow Gate:** Sums total tokens of the sliced payload; if `sum > task_context_cap` (`12,000` default), emits `TASK_CONTEXT_OVERFLOW` advising domain partitioning.
-```
-model
-```markdown
+
+
 ## 6. Verification Pipeline, Parallelism & Incremental Caching
 
 ### 6.1 The 6-Layer Fail-Fast Pipeline (`apps/cli`)
