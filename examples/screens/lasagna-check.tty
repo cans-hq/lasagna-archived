@@ -1,0 +1,46 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CHECK · scope: global · feat/refund @ 9a4f1c2 · offline · 44ms (92% cache)
+ engine: L0✓ L1✓ L2! L3✗ L4✗ L5· L6✓ · target: target/agent-9f2a · trace: 9f8a1c02
+════════════════════════════════════════════════════════════════════════════════════════════
+
+PHASE POSTURE (6 units · 1 slice)
+  P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Promotable now: 0   Blocked: 3   Clean: 3
+
+UNIT PHASE & GATE READINESS
+  UNIT               PHASE (NEXT)  GATE STATUS      WRITABLE NOW          LOCKED / QUARANTINED     STUBS (CUR/NEXT)  DRILL-DOWN
+  payment            P4 ──▶ P5     BLOCKED (2E,1W)  core, tests           contracts,ports,adapters 2 / 1 blk P5      ctx payment
+   └─ slice:refund   P2 ──▶ P3     READY            flow/refund,core/ref  adapters/*               1 / 1 blk P3      ctx payment --slice refund
+  billing            P2 ──▶ P3     BLOCKED (1E)     flow,core,ports,fakes adapters/*               4 / 4 blk P3      ctx billing
+  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  idl, gen (additive)   breaking changes         --                contract-diff --base main
+  identity           P5 ──▶ P6     CLEAN (hold)     adapters, tests       contracts,core,ports     0 / 0             --
+  apps.api           P6 ──▶ P7     CLEAN (Signed)   apps, tests           domains,contracts        --                promote apps.api P7 --sign
+  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core, tests           contracts,ports          0 / 0             promote lang-rust P7 --sign
+
+CROSS-PHASE COUPLINGS & QUARANTINES
+  ! payment@P4 ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (pinned 2a71d0e8 != live 9c4410f3)
+  ~ payment@P4 ──▶ contracts.billing@P2   FAKE ACTIVE: adapters/fakes/billing_fake.rs (drops at P5)
+
+PHASE VIOLATIONS & GATE BLOCKERS (Page 1 of 2 · 3 of 4 shown · next: `lasagna check --page 2`)
+  1. [P4 INVARIANT · ABI_PIN_MISMATCH · E3/L3]
+     domains/payment/manifest.yaml:20:5 (payment@P4)
+     Contract pin for `contracts.billing` drifted (2a71d0e8 != 9c4410f3).
+     fix: Run `lasagna contract-diff --base HEAD~1` then update pin or `demote payment P2 --soft`.
+
+  2. [P4 PURE CORE · CORE_IMPURE_SIGNATURE · E3/L3]
+     domains/payment/core/ledger.rs:48:12 (payment@P4)
+     Closure `Fn(&Entry) -> bool` violates P4 `PureOnly` in `core/`.
+     fix: Replace closure with pure data predicate struct; dispatch in `flow/`.
+
+  3. [P2 SKELETON · COMPILER_ERROR · E5/L4]
+     domains/billing/flow/invoice.rs:19:9 (billing@P2)
+     `cargo check` failed: expected `Result<InvoiceId, BillingErr>`, found `()`.
+     fix: Return `Err(BillingErr::NotImplemented)` or `todo!()` (allowed in P2).
+
+PHASE HYGIENE, BUDGETS & CONTAINMENT
+  Token Caps : payment/core/ledger.rs 3920/4200 (93% [WARN]) · slice dirty total: 12,280
+  Pragmas    : 1 active (`payment/adapters/gw.rs:88` until=P5 [EXPIRES AT NEXT PROMOTE])
+  Debt/Sweep : 14 baselined (frozen at P4+) · 3 dirty files · 0 hard-lock or scope violations
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 3 · Gate Blocked · Next: `lasagna ctx payment` | `lasagna check --scope billing` | `--page 2`
+════════════════════════════════════════════════════════════════════════════════════════════
