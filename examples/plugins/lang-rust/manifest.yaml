@@ -1,0 +1,17 @@
+# plugins/lang-rust/manifest.yaml (kind: plugin | contract_mode: consumer)
+id: lang-rust
+kind: plugin
+language: rust
+contract_mode: consumer
+implements: contracts/plugin-abi
+phase: P6
+
+allowed_layers: [core, assets, tests]
+layout: dir
+reachability: { discovery: dynamic, entrypoint: lib.rs }
+
+depends_on:
+  - contract_id: contracts.kernel-ir
+    pinned_abi_hash: "f0e1d2c3b4a5968778695a4b3c2d1e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
+  - contract_id: contracts.plugin-abi
+    pinned_abi_hash: "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff"
