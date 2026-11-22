@@ -32,7 +32,7 @@ topology:
   file_limits:
     dir_layer:
       min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER; 1 = warn (error via StrictSingleFileDir)
-      min_exempt_layers: [ports, assets, tests]
+      min_exempt_layers: [ports, assets, tests, adapters]  # adapters exempt during P2-P4 fake quarantine
       max: 8                           # Per implementation dir layer (flow, core, adapters)
     unit_impl_max: 16                  # Combined flow + core + ports + adapters ceiling
     contract_max: 6                    # Per contracts/<id> excluding gen/** and tests/**
@@ -244,19 +244,19 @@ lifecycle:
     P0:
       approval: Agent
       write_rules:
-        - { target: "manifest.yaml|AGENT.md", access: Writable }
+        - { target: "{unit_root}/manifest.yaml|{unit_root}/AGENT.md", access: Writable }
         - { target: "**", access: Forbidden }
       ast_rules:
         - { target: "**", kind: ZeroCrossDomainImports }
         - { target: "**", kind: NoPreShipCompatShims }
         - { target: "**", kind: NoWireAliases }
-      ci_plan: { l1_l6_scope: [1, 2], test_globs: [], app_mount_policy: Forbidden, strict: false }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P1:
       approval: Agent
       write_rules:
-        - { target: "contracts/**", access: Writable }
-        - { target: "domains/**", access: Forbidden }
+        - { target: "contracts/{unit}/**", access: Writable }
+        - { target: "domains/**|apps/**", access: Forbidden }
       ast_rules:
         - { target: "contracts/**", kind: NoFunctionBodies }
         - { target: "contracts/**", kind: NoBranchingOrDefaults }
@@ -265,14 +265,15 @@ lifecycle:
         - { target: "contracts/**", kind: NoTransparentTypeAliases }
         - { target: "**", kind: NoWireAliases }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { l1_l6_scope: [1, 2, 3, 4], test_globs: [], app_mount_policy: Forbidden, strict: false }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P2:
       approval: Agent
       write_rules:
-        - { target: "contracts/**", access: AdditiveContractOnly }
-        - { target: "ports/**|flow/**|core/**|adapters/fakes/**", access: Writable }
-        - { target: "adapters/*", access: Forbidden }
+        - { target: "contracts/{unit}/**", access: AdditiveContractOnly }
+        - { target: "{unit_root}/ports/**|{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/adapters/fakes/**", access: Writable }
+        - { target: "{unit_root}/adapters/*", access: Forbidden }
+        - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
         - { target: "flow/**|core/**", kind: StubOnlyWithSentinel }
         - { target: "flow/**|core/**", kind: MaxStubsPerFile, value: 5 }
@@ -281,14 +282,14 @@ lifecycle:
         - { target: "**", kind: NoWireAliases }
         - { target: "tests/**", kind: RequireDeterministicTests }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { l1_l6_scope: [1, 2, 3, 4, 5], test_globs: ["*.smoke.*"], app_mount_policy: DevFlagged, strict: false }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*"], app_mount_policy: DevFlagged, strict: false }
 
     P3:
       approval: Agent
       write_rules:
-        - { target: "contracts/**", access: Locked }
-        - { target: "flow/**|ports/**", access: Writable }
-        - { target: "core/**|adapters/*", access: Locked }
+        - { target: "contracts/{unit}/**", access: Locked }
+        - { target: "{unit_root}/flow/**|{unit_root}/ports/**", access: Writable }
+        - { target: "{unit_root}/core/**|{unit_root}/adapters/*", access: Locked }
       ast_rules:
         - { target: "flow/**", kind: ZeroStubs }
         - { target: "flow/**", kind: MaxFlowCyclomatic, value: 4 }
@@ -297,14 +298,14 @@ lifecycle:
         - { target: "core/**", kind: StubOnlyWithSentinel }
         - { target: "**", kind: NoWireAliases }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { l1_l6_scope: [1, 2, 3, 4, 5], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
 
     P4:
       approval: Agent
       escalate_signed_if: [ContractsChanged, SchemaChanged]
       write_rules:
-        - { target: "contracts/**|ports/**|adapters/*", access: Locked }
-        - { target: "core/**|tests/**", access: Writable }
+        - { target: "contracts/{unit}/**|{unit_root}/ports/**|{unit_root}/adapters/*", access: Locked }
+        - { target: "{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/tests/**", access: Writable }
       ast_rules:
         - { target: "core/**", kind: ZeroStubs }
         - { target: "core/**", kind: PureOnly }
@@ -316,14 +317,14 @@ lifecycle:
         - { target: "**", kind: FreezeBaseline }
         - { target: "**", kind: NoWireAliases }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { l1_l6_scope: [1, 2, 3, 4, 5], test_globs: ["*.smoke.*", "*.flow.*", "*.unit.*", "*.prop.*"], app_mount_policy: DevFlagged, strict: false }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*", "*.unit.*", "*.prop.*"], app_mount_policy: DevFlagged, strict: false }
 
     P5:
       approval: Agent
       escalate_signed_if: [SchemaChanged]
       write_rules:
-        - { target: "contracts/**|core/**|ports/**", access: Locked }
-        - { target: "adapters/**|tests/**", access: Writable }
+        - { target: "contracts/{unit}/**|{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/ports/**", access: Locked }
+        - { target: "{unit_root}/adapters/**|{unit_root}/tests/**", access: Writable }
       ast_rules:
         - { target: "adapters/**", kind: EnforceNamespaceOwnership }
         - { target: "adapters/**", kind: RequireBoundedIo }
@@ -335,7 +336,7 @@ lifecycle:
         - { target: "**", kind: RequireBehavioralContractPass }
         - { target: "**", kind: NoWireAliases }
       quarantine: { min_upstream_phase: P4, allow_fake_fallback: false }
-      ci_plan: { l1_l6_scope: [1, 2, 3, 4, 5, 6], test_globs: ["*.integration.*"], app_mount_policy: Staging, strict: false }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.integration.*"], app_mount_policy: Staging, strict: false }
 
     P6:
       approval: CiOrHuman
@@ -389,9 +390,9 @@ containment:
     - "lasagna.yaml"
     - "lasagna.lock"
     - "REPO_MAP.md"
-    - "**/manifest.yaml"
+    - "**/manifest.yaml#phase"
     - "AGENTS.md"
-    - "**/AGENT.md"
+    - "**/AGENT.md#fenced"
 
   sync:
     fence_begin: "<!-- lasagna:begin -->"

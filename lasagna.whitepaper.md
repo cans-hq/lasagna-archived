@@ -12,7 +12,7 @@
 ### 0.1 Definition
 **LASAGNA** (*Layered Agentic System Architecture*) is a zero-runtime software architecture and development protocol designed natively for **multi-agent AI engineering**, **Contract-Driven Development**, and **monorepo-first** scalability. It unifies three orthogonal axes:
 1. **Spatial:** Vertical Domain Slicing × Horizontal Responsibility Layers.
-2. **Temporal:** Top-Down Progressive Stubbing (`P0–P7`) burning down loud sentinels strictly along spatial call order (`contracts` → `flow` → `core` → `adapters` → `apps`).
+2. **Temporal:** Dual-Mode Progressive Stubbing (`P0–P7`): Global Top-Down Scaffolding Waves (`P0–P2`), Isolated Vertical Domain Sprints (`P3–P5`), and Production System Composition (`P6–P7`).
 3. **Behavioral:** Functional Core, Imperative Shell, Worktree-Fenced Execution, and Phase-Aware Sweeping.
 
 ### 0.2 The Paradigm Shift
@@ -84,22 +84,22 @@ To prevent architectural decay, the following patterns are unconditionally forbi
 * **NO Cross-Unit Imports:** `domains/A` **MUST NOT** import `domains/B/*`, and `plugins/A` **MUST NOT** import `plugins/B/*` or `domains/*`. Inter-unit couplings target only independent `contracts/*` or `packages/*`.
 * **NO Framework Leakage in Core:** `core/` **MUST NOT** import web frameworks, ORMs, HTTP clients, filesystem APIs, or environment readers.
 * **NO Import/Export Symbol Aliasing:** Code across all layers **MUST NOT** rename symbols on import or export (`import { A as B }`, `export { A as B }`). Identifiers MUST match their upstream declaration to preserve shell-native (`rg`) navigability.
-* **NO Transparent Type Aliases for Domain Primitives (`P1`, `P4+`):** Domain IDs, money, and rates **MUST NOT** use transparent type aliases over primitive types (`type AccountId = string`). True nominal wrappers (newtypes, branded types) are REQUIRED.
-* **NO Deserialization Aliasing Pre-Cutover (`P0–P5`):** Contracts and DTOs **MUST NOT** use deserializer field aliases (`#[serde(alias)]`, `@JsonAlias`) prior to `P6` production cutover.
+* **NO Transparent Type Aliases for Domain Primitives:** Domain IDs, money, and rates **MUST NOT** use transparent type aliases over primitive types (`type AccountId = string`) when nominal typing is scheduled. True nominal wrappers (newtypes, branded types) are REQUIRED.
+* **NO Deserialization Aliasing Under `NoWireAliases`:** Contracts and DTOs **MUST NOT** use deserializer field aliases (`#[serde(alias)]`, `@JsonAlias`) while `NoWireAliases` is active in the phase schedule.
 * **NO SQL Table Alias Masking:** Persistence queries in `adapters/` **MUST NOT** use SQL table aliases to obscure, multiplex, or bypass declared `owns_tables` boundaries.
-* **NO Pre-Ship Compatibility Shims (`P0–P5`):** Code below `P6` MUST NOT contain backward-compatibility layers, field alias adapters, deprecation annotations, or versioned path redirects (`_v1`/`_v2`).
-* **NO Premature Caching or Concurrency Optimization (`P0–P4`):** In-memory caches, background batch workers, and mutex locks MUST NOT exist prior to `P5`.
-* **NO Speculative Port Interfaces (`P2–P4`, `P7`):** Port interfaces in `ports/` MUST NOT exist without at least two concrete adapter implementations (fakes excluded).
-* **NO Error Type Erasure (`P3+`):** Domain workflows MUST NOT erase error types using generic strings, `anyhow::Error`, or untyped exceptions.
-* **NO Unbounded I/O, Queries, or Payloads (`P5+`):** Adapters MUST NOT execute HTTP/RPC requests without hard timeouts, query SQL without `LIMIT` clauses, or accept unmetered payloads.
-* **NO Lossy Domain Primitives (`P1`, `P4+`):** Financial amounts, exchange rates, and quantities MUST NOT use floating-point types (`f32`/`f64`/`float`). Entity keys MUST NOT use primitive strings.
-* **NO Non-Idempotent Network Writes (`P5+`):** State-modifying network adapters MUST NOT execute mutations without idempotency keys or optimistic lock versions.
-* **NO Loops Over Port Calls (`P3+`):** Orchestration functions in `flow/` and `adapters/` MUST NOT invoke ports or I/O sinks inside loops or iterator closures.
-* **NO High-Cardinality Metrics or Traces (`P5+`):** Raw entity IDs, timestamps, and unsanitized paths MUST NOT be emitted as telemetry tags or span attributes.
-* **NO Floating Dependencies in Live Releases (`P6–P7`):** Production configurations and manifests MUST NOT use dynamic version ranges (`*`, `^`, `~`, `latest`).
-* **NO Phantom Namespace Claims (`P7`):** Production manifests MUST NOT declare table, event, route, or env ownership lacking corresponding AST references.
-* **NO Shared Mutable State in Tests (`P4–P7`):** Test suites MUST NOT share mutable static state, global singletons, or unisolated database records across test cases.
-* **NO Destructive Schema DDL Post-Cutover (`P6–P7`):** Live database migrations MUST NOT execute destructive drops, renames, or narrowing type modifications in a single step.
+* **NO Pre-Ship Compatibility Shims:** Code MUST NOT contain backward-compatibility layers, field alias adapters, deprecation annotations, or versioned path redirects (`_v1`/`_v2`) when scheduled by `NoPreShipCompatShims`.
+* **NO Premature Caching or Concurrency Optimization:** In-memory caches, background batch workers, and mutex locks MUST NOT exist while `NoPrematureCaching` is enforced.
+* **NO Speculative Port Interfaces:** Port interfaces in `ports/` MUST NOT exist without at least two concrete adapter implementations (fakes excluded) under `RequireMinPortImplementations`.
+* **NO Error Type Erasure:** Domain workflows MUST NOT erase error types using generic strings, `anyhow::Error`, or untyped exceptions under `NoErrorErasure`.
+* **NO Unbounded I/O, Queries, or Payloads:** Adapters MUST NOT execute HTTP/RPC requests without hard timeouts, query SQL without `LIMIT` clauses, or accept unmetered payloads under `RequireBoundedIo` and `NoUnboundedQueries`.
+* **NO Lossy Domain Primitives:** Financial amounts, exchange rates, and quantities MUST NOT use floating-point types (`f32`/`f64`/`float`). Entity keys MUST NOT use primitive strings under `NoLossyPrimitives`.
+* **NO Non-Idempotent Network Writes:** State-modifying network adapters MUST NOT execute mutations without idempotency keys or optimistic lock versions under `RequireIdempotentMutations`.
+* **NO Loops Over Port Calls:** Orchestration functions in `flow/` and `adapters/` MUST NOT invoke ports or I/O sinks inside loops or iterator closures under `NoIoInLoops`.
+* **NO High-Cardinality Metrics or Traces:** Raw entity IDs, timestamps, and unsanitized paths MUST NOT be emitted as telemetry tags or span attributes under `NoHighCardinalityLabels`.
+* **NO Floating Dependencies in Live Releases:** Production configurations and manifests MUST NOT use dynamic version ranges (`*`, `^`, `~`, `latest`) when `RequirePinnedDependencies` is active.
+* **NO Phantom Namespace Claims:** Manifests MUST NOT declare table, event, route, or env ownership lacking corresponding AST references when `ZeroPhantomOwnership` is active.
+* **NO Shared Mutable State in Tests:** Test suites MUST NOT share mutable static state, global singletons, or unisolated database records across test cases under `NoSharedMutableTestState`.
+* **NO Destructive Schema DDL Post-Cutover:** Database migrations MUST NOT execute destructive drops, renames, or narrowing type modifications in a single step when `EnforceExpandAndContractDdl` is active.
 * **NO Mutable Remote Dependencies:** Plugins and presets sourced from remote repositories MUST be pinned to immutable commit SHAs or cryptographic digests. Dynamic URLs (`latest`, `main`) are strictly banned.
 * **NO Verification-Time Network Operations:** Architectural validation (`check`, `ci`) MUST execute entirely offline. Network fetches are restricted strictly to explicit fetch/install commands (`lasagna fetch`, `lasagna plugin add`, `lasagna preset add`). CI environments MUST prime caches using `lasagna fetch` prior to running offline verification.
 * **NO Global Mutable State, `unsafe`, or Dynamic Eval in Core:** `core/` **MUST NOT** contain module-level mutable state (`static mut`, `OnceLock`, package `var`, module `let`), `unsafe`/FFI blocks, or dynamic evaluation (`eval`, `exec`, `importlib`).
@@ -162,8 +162,12 @@ To enable stateless AI execution without conversational history, control metadat
 * **`manifest.yaml` (Domain):** Machine-readable state declaration:
   ```yaml
   id: payment
+  kind: domain
   language: typescript
-  phase: P4
+  contract_mode: owned
+  allowed_layers: [flow, core, ports, adapters, tests]
+  layout: { flow: flat, core: dir, ports: flat, adapters: dir, tests: dir }
+  reachability: { discovery: static }
   owns: [payment-lifecycle, ledger-entries]
   owns_tables: [payments, ledger_entries]
   reads_tables: []
@@ -172,9 +176,12 @@ To enable stateless AI execution without conversational history, control metadat
   subscribes_events: ["order.finalized"]
   owns_routes: ["/v1/payments/*"]
   owns_env: ["PAYMENT_*"]
+  token_budget:
+    per_file: 3000
   depends_on:
     - { contract_id: contracts.identity, pinned_abi_hash: "8f3c91a0..." }
     - { contract_id: contracts.billing, pinned_abi_hash: "2a71d0e8..." }
+  phase: P4
   quarantined_fakes: {}
   phase_anchors:
     P1: 9a4f1c2
@@ -248,6 +255,11 @@ All internal imports MUST satisfy a strict acyclic dependency graph:
 
 Temporal development strictly follows spatial execution topology (`contracts` → `flow` → `core` → `adapters` → `apps`). Systems compile and link green from day one through explicit loud stubs. Silent fallbacks are mechanically prohibited.
 
+### 5.0 Temporal Execution Modes
+Temporal development operates under two distinct execution dynamics:
+1. **Global Scaffolding Waves (`P0–P2`, `P6`):** Multi-unit or workspace-wide execution (`--scope` omitted or `--wave`). Agents establish system boundaries, write public contracts (`contracts/*`), instantiate typed skeletons with loud stubs across all domains, and mount dev harnesses in `apps/*`.
+2. **Vertical Domain Sprints (`P3–P5`):** Isolated single-domain execution (`--scope <domain>`). Independent agents implement pure core invariants, orchestrate flows, and write concrete adapters without cross-domain interference.
+
 ### 5.1 The Progressive Phase Engine
 
 | Phase | Name | Primary Deliverable | Exit Criterion |
@@ -272,7 +284,7 @@ Phases act as strict spatial floors AND ceilings. Writing code reserved for futu
 | **`domains/<dom>/core/*`** | Forbidden | Loud Stubs | Loud Stubs | **Implement** | Locked | Locked |
 | **`adapters/fakes/*`** | Forbidden | **Implement** | Port Target | Port Target | Sync Only | Sync Only |
 | **`adapters/*` (Real I/O)** | Forbidden | Forbidden | Forbidden | Forbidden | **Implement** | Read-Only |
-| **`apps/*` Mounts** | Forbidden | Dev/Flagged | Dev/Flagged | Dev/Flagged | Staging | **Production** |
+| **`apps/*` (Delivery Units)** | Forbidden | **Dev Wiring** | Dev Wiring | Dev Wiring | Staging Wiring | **Production Mount** |
 
 ### 5.3 Progressive Stubbing Laws
 1. **Loud Sentinels Mandatory:** Stubs MUST panic or return explicit typed sentinels (`todo!()`, `unimplemented!()`, `throw new NotImplementedError()`, `Err(NotImplemented)`).
@@ -310,8 +322,8 @@ In multi-agent monorepos, mature domains (`P5+`) coexist with nascent domains (`
 
 Agents fail predictably under context saturation and unguarded shell access. LASAGNA treats **AI attention as a scarce hardware resource** and **agent file-write permissions as untrusted operations**.
 
-### 6.1 Three-Tier Progressive Disclosure
-Agents MUST traverse repositories top-down via deterministic drill-down, halting context ingestion at the minimum viable tier:
+### 6.1 Three-Tier Progressive Disclosure & Pagination
+Agents traverse repositories top-down via deterministic drill-down, halting context ingestion at the minimum viable tier. When global wave outputs or check diagnostics exceed operational token thresholds, tooling MUST paginate results with explicit drill-down references:
 
 | Tier | Scope | Artifacts Read | Explicitly Excluded |
 |---|---|---|---|
@@ -324,7 +336,7 @@ Agents **MUST NOT** perform unconstrained recursive searches (`rg` across root w
 ### 6.2 Mechanized Rule of Three (Clone Prevention)
 Pure AST subtree hashing continuously monitors `domains/*/core/*`:
 * Subtree matches across 2 domains: Permitted (Axiom 9).
-* Subtree matches across $\ge 3$ domains with node count $\ge 15$: Emits `RULE_OF_THREE_CLONE` warning (promotes to hard Error in `P7 --strict`), forcing extraction into `packages/*`.
+* Subtree matches across $\ge 3$ domains with node count $\ge 40$: Emits `RULE_OF_THREE_CLONE` warning (promotes to hard Error when scheduled by `RuleOfThreeClones`), forcing extraction into `packages/*`.
 
 ### 6.3 Context Cost Equation
 Tooling minimizes context token footprint by reading dedicated `contracts/*`:
@@ -345,7 +357,7 @@ Because agentic harnesses interact primarily through UNIX primitives (`find`, `r
 Parallel agent execution MUST follow a strict **Freeze-then-Partition** protocol:
 1. **Contract Freeze (`P1`):** Interface signatures in `contracts/<id>` are verified before downstream implementation begins.
 2. **Worktree Isolation:** Worker agents MUST execute inside independent `git worktree` sandboxes.
-3. **Scope Fencing:** Agent tasks are locked to a single domain (`--scope <domain>`). Mutations outside active scope are rejected at verification.
+3. **Scope Fencing:** Agent tasks in phases `P3–P5` MUST be locked to a single domain (`--scope <domain>`). Mutations outside active scope are rejected at verification. Global wave phases (`P0–P2`, `P6`) operate under workspace-level phase constraints.
 4. **Zero Shared-File or Build Contention:** Concurrent agents MUST NOT hold write permissions on the same domain/contract package, and worktree/MCP agent sessions MUST isolate compiler/build caches (`CARGO_TARGET_DIR`, `TS_BUILD_INFO_DIR`, `GOCACHE`, `MYPY_CACHE_DIR`) under `target/agent-<session>/` with expired sessions purged by `sweep`.
 
 ### 6.6 Mechanical Workspace Containment
@@ -353,7 +365,7 @@ Markdown instructions do not stop an agent from mutating files during error reco
 
 * **Mandatory Worktree Fencing:** Agents MUST operate inside ephemeral `git worktree` branches rooted at immutable commit SHAs.
 * **Phase-Aware Sweeper:** `lasagna sweep` inspects working tree diffs against the base commit SHA. Files mutated outside declared `--scope` or violating active `write_rules` are reverted immediately.
-* **Zombie & Orphan Pruning:** Static graph analysis from production entry points (`apps/`, `contracts/*`, plus `manifest.yaml#reachability.entrypoint` for `dynamic`/`hybrid` units) MUST flag any unreferenced or test-only implementation file at `P6+` in `flow/`, `core/`, `adapters/`, or `plugins/` as a residual zombie and block completion.
+* **Zombie & Orphan Pruning:** Static graph analysis from production entry points (`apps/`, `contracts/*`, plus `manifest.yaml#reachability.entrypoint` for `dynamic`/`hybrid` units) MUST flag any unreferenced or test-only implementation file as a residual zombie and block completion whenever `RequireReachabilityBfs` is scheduled.
 * **Residual Debris Sweeping:** Filenames matching transient patterns (`*temp*`, `*debug*`, `*_v2*`, `*_old*`, `*_copy*`, `*.bak`, `scratch*`) and untracked artifacts in `git status --porcelain` MUST be rejected or auto-purged prior to commit.
 
 ---
@@ -445,7 +457,7 @@ Zero-runtime governance requires full auditability of the enforcement kernel wit
 2. **Tamper-Anchored Forensics:** Local audit logs MUST maintain a `BLAKE3` hash chain anchored by a signed/external rolling tip checkpoint and rotation bridge hashes. Containment sweeps and `--restore` demotions MUST hash violating/discarded diffs prior to reverting working tree state, flushing high-severity denials and privileged state mutations synchronously to out-of-band SIEM sinks.
 3. **Complete Control-Plane & Actor Accounting:** Lifecycle transitions (promote and demote), supply-chain lockfile changes (`lasagna.lock`), `--allow-contract-change` overrides, `--force` bypasses, baseline debt mutations, and `// lasagna-ignore` pragmas MUST emit structured `AuditEvent`s bound to verified OS/OIDC/key-fingerprint actor provenance.
 4. **Secret Redaction Boundary:** Audit and trace exporters MUST scrub all workspace `owns_env` keys, deterministic credential patterns, and high-entropy tokens prior to disk write or network serialization.
-5. **Cryptographic Phase Provenance:** Lifecycle gates requiring `Signed` approval (entering or demoting out of `P7`) MUST produce verified **SLSA v1.0 / in-toto** provenance attestations binding verified commit SHAs, lockfile digests, and passing L1–L6 checks.
+5. **Cryptographic Phase Provenance:** Lifecycle gates requiring `Signed` approval MUST produce verified **SLSA v1.0 / in-toto** provenance attestations binding verified commit SHAs, lockfile digests, and passing L1–L6 checks.
 
 ---
 
