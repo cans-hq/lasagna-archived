@@ -1,6 +1,6 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
  LASAGNA PROMOTE · unit: apps.api · P6 ──▶ P7 · approval: Signed (cosign) · 1,420ms
- gate: L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ (strict) · fail_closed: true · trace: 9f8a1c04
+ gate: L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ (strict) · verifier: allowed_signers · trace: 9f8a1c04
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 TRANSITION PLAN & GATE CHECKLIST (P6 ──▶ P7)
@@ -12,14 +12,14 @@ TRANSITION PLAN & GATE CHECKLIST (P6 ──▶ P7)
                     RuleOfThreeClones (0) · StrictSingleFileDir                      [PASS]
 
 POST-TRANSITION MUTABILITY SHIFT (P7)
-  WRITABLE NOW    : core/**, adapters/**, tests/**
-  LOCKED (P7)     : contracts/**, ports/**, Cargo.toml, Cargo.lock, package.json, go.mod
+  WRITABLE NOW    : flow/**, core/**, ports/**, adapters/**, tests/**
+  LOCKED (P7)     : contracts/**, Cargo.toml, Cargo.lock, package.json, go.mod
   APP MOUNT       : Production (immutable contracts & dependency lockfiles)
 
 TRANSACTIONAL COMMIT LEDGER
   ✔ Recorded anchor phase_anchors.P6 = 9a4f1c2 → apps/api/manifest.yaml
   ✔ Updated apps/api/manifest.yaml (phase: P6 → P7) via atomic tmp → fsync → rename
-  ✔ Regenerated REPO_MAP.md (blake3: 4c18e90b) & synced harnesses (AGENTS.md, CLAUDE.md)
+  ✔ Regenerated REPO_MAP.md (blake3: 4c18e90b) & synced harnesses (AGENTS.md)
   ✔ Verified & wrote SLSA attestation → .lasagna/attestations/apps.api-P7.intoto.jsonl
   ✔ Appended AuditEvent (ocsf:3002 · Promote) → .lasagna/audit/events.jsonl + head.sig
   ✔ Flushed synchronous OTLP/SIEM sink (fail_closed: true at P5+)

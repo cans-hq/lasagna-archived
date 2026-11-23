@@ -54,7 +54,6 @@
     "offline": { "type": "boolean" },
     "elapsed_ms": { "type": "integer", "minimum": 0 },
     "cache_hit_pct": { "type": "number", "minimum": 0, "maximum": 100 },
-    "isolation_target": { "type": "string", "pattern": "^target/agent-" },
     "scope": { "$ref": "#/$defs/ExecutionScope" },
     "exit_code": { "type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7] },
     "layer_health": {
@@ -108,7 +107,7 @@
     "UnitPhaseStatus": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["unit", "kind", "current_phase", "gate_status", "writable_now", "locked_now"],
+      "required": ["unit", "kind", "current_phase", "gate_status", "layer_readiness", "boundary_locks"],
       "properties": {
         "unit": { "type": "string" },
         "kind": { "type": "string", "enum": ["domain", "kernel", "plugin", "contract", "app", "platform", "package", "infra"] },
@@ -121,8 +120,8 @@
         },
         "errors": { "type": "integer", "minimum": 0 },
         "warnings": { "type": "integer", "minimum": 0 },
-        "writable_now": { "type": "array", "items": { "type": "string" } },
-        "locked_now": { "type": "array", "items": { "type": "string" } },
+        "layer_readiness": { "type": "object", "additionalProperties": { "type": "string" } },
+        "boundary_locks": { "type": "array", "items": { "type": "string" } },
         "stubs_current": { "type": "integer", "minimum": 0 },
         "stubs_blocking_next": { "type": "integer", "minimum": 0 },
         "drill_down": { "$ref": "#/$defs/AgentAction" }
@@ -262,8 +261,7 @@
             "col": { "type": "integer", "minimum": 1 }
           }
         },
-        "writable_now": { "type": "array", "items": { "type": "string" } },
-        "locked_now": { "type": "array", "items": { "type": "string" } },
+        "boundary_locks": { "type": "array", "items": { "type": "string" } },
         "tokens": { "type": "integer", "minimum": 0 },
         "hash_before": { "type": "string" },
         "hash_after": { "type": "string" },
@@ -301,7 +299,7 @@
         "kind": { "type": "string", "enum": ["inspect", "context", "remediate", "promote", "demote", "sweep", "paginate"] },
         "label": { "type": "string" },
         "safe_auto": { "type": "boolean" },
-        "requires_approval": { "type": "string", "enum": ["Agent", "CiOrHuman", "Signed"] },
+        "requires_approval": { "type": "string", "enum": ["Auto", "Signed"] },
         "argv": {
           "type": "array",
           "minItems": 2,
@@ -326,7 +324,7 @@
         "exit_code": { "type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7] },
         "status": {
           "type": "string",
-          "enum": ["pass", "gate_blocked", "scope_violation", "containment_fault", "internal_fault"]
+          "enum": ["pass", "gate_blocked", "scope_violation", "containment_fault", "internal_fault", "token_cap_breached", "compiler_fault", "breaking_contract_drift"]
         },
         "token_count": { "type": "integer", "minimum": 0, "maximum": 250 },
         "next_actions": {

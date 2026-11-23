@@ -16,6 +16,14 @@ topology:
     enabled: true
     scope: git_tracked_only            # Permits untracked pnpm/nix runtime node_modules symlinks
   root_allowlist:
+    - "lasagna.yaml"
+    - "lasagna.lock"
+    - "Cargo.toml"
+    - "Cargo.lock"
+    - "package.json"
+    - "pnpm-lock.yaml"
+    - "go.mod"
+    - "go.sum"
     - "README*"
     - "LICENSE*"
     - "docs/**"
@@ -54,11 +62,11 @@ topology:
     reject_duplicate_keys: true
     reject_anchors_aliases: true
 
-  # Structural capacity limits (Evaluated on phase-unlocked layers; strict escalation via lifecycle)
+  # Structural capacity limits (Evaluated on populated layers; strict escalation via lifecycle)
   file_limits:
     dir_layer:
       min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER; 1 = warn (error via StrictSingleFileDir)
-      min_exempt_layers: [ports, assets, tests, adapters]  # adapters exempt during P2-P4 fake quarantine
+      min_exempt_layers: [ports, assets, tests, adapters]
       max: 8                           # Per implementation dir layer (flow, core, adapters)
     unit_impl_max: 16                  # Combined flow + core + ports + adapters ceiling
     contract_max: 6                    # Per contracts/<id> excluding gen/** and tests/**
@@ -205,7 +213,6 @@ token_budget:
     allow_focus_tree_shake: true
     strip_unreferenced_symbols: true
     strip_private_impls: true
-    exclude_quarantined_future: true
     overflow_action: error
 
 ast_rules:                             # Pure parameter & threshold definitions (WHEN they bite -> lifecycle)
@@ -304,7 +311,7 @@ lifecycle:
   # Sparse PhaseSpec deltas merged over active preset (100% owner of temporal gates)
   phase_overrides:
     P-Spike:
-      approval: Agent
+      approval: Auto
       write_rules:
         - { target: "{unit_root}/**", access: Writable }
       ast_rules: []
@@ -312,7 +319,7 @@ lifecycle:
       ci_plan: { l1_l6_scope: [0, 1], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P0:
-      approval: Agent
+      approval: Auto
       write_rules:
         - { target: "{unit_root}/manifest.yaml|{unit_root}/AGENT.md", access: Writable }
         - { target: "**", access: Forbidden }
@@ -323,12 +330,12 @@ lifecycle:
       ci_plan: { l1_l6_scope: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P1:
-      approval: Agent
+      approval: Signed
       write_rules:
         - { target: "contracts/{unit}/**", access: Writable }
         - { target: "domains/**|apps/**", access: Forbidden }
       ast_rules:
-        - { target: "contracts/**", kind: NoFunctionBodies }
+        - { target: "contracts/*/idl/**", kind: NoFunctionBodies }
         - { target: "contracts/**", kind: NoBranchingOrDefaults }
         - { target: "contracts/**", kind: NoUntypedEscapeHatches }
         - { target: "contracts/**", kind: NoLossyPrimitives }
@@ -338,11 +345,10 @@ lifecycle:
       ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P2:
-      approval: Agent
+      approval: Auto
       write_rules:
         - { target: "contracts/{unit}/**", access: AdditiveContractOnly }
-        - { target: "{unit_root}/ports/**|{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/adapters/fakes/**", access: Writable }
-        - { target: "{unit_root}/adapters/*", access: Forbidden }
+        - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
         - { target: "flow/**|core/**", kind: StubOnlyWithSentinel }
@@ -354,14 +360,14 @@ lifecycle:
       ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*"], app_mount_policy: DevFlagged, strict: false }
 
     P3:
-      approval: Agent
+      approval: Auto
       write_rules:
         - { target: "contracts/{unit}/**", access: Locked }
-        - { target: "{unit_root}/flow/**|{unit_root}/ports/**", access: Writable }
-        - { target: "{unit_root}/core/**|{unit_root}/adapters/*", access: Locked }
+        - { target: "{unit_root}/**", access: Writable }
+        - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
         - { target: "flow/**", kind: ZeroStubs }
-        - { target: "flow/**", kind: MaxFlowCyclomatic, value: 4 }
+        - { target: "flow/**", kind: MaxCognitiveComplexity, value: 8 }
         - { target: "flow/**", kind: NoErrorErasure }
         - { target: "flow/**", kind: NoIoInLoops }
         - { target: "core/**", kind: StubOnlyWithSentinel }
@@ -370,11 +376,12 @@ lifecycle:
       ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
 
     P4:
-      approval: Agent
+      approval: Auto
       escalate_signed_if: [ContractsChanged, SchemaChanged]
       write_rules:
-        - { target: "contracts/{unit}/**|{unit_root}/ports/**|{unit_root}/adapters/*", access: Locked }
-        - { target: "{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/tests/**", access: Writable }
+        - { target: "contracts/{unit}/**", access: Locked }
+        - { target: "{unit_root}/**", access: Writable }
+        - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
         - { target: "core/**", kind: ZeroStubs }
         - { target: "core/**", kind: PureOnly }
@@ -389,11 +396,12 @@ lifecycle:
       ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*", "*.unit.*", "*.prop.*"], app_mount_policy: DevFlagged, strict: false }
 
     P5:
-      approval: Agent
+      approval: Auto
       escalate_signed_if: [SchemaChanged]
       write_rules:
-        - { target: "contracts/{unit}/**|{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/ports/**", access: Locked }
-        - { target: "{unit_root}/adapters/**|{unit_root}/tests/**", access: Writable }
+        - { target: "contracts/{unit}/**", access: Locked }
+        - { target: "{unit_root}/**", access: Writable }
+        - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
         - { target: "ports/**", kind: RequireMinPortImplementations, value: 2 }
         - { target: "adapters/**", kind: EnforceNamespaceOwnership }
@@ -409,10 +417,11 @@ lifecycle:
       ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.integration.*"], app_mount_policy: Staging, strict: false }
 
     P6:
-      approval: CiOrHuman
+      approval: Signed
       escalate_signed_if: [ContractsChanged, SchemaChanged, PublicApiChanged]
       write_rules:
-        - { target: "domains/**|contracts/**", access: Locked }
+        - { target: "contracts/**", access: Locked }
+        - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/**|tests/**", access: Writable }
       ast_rules:
         - { target: "**", kind: RequireReachabilityBfs }
@@ -425,8 +434,9 @@ lifecycle:
     P7:
       approval: Signed                   # Triggers cryptographic SLSA/in-toto attestation
       write_rules:
-        - { target: "contracts/**|ports/**|Cargo.toml|Cargo.lock|package.json|package-lock.json|go.mod|pyproject.toml", access: Locked }
-        - { target: "core/**|adapters/**|tests/**", access: Writable }
+        - { target: "contracts/**|Cargo.toml|Cargo.lock|package.json|package-lock.json|go.mod|pyproject.toml", access: Locked }
+        - { target: "{unit_root}/**", access: Writable }
+        - { target: "apps/**|tests/**", access: Writable }
       ast_rules:
         - { target: "core/**", kind: RuleOfThreeClones }
         - { target: "**", kind: ZeroDeadExports }
@@ -444,10 +454,6 @@ lifecycle:
 containment:
   worktree_fencing: true
   isolation:
-    mode: require-target-prefix
-    prefix: "target/agent-"            # Isolated per worktree/MCP session
-    scope: worktree_or_mcp
-    ttl_hours: 24
     env_scrub: ["LD_*", "DYLD_*", "NODE_OPTIONS", "PYTHONPATH", "RUSTFLAGS"]
 
   negative_invariants:
@@ -462,23 +468,18 @@ containment:
     - "REPO_MAP.md"
     - "**/manifest.yaml#phase"
     - "AGENTS.md"
-    - "**/AGENT.md#fenced"
+    - "**/AGENT.md"
 
   sync:
     fence_begin: "<!-- lasagna:begin -->"
     fence_end: "<!-- lasagna:end -->"
     targets:
       - { file: "AGENTS.md", strategy: fenced_replace }
-      - { file: "CLAUDE.md", strategy: fenced_replace }
-      - { file: ".cursor/rules/lasagna.mdc", strategy: fenced_replace }
-      - { file: ".github/copilot-instructions.md", strategy: fenced_replace }
-      - { file: "GEMINI.md", strategy: fenced_replace }
 
   sweep:
     non_destructive: true               # Move to quarantine stash instead of hard deleting
     quarantine_dir: ".lasagna/quarantine"
     revert_out_of_scope: true
-    revert_phase_ceiling_violations: true
     auto_purge_patterns:
       - "**/*_v2.*"
       - "**/*_copy.*"
@@ -493,7 +494,7 @@ containment:
 languages:
   typescript:
     token_multiplier: 1.0
-    isolation_env: { TS_BUILD_INFO_DIR: "target/agent-{session}/ts" }
+    isolation_env: {}
     file_extensions: [".ts", ".tsx"]
     ast_parser: tree-sitter-typescript
     resolver_config: tsconfig.json
@@ -515,19 +516,21 @@ languages:
 
   rust:
     token_multiplier: 1.4              # Effective per_file cap = 3000 * 1.4 = 4200 BPE tokens
-    isolation_env: { CARGO_TARGET_DIR: "target/agent-{session}/cargo" }
+    isolation_env: {}
     file_extensions: [".rs"]
     ast_parser: tree-sitter-rust
     resolver_config: Cargo.toml
     compiler_delegate: ["cargo", "check", "--message-format=json"]
     strict_compiler_flags: ["--all-targets", "--", "-D", "warnings"]
     test_delegate: ["cargo", "test", "--", "--format=json"]
-    stub_sentinels: ["todo!()", "unimplemented!()"]
+    stub_sentinels: ["todo!()", "unimplemented!()", "Err(NotImplemented)", "Err(BillingErr::NotImplemented)"]
     untyped_escapes: ["dyn Any", "Box<dyn Any>"]
     purity_banned_in_core:
       - "std::fs"
       - "std::net"
       - "std::time::SystemTime"
+      - "chrono::"
+      - "rand::"
       - "tokio::"
       - "std::env"
       - "unwrap("
@@ -540,7 +543,7 @@ languages:
 
   go:
     token_multiplier: 1.2
-    isolation_env: { GOCACHE: "target/agent-{session}/go-cache", GOTMPDIR: "target/agent-{session}/go-tmp" }
+    isolation_env: {}
     file_extensions: [".go"]
     ast_parser: tree-sitter-go
     resolver_config: go.mod
@@ -560,7 +563,7 @@ languages:
 
   python:
     token_multiplier: 0.9
-    isolation_env: { MYPY_CACHE_DIR: "target/agent-{session}/mypy", PYTEST_CACHE_DIR: "target/agent-{session}/pytest" }
+    isolation_env: {}
     file_extensions: [".py"]
     ast_parser: tree-sitter-python
     resolver_config: pyproject.toml

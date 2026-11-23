@@ -19,11 +19,11 @@
 Every verification screen renders top-to-bottom in strict priority order:
 
 1. **Telemetry Header (2 lines)**  
-   `scope` · `branch @ sha` · `offline` · latency & cache % · `L0..L6` health strip · isolation `target/agent-<session>` · `trace` ID.
+   `scope` · `branch @ sha` · `offline` · latency & cache % · `L0..L6` health strip · `trace` ID.
 2. **Phase Posture Strip**  
    Aggregate counts (`P0..P7`) + `Promotable`, `Blocked`, `Clean`.
 3. **Unit Phase & Gate Readiness Table**  
-   Columns: `UNIT` · `PHASE (NEXT)` · `GATE STATUS` · `WRITABLE NOW` · `LOCKED / QUARANTINED` · `STUBS (CUR/NEXT)` · `DRILL-DOWN`.
+   Columns: `UNIT` · `PHASE (NEXT)` · `GATE STATUS` · `LAYER READINESS` · `BOUNDARY LOCKS` · `STUBS (CUR/NEXT)` · `DRILL-DOWN`.
 4. **Cross-Phase Couplings & Quarantines**  
    Explicit `ABI_PIN_MISMATCH` (`!`) and active `adapters/fakes/*` bindings (`~` + drop phase).
 5. **Paginated Diagnostics (`PHASE VIOLATIONS & GATE BLOCKERS`)**  

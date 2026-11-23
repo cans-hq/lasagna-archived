@@ -1,20 +1,20 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
  LASAGNA CHECK · scope: global · feat/refund @ 9a4f1c2 · offline · 44ms (92% cache)
- engine: L0✓ L1✓ L2! L3✗ L4✗ L5· L6✓ · target: target/agent-9f2a · trace: 9f8a1c02
+ engine: L0✓ L1✓ L2! L3✗ L4✗ L5· L6✓ · trace: 9f8a1c02
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 PHASE POSTURE (6 units · 1 slice)
   P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Promotable now: 0   Blocked: 3   Clean: 3
 
 UNIT PHASE & GATE READINESS
-  UNIT               PHASE (NEXT)  GATE STATUS      WRITABLE NOW          LOCKED / QUARANTINED     STUBS (CUR/NEXT)  DRILL-DOWN
-  payment            P4 ──▶ P5     BLOCKED (2E,1W)  core, tests           contracts,ports,adapters 2 / 1 blk P5      ctx payment
-   └─ slice:refund   P2 ──▶ P3     READY            flow/refund,core/ref  adapters/*               1 / 1 blk P3      ctx payment --slice refund
-  billing            P2 ──▶ P3     BLOCKED (1E)     flow,core,ports,fakes adapters/*               4 / 4 blk P3      ctx billing
-  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  idl, gen (additive)   breaking changes         --                contract-diff --base main
-  identity           P5 ──▶ P6     CLEAN (hold)     adapters, tests       contracts,core,ports     0 / 0             --
-  apps.api           P6 ──▶ P7     CLEAN (Signed)   apps, tests           domains,contracts        --                promote apps.api P7 --sign
-  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core, tests           contracts,ports          0 / 0             promote lang-rust P7 --sign
+  UNIT               PHASE (NEXT)  GATE STATUS      LAYER READINESS       BOUNDARY LOCKS           STUBS (CUR/NEXT)  DRILL-DOWN
+  payment            P4 ──▶ P5     BLOCKED (2E,1W)  F:✓ C:2E P:✓ A:ready  contracts:locked         2 / 1 blk P5      ctx payment
+   └─ slice:refund   P2 ──▶ P3     READY            F:ready C:stub A:none contracts:locked         1 / 1 blk P3      ctx payment --slice refund
+  billing            P2 ──▶ P3     BLOCKED (1E)     F:1E C:3s P:✓ A:fake  contracts:additive       4 / 4 blk P3      ctx billing
+  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  IDL:drift GEN:ok      breaking changes         --                contract-diff --base main
+  identity           P5 ──▶ P6     CLEAN (hold)     F:✓ C:✓ P:✓ A:✓       contracts:locked         0 / 0             promote identity P6 --sign
+  apps.api           P6 ──▶ P7     CLEAN (Signed)   routes:✓ workers:✓    contracts:locked         --                promote apps.api P7 --sign
+  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core:✓ tests:✓        contracts:locked         0 / 0             promote lang-rust P7 --sign
 
 CROSS-PHASE COUPLINGS & QUARANTINES
   ! payment@P4 ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (pinned 2a71d0e8 != live 9c4410f3)

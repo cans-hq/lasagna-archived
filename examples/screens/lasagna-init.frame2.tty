@@ -3,7 +3,7 @@
 ✔ Stamped manifests: crates/auth (P6), crates/billing (P2), crates/contracts
 ✔ Scaffolded P0 batch: lasagna add domain payouts ledger
 ✔ Snapshotted 142 pre-existing violations → .lasagna/baseline.json
-✔ Synced fenced blocks: AGENTS.md, CLAUDE.md
+✔ Synced fenced blocks: AGENTS.md
 ✔ Generated REPO_MAP.md
 
 Reproducible command:

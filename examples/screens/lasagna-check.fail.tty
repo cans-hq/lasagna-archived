@@ -1,6 +1,6 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
  LASAGNA CHECK · scope: payment · branch: feat/refund @ 9a4f1c2 · offline · 64ms
- engine: L0✓ L1✗ L2✗ L3✗ L4✗ L5· L6! · target/agent-9f2a · trace: 9f8a1d10
+ engine: L0✓ L1✗ L2✗ L3✗ L4✗ L5· L6! · trace: 9f8a1d10
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 POSTURE: 14 ERRORS across 3 RULE CLUSTERS · 2 WARNINGS · Gate P4 ──▶ P5: BLOCKED
@@ -30,12 +30,12 @@ CLUSTERED VIOLATIONS (Sorted by Exit Precedence: 6 > 3 > 2 > 1 > 4)
        domains/payment/flow/void.rs            41:9       todo!("partial void")
 
   3. [P4 AST · RULE_OF_THREE_CLONES · E3/L3 · 3 FILES]
-     Rule    : Structural AST clone similarity >= 0.90 across 3+ files (`min_tokens: 45`).
+     Rule    : Pure AST subtree clone across 3+ files in `core/**` (`min_nodes: 40`).
      Fix     : Extract pure helper to `domains/payment/core/money_round.rs`.
-       FILE                                    LINE:COL   SIMILARITY   TOKENS
-       domains/payment/flow/capture.rs         72:1       0.94         68
-       domains/payment/flow/refund/mod.rs      61:1       0.94         68
-       domains/payment/flow/payout.rs          44:1       0.91         64
+       FILE                                    LINE:COL   SIMILARITY   NODES
+       domains/payment/core/refund_calc.rs     72:1       0.94         48
+       domains/payment/core/fees.rs            61:1       0.94         48
+       domains/payment/core/tax.rs             44:1       0.91         44
 
 ════════════════════════════════════════════════════════════════════════════════════════════
  EXIT 3 · Gate Blocked (14 errors in 3 clusters) · Next: `lasagna ctx payment --layer core`

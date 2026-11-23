@@ -12,8 +12,8 @@ SEMANTIC AST DIFF (Page 1 of 1 · 2 of 2 shown)
   1. [BREAKING · CONTRACT_DRIFT_DETECTED · E2/L3]
      contracts/billing/idl/types.rs:14:1 (contracts.billing@P2)
      `normalized_sig_hash` mutated on `reserve_invoice`:
-       - fn reserve_invoice(acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>
-       + fn reserve_invoice(acct: AccountId, amt: MoneyMinor, key: IdempotencyKey) -> Result<...>
+       - fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
+       + fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor, key: IdempotencyKey) -> Result<...>;
      fix: Revert signature & bump `contracts/billing-v2`, or run `demote --cascade`.
 
   2. [ADDITIVE · NON_BREAKING · OK]

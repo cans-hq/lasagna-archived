@@ -1,6 +1,6 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
  LASAGNA SWEEP · scope: payment · HARD-LOCK TAMPER DETECTED · 19ms
- isolation: target/agent-9f2a · quarantine: q_20261123_9f2b · trace: 9f8a1d13
+ quarantine: q_20261123_9f2b · trace: 9f8a1d13
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 ! SECURITY & CONTAINMENT VIOLATIONS (EXIT 6)

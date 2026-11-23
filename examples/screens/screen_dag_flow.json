@@ -242,9 +242,9 @@
           "cli": "lasagna bloat --scope {unit}"
         },
         {
-          "on": "exit:6|rule:CONTAINMENT_VIOLATION|LEGACY_EXPANSION_FORBIDDEN",
+          "on": "exit:6|rule:CONTAINMENT_VIOLATION|BOUNDARY_LOCK_VIOLATION|LEGACY_EXPANSION_FORBIDDEN",
           "to": "sweep.receipt",
-          "cli": "lasagna sweep --session"
+          "cli": "lasagna sweep"
         },
         {
           "on": "exit:7",
@@ -320,7 +320,7 @@
           "cli": "lasagna ctx {unit}"
         },
         {
-          "on": "exit:2|rule:ABI_PIN_MISMATCH",
+          "on": "exit:3|rule:ABI_PIN_MISMATCH",
           "to": "demote.plan",
           "cli": "lasagna demote {unit} {target_phase} --soft --reason {rule_id}"
         },
@@ -396,7 +396,7 @@
     },
     "sweep.receipt": {
       "command": "lasagna sweep",
-      "scope_default": "global_untracked_only",
+      "scope_default": "global",
       "requires_tty": false,
       "formats": ["tty", "agent-json"],
       "pagination": "none",
@@ -429,6 +429,11 @@
       "footer_required": false,
       "mcp_tool": null,
       "edges": [
+        {
+          "on": "approval:Signed",
+          "to": "sync.receipt",
+          "cli": "lasagna demote {unit} {target_phase} --soft --reason {reason} --sign"
+        },
         {
           "on": "exit:0",
           "to": "sync.receipt",

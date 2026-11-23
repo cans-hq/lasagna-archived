@@ -1,13 +1,13 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
  LASAGNA PROMOTE · unit: payment · P4 ──▶ P5 · DENIED · 118ms
- gate: L1✓ L2✗ L3✗ L4✗ L5· L6✓ · approval: CiOrHuman · trace: 9f8a1d11
+ gate: L1✓ L2✗ L3✗ L4✗ L5✗ L6✓ · approval: Auto · trace: 9f8a1d11
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 GATE CHECKLIST (P4 ──▶ P5)
   [✗] Upstream Floor  : contracts.billing pinned 2a71d0e8 != live 9c4410f3 (ABI_PIN_MISMATCH)
   [✗] P5 Quarantine   : active fake `adapters/fakes/billing_fake.rs` must drop before P5
   [✗] Stub Burndown   : 4 blocking stubs across `flow/**` (limit for P5: 0)
-  [✗] Pragma Expiry   : 1 pragma `expires_next_promote: true` in `flow/capture.rs:14`
+  [✗] Pragma Expiry   : 1 pragma `expires_next_promote: true` in `adapters/gw.rs:88`
   [✗] L4 Tests        : `unit` + `contract` green required; 2 contract tests FAILED
   [✓] L6 Containment  : 0 out-of-scope edits, 0 dirty control files
 
@@ -15,10 +15,10 @@ BLOCKED DEPENDENCIES & REQUIRED REMEDIATIONS (6 blockers)
   1. [ABI_PIN_MISMATCH · E3/L3]   contracts.billing pin stale → `lasagna contract-diff --base HEAD~1`
   2. [FAKE_ACTIVE_AT_P5 · E3/L3]  adapters/fakes/billing_fake.rs → wire real port or `demote`
   3. [STUB_BLOCKING_NEXT · E3/L3] 4 files in flow/** → `lasagna check --scope payment`
-  4. [PRAGMA_EXPIRED · E3/L2]     flow/capture.rs:14 (`@lasagna-allow until=P5`) → resolve before P5
+  4. [PRAGMA_EXPIRED · E3/L2]     adapters/gw.rs:88 (`@lasagna-allow until=P5`) → resolve before P5
   5. [CONTRACT_TEST_FAIL · E5/L5] tests/billing_contract.rs:29, 54 → 2 assertions failed
 
-NO STATE MUTATED (apps/domains/payment/manifest.yaml untouched at P4)
+NO STATE MUTATED (domains/payment/manifest.yaml untouched at P4)
 
 ════════════════════════════════════════════════════════════════════════════════════════════
  EXIT 3 · Promotion Denied (5 gate failures) · Next: `lasagna check --scope payment`

@@ -1,12 +1,12 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
  LASAGNA CTX · scope: payment · phase: P4 (slice: refund@P2) · tier: auto → sigs · 18ms
- budget: 9,840 / 12,000 BPE (82%) · compile-check: PASS · target/agent-9f2a · trace: 9f8a1c03
+ budget: 9,840 / 12,000 BPE (82%) · compile-check: PASS · trace: 9f8a1c03
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 CONTAINMENT & WRITE BOUNDARY
-  WRITABLE NOW : domains/payment/core/*, domains/payment/tests/*, flow/refund/*, core/refund/*
-  LOCKED (P4)  : contracts/*, domains/payment/ports/*, domains/payment/adapters/*
-  EXCLUDED     : foreign domain impls, unreferenced exports, QuarantinedFuture (> P4)
+  WRITABLE NOW : domains/payment/** (scoped unit)
+  LOCKED       : contracts/* (P3+ locked), apps/* (prod mounts), foreign domains
+  EXCLUDED     : foreign domain impls, unreferenced exports
 
 PACKING STRATEGY & BUDGET BREAKDOWN
   Tier Select  : contracts/* stripped to `sigs` (in-memory compile-check PASS)
@@ -34,7 +34,9 @@ PACKING STRATEGY & BUDGET BREAKDOWN
 ▶ contracts/billing/idl/types.rs (1,480 BPE · stripped bodies · ! ABI DRIFT)
   pub struct InvoiceId(pub Uuid);
   pub enum BillingErr { NotImplemented, QuotaExceeded, InvalidCurrency }
-  pub fn reserve_invoice(acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
+  pub trait BillingContract {
+      fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
+  }
 
 ▶ domains/payment/adapters/fakes/billing_fake.rs (640 BPE · ~ ACTIVE FAKE, drops at P5)
   pub struct BillingFakePort; // implements local BillingPort using deterministic map
