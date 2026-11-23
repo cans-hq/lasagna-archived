@@ -1,0 +1,18 @@
+✔ Pinned preset sdd-8#7f8c91a → lasagna.lock
+✔ Generated lasagna.yaml (34 lines)
+✔ Stamped manifests: crates/auth (P6), crates/billing (P2), crates/contracts
+✔ Scaffolded P0 batch: lasagna add domain payouts ledger
+✔ Snapshotted 142 pre-existing violations → .lasagna/baseline.json
+✔ Synced fenced blocks: AGENTS.md, CLAUDE.md
+✔ Generated REPO_MAP.md
+
+Reproducible command:
+  lasagna init --preset sdd-8 --lang rust --unit-root "crates/*" \
+    --aux "docs/**,.github/**" --legacy "src/legacy-core/**" \
+    --adopt "crates/auth:P6,crates/billing:P2" --add-domain payouts,ledger \
+    --baseline --sync
+
+── lasagna check (Day-1 Verification) ────────────────────────────────────────────────────
+ L0 [PASS]  L1 [PASS]  L2 [PASS]  L3 [PASS]  L4 [PASS]  L5 [SKIP]  L6 [PASS]
+ Posture: P0:2  P2:1  P6:1  |  Legacy Frozen: 1 dir  |  Baseline Debt: 142 (frozen)
+ Status: READY · Exit 0
