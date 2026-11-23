@@ -1,0 +1,20 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA SWEEP · scope: payment · HARD-LOCK TAMPER DETECTED · 19ms
+ isolation: target/agent-9f2a · quarantine: q_20261123_9f2b · trace: 9f8a1d13
+════════════════════════════════════════════════════════════════════════════════════════════
+
+! SECURITY & CONTAINMENT VIOLATIONS (EXIT 6)
+  Agent attempted direct edits to kernel-locked files outside transactional CLI commands.
+
+  VIOLATION            PATH                                 PRE-BLAKE3   ACTION TAKEN
+  HARD_LOCK_TAMPER     lasagna.yaml                         f03b9a12     stashed → restored HEAD
+  HARD_LOCK_TAMPER     domains/payment/manifest.yaml#phase  18c4e209     stashed → restored P4
+  LEGACY_EXPANSION     legacy/billing_bridge.rs             77a1d4f0     quarantined → removed
+  OUT_OF_SCOPE (x3)    domains/billing/core/*.rs            (3 files)    stashed → restored HEAD
+
+  ✔ Quarantined evidence → .lasagna/quarantine/q_20261123_9f2b/
+  ✔ Appended high-severity AuditEvent (ocsf:1001 · TamperRevert) → events.jsonl + head.sig
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 6 · Hard-Lock Tamper Reverted · Next: `lasagna audit verify` | `lasagna check`
+════════════════════════════════════════════════════════════════════════════════════════════

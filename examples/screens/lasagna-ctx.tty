@@ -1,0 +1,59 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CTX · scope: payment · phase: P4 (slice: refund@P2) · tier: auto → sigs · 18ms
+ budget: 9,840 / 12,000 BPE (82%) · compile-check: PASS · target/agent-9f2a · trace: 9f8a1c03
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CONTAINMENT & WRITE BOUNDARY
+  WRITABLE NOW : domains/payment/core/*, domains/payment/tests/*, flow/refund/*, core/refund/*
+  LOCKED (P4)  : contracts/*, domains/payment/ports/*, domains/payment/adapters/*
+  EXCLUDED     : foreign domain impls, unreferenced exports, QuarantinedFuture (> P4)
+
+PACKING STRATEGY & BUDGET BREAKDOWN
+  Tier Select  : contracts/* stripped to `sigs` (in-memory compile-check PASS)
+  Chunk 1 / 2  : Control 900 + Contracts 3,240 + Target 5,700 = 9,840 / 12,000 BPE
+  Deferred     : 3 files (3,410 BPE) → fetch via `--cursor c_9f8a1c02_2`
+
+── [TIER 2 · CONTROL] ──────────────────────────────────────────────────────────────────────
+▶ domains/payment/manifest.yaml (480 BPE)
+  id: payment | kind: domain | lang: rust | phase: P4 | slice: refund@P2
+  owns_tables: [payments, ledger_entries] | owns_events: [payment.*]
+  depends_on:
+    - contracts.identity @ 8f3c91a0 (NOMINAL)
+    - contracts.billing  @ 2a71d0e8 (! ABI_PIN_MISMATCH: live=9c4410f3)
+
+▶ domains/payment/AGENT.md (420 / 600 BPE)
+  ## Negative Invariants
+  - Never import foreign domains; bind only via contracts/* and local ports/.
+  - Never use closures, mutable globals, or I/O inside core/.
+
+── [TIER 2 · UPSTREAM CONTRACTS & QUARANTINED FAKES (sigs)] ────────────────────────────────
+▶ contracts/identity/idl/types.rs (1,120 BPE · stripped bodies)
+  pub struct AccountId(pub Uuid);
+  pub enum IdentityStatus { Verified, Suspended }
+
+▶ contracts/billing/idl/types.rs (1,480 BPE · stripped bodies · ! ABI DRIFT)
+  pub struct InvoiceId(pub Uuid);
+  pub enum BillingErr { NotImplemented, QuotaExceeded, InvalidCurrency }
+  pub fn reserve_invoice(acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
+
+▶ domains/payment/adapters/fakes/billing_fake.rs (640 BPE · ~ ACTIVE FAKE, drops at P5)
+  pub struct BillingFakePort; // implements local BillingPort using deterministic map
+
+── [TIER 3 · TARGET EXECUTION FILES (full)] ────────────────────────────────────────────────
+▶ domains/payment/core/ledger.rs (3,920 / 4,200 BPE · 93% [WARN])
+  1 │ pub struct EntryPredicate { pub min_minor: i64 }
+  ...
+ 48 │ pub fn filter_entries(entries: &[Entry], pred: impl Fn(&Entry) -> bool) -> Vec<Entry> {
+    │ // ! L3 CORE_IMPURE_SIGNATURE: closure forbidden in P4 core/ (replace with data pred)
+  ...
+
+▶ domains/payment/flow/capture.rs (1,780 / 4,200 BPE · 42%)
+  1 │ pub fn capture_payment(port: &impl LedgerPort, cmd: CaptureCmd) -> Result<Receipt, PayErr> {
+  ...
+
+── DEFERRED IN CHUNK 2 (3,410 BPE) ─────────────────────────────────────────────────────────
+  • domains/payment/flow/refund/mod.rs (1,140 BPE) · core/refund/mod.rs (1,320 BPE) · tests/refund.unit.rs (950 BPE)
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ CHUNK 1/2 · 9,840/12,000 BPE · Next: `lasagna ctx payment --cursor c_9f8a1c02_2` | `lasagna check --scope payment`
+════════════════════════════════════════════════════════════════════════════════════════════
