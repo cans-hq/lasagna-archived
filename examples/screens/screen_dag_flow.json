@@ -8,6 +8,14 @@
     "fetch.receipt",
     "check.global",
     "ci.global",
+    "ctx.slice",
+    "bloat.report",
+    "contract_diff.report",
+    "sweep.receipt",
+    "promote.plan",
+    "demote.plan",
+    "baseline.report",
+    "audit.verify",
     "plugin.list_doctor",
     "mcp.server"
   ],
@@ -257,9 +265,9 @@
           "cli": "lasagna baseline prune --reason {reason}"
         },
         {
-          "on": "gate:ready|clean",
+          "on": "action:promote",
           "to": "promote.plan",
-          "cli": "lasagna promote {unit} {next_phase}"
+          "cli": "lasagna promote {unit} {next_phase} --dry-run"
         },
         {
           "on": "action:paginate",
@@ -289,7 +297,7 @@
         {
           "on": "exit:2|rule:CONTRACT_DRIFT_DETECTED",
           "to": "contract_diff.report",
-          "cli": "lasagna contract-diff --base {base_ref}"
+          "cli": "lasagna contract-diff --base HEAD~1"
         },
         {
           "on": "exit:7",
@@ -325,9 +333,19 @@
           "cli": "lasagna demote {unit} {target_phase} --soft --reason {rule_id}"
         },
         {
-          "on": "exit:0",
+          "on": "exit:6|rule:CONTAINMENT_VIOLATION|BOUNDARY_LOCK_VIOLATION|LEGACY_EXPANSION_FORBIDDEN",
+          "to": "sweep.receipt",
+          "cli": "lasagna sweep --scope {unit}"
+        },
+        {
+          "on": "exit:7",
+          "to": "plugin.list_doctor",
+          "cli": "lasagna plugin doctor"
+        },
+        {
+          "on": "action:promote",
           "to": "promote.plan",
-          "cli": "lasagna promote {unit} {next_phase}"
+          "cli": "lasagna promote {unit} {next_phase} --dry-run"
         }
       ]
     },
@@ -382,6 +400,11 @@
           "on": "diff:breaking",
           "to": "demote.plan",
           "cli": "lasagna demote {unit} {target_phase} --soft --cascade --reason breaking_contract_diff"
+        },
+        {
+          "on": "diff:version_fork",
+          "to": "add.contract.receipt",
+          "cli": "lasagna add contract {contract_id}-v2 --idl native"
         }
       ]
     },
@@ -458,6 +481,12 @@
           "on": "approval:Signed",
           "to": "promote.receipt",
           "cli": "lasagna promote {unit} {next_phase} --sign"
+        },
+        {
+          "on": "exit:2|rule:MISSING_CRYPTO_SIGNATURE",
+          "to": "promote.plan",
+          "kind": "self_sign",
+          "cli": "lasagna promote {unit} {next_phase} --sign"
         }
       ]
     },
@@ -493,6 +522,11 @@
           "on": "action:export",
           "to": "audit.export",
           "cli": "lasagna audit export --format ocsf --since {ref}"
+        },
+        {
+          "on": "exit:6|rule:AUDIT_CHAIN_BROKEN",
+          "to": "audit.export",
+          "cli": "lasagna audit export --format ocsf --since HEAD~5"
         }
       ]
     },
@@ -600,6 +634,18 @@
       "on": "after_idl_fix",
       "to": "check.global",
       "cli": "lasagna check"
+    },
+    {
+      "from": "ctx.slice",
+      "on": "exit:4|rule:TOKEN_CAP",
+      "to": "bloat.report",
+      "cli": "lasagna bloat --scope {unit}"
+    },
+    {
+      "from": "promote.plan",
+      "on": "exit:3|5",
+      "to": "check.scoped",
+      "cli": "lasagna check --scope {unit}"
     }
   ]
 }

@@ -4,23 +4,23 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 PHASE POSTURE (6 units · 1 slice)
-  P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Promotable now: 0   Blocked: 3   Clean: 3
+  P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Complete: 4   Incomplete: 2   Drift: 1
 
-UNIT PHASE & GATE READINESS
-  UNIT               PHASE (NEXT)  GATE STATUS      LAYER READINESS       BOUNDARY LOCKS           STUBS (CUR/NEXT)  DRILL-DOWN
-  payment            P4 ──▶ P5     BLOCKED (2E,1W)  F:✓ C:2E P:✓ A:ready  contracts:locked         2 / 1 blk P5      ctx payment
-   └─ slice:refund   P2 ──▶ P3     READY            F:ready C:stub A:none contracts:locked         1 / 1 blk P3      ctx payment --slice refund
-  billing            P2 ──▶ P3     BLOCKED (1E)     F:1E C:3s P:✓ A:fake  contracts:additive       4 / 4 blk P3      ctx billing
-  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  IDL:drift GEN:ok      breaking changes         --                contract-diff --base main
-  identity           P5 ──▶ P6     CLEAN (hold)     F:✓ C:✓ P:✓ A:✓       contracts:locked         0 / 0             promote identity P6 --sign
-  apps.api           P6 ──▶ P7     CLEAN (Signed)   routes:✓ workers:✓    contracts:locked         --                promote apps.api P7 --sign
-  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core:✓ tests:✓        contracts:locked         0 / 0             promote lang-rust P7 --sign
+UNIT CURRENT-PHASE COMPLETION (parity: hybrid)
+  UNIT               PARITY  PHASE  STATUS           LAYER HEALTH          BOUNDARY LOCKS           STUBS (ALLOW/BAD)  DRILL-DOWN
+  payment            hybrid  P4     INCOMPLETE (2E)  F:✓ C:2E P:✓ A:✓      contracts:locked         0 / 0 illegal      ctx payment
+   └─ slice:refund   slice   P2     COMPLETE         F:✓ C:1s A:none       contracts:locked         1 / 0 illegal      ctx payment --slice refund
+  billing            slice   P2     INCOMPLETE (1E)  F:1E C:3s P:✓ A:fake  contracts:additive       4 / 0 illegal      ctx billing
+  contracts.billing  full    P2     DRIFT WARN (1W)  IDL:drift GEN:ok      breaking changes         --                 contract-diff --base main
+  identity           full    P5     COMPLETE         F:✓ C:✓ P:✓ A:✓       contracts:locked         0 / 0              ctx identity
+  apps.api           full    P6     COMPLETE         routes:✓ workers:✓    contracts:locked         --                 ctx apps.api
+  lang-rust          full    P6     COMPLETE         core:✓ tests:✓        contracts:locked         0 / 0              ctx lang-rust
 
 CROSS-PHASE COUPLINGS & QUARANTINES
   ! payment@P4 ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (pinned 2a71d0e8 != live 9c4410f3)
   ~ payment@P4 ──▶ contracts.billing@P2   FAKE ACTIVE: adapters/fakes/billing_fake.rs (drops at P5)
 
-PHASE VIOLATIONS & GATE BLOCKERS (Page 1 of 2 · 3 of 4 shown · next: `lasagna check --page 2`)
+PHASE INVARIANTS & INTEGRITY VIOLATIONS (Page 1 of 2 · 3 of 4 shown · next: `lasagna check --page 2`)
   1. [P4 INVARIANT · ABI_PIN_MISMATCH · E3/L3]
      domains/payment/manifest.yaml:20:5 (payment@P4)
      Contract pin for `contracts.billing` drifted (2a71d0e8 != 9c4410f3).
@@ -38,9 +38,9 @@ PHASE VIOLATIONS & GATE BLOCKERS (Page 1 of 2 · 3 of 4 shown · next: `lasagna 
 
 PHASE HYGIENE, BUDGETS & CONTAINMENT
   Token Caps : payment/core/ledger.rs 3920/4200 (93% [WARN]) · slice dirty total: 12,280
-  Pragmas    : 1 active (`payment/adapters/gw.rs:88` until=P5 [EXPIRES AT NEXT PROMOTE])
+  Pragmas    : 1 active (`payment/adapters/gw.rs:88` until=P5 [VALID IN P4])
   Debt/Sweep : 14 baselined (frozen at P4+) · 3 dirty files · 0 hard-lock or scope violations
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 3 · Gate Blocked · Next: `lasagna ctx payment` | `lasagna check --scope billing` | `--page 2`
+ EXIT 3 · Phase Incomplete · Next: `lasagna ctx payment` | `lasagna check --scope billing` | `--page 2`
 ════════════════════════════════════════════════════════════════════════════════════════════

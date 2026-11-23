@@ -1,0 +1,42 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CHECK · scope: global · feat/refund @ 9a4f1c2 · offline · --no-fail-fast · 812ms
+ engine: L0✓ L1✗ L2✗ L3✗ L4✓ L5✗ L6✗ · trace: 9f8a1e01
+════════════════════════════════════════════════════════════════════════════════════════════
+
+PHASE POSTURE (6 units · 1 slice)
+  P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Complete: 1   Incomplete: 5   Drift: 0
+
+PHASE INVARIANTS & INTEGRITY VIOLATIONS (Sorted by Exit Precedence: 7 > 6 > 3 > 2 > 1 > 5 > 4)
+  1. [L6 CONTAINMENT · HARD_LOCK_TAMPER · E6/L6]
+     lasagna.yaml:1:1 (global)
+     Direct edit to kernel-locked file outside transactional CLI command.
+     fix: Run `lasagna sweep` to quarantine diff and restore HEAD.
+
+  2. [P4 AST · IO_IN_LOOP_DETECTED · E3/L3]
+     domains/payment/flow/payout.rs:64:9 (payment@P4)
+     Unbounded port call `ledger_port.post()` inside `for item in batch`.
+     fix: Batch via single port call or add bounded pagination cursor.
+
+  3. [P2 LIFECYCLE · PRE_SHIP_WIRE_ALIAS · E2/L3]
+     contracts/billing/idl/types.rs:19:5 (contracts.billing@P2)
+     `#[serde(alias = "amt")]` forbidden while `NoWireAliases` is active.
+     fix: Remove wire alias attribute; emit canonical field only.
+
+  4. [L1 TOPOLOGY · LEGACY_EXPANSION_FORBIDDEN · E1/L1]
+     legacy/billing_shim.rs:1:1 (legacy)
+     Net-new untracked file added inside frozen `legacy_paths`.
+     fix: Move new code to `domains/<id>/adapters/` or run `lasagna sweep`.
+
+  5. [P6 REACHABILITY · RESIDUAL_ZOMBIE_FILE · E5/L5]
+     domains/identity/core/session_old_calc.rs:1:1 (identity@P6)
+     Unreferenced by production roots (`apps/*`, `contracts/*`); reachable only from `tests/`.
+     fix: Wire from `flow/` or delete dead module.
+
+  6. [P2 ANTI-SLOP · INVALID_PRAGMA · E4/L2]
+     domains/billing/core/tax.rs:12:1 (billing@P2)
+     Pragma `// lasagna-ignore: NO_SILENT_SLOP (until: P5)` targets non-suppressible rule + horizon > 1.
+     fix: Delete pragma and fix empty `catch` / dummy `return true`.
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 6 · Precedence Winner E6 over [3,2,1,5,4] · Next: `lasagna sweep` | `lasagna ctx payment`
+════════════════════════════════════════════════════════════════════════════════════════════

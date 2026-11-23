@@ -34,6 +34,8 @@ topology:
     - ".tool-versions"
     - "REPO_MAP.md"
     - "AGENTS.md"
+  banned_filenames:
+    - ".gitkeep"
   case_insensitive_collision_check: true
   barrel_policy: domain_root_only      # deny | domain_root_only | allow
 
@@ -54,6 +56,7 @@ topology:
   flat_max_loc: 500                    # Units <500 LOC forced to `flat` layout without ports/
   dir_required_loc: 800                # 500–800 LOC warns; >800 LOC mandates `dir` layout
   max_loc_per_unit: 8000               # Exceeding -> TOPOLOGY_SPLIT_REQUIRED
+  reject_zero_loc_files: true          # 0-LOC file placeholders strictly banned; fails L1
   max_files_per_layer: 16              # Horizontal folder bloat cap per layer
   reject_empty_layers: true            # In `dir` layout, 0-file layer dirs -> TOPOLOGY_EMPTY_LAYER
 
@@ -306,7 +309,10 @@ lifecycle:
   plugin: lifecycle-sdd
   preset: "github:acme-corp/lasagna-presets//sdd-8#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
   enforce_monotonic_tightening: true   # Deltas may strictly tighten, never relax, preset invariants
-  allow_domain_slices: true            # Permits sub-domain slices with slice.phase <= manifest.phase
+  phase_parity: hybrid                 # full_domain | sliceable | hybrid
+  hybrid_locked_layers: [core, ports]  # Under `hybrid`, these layers MUST match manifest.phase
+  inherit_lower_phase_rules: true      # Cumulative AST rules: P_k enforces union of P_0..P_k
+  promote_requires_full_completion: true # Domain promote blocks if current P incomplete or slices trail
 
   # Sparse PhaseSpec deltas merged over active preset (100% owner of temporal gates)
   phase_overrides:
@@ -332,7 +338,7 @@ lifecycle:
     P1:
       approval: Signed
       write_rules:
-        - { target: "contracts/{unit}/**", access: Writable }
+        - { target: "contracts/{unit}/**", access: Writable } # Types, IDLs, Errors, Events ONLY. Zero bodies.
         - { target: "domains/**|apps/**", access: Forbidden }
       ast_rules:
         - { target: "contracts/*/idl/**", kind: NoFunctionBodies }
@@ -348,7 +354,7 @@ lifecycle:
       approval: Auto
       write_rules:
         - { target: "contracts/{unit}/**", access: AdditiveContractOnly }
-        - { target: "{unit_root}/**", access: Writable }
+        - { target: "{unit_root}/**", access: Writable } # Populated with compilable stubs. 0-LOC banned.
         - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
         - { target: "flow/**|core/**", kind: StubOnlyWithSentinel }
@@ -383,6 +389,10 @@ lifecycle:
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
+        - { target: "flow/**", kind: ZeroStubs }
+        - { target: "flow/**", kind: MaxCognitiveComplexity, value: 8 }
+        - { target: "flow/**", kind: NoErrorErasure }
+        - { target: "flow/**", kind: NoIoInLoops }
         - { target: "core/**", kind: ZeroStubs }
         - { target: "core/**", kind: PureOnly }
         - { target: "core/**", kind: RequirePureValueSignatures }
@@ -403,6 +413,7 @@ lifecycle:
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
+        - { target: "flow/**|core/**|adapters/**", kind: ZeroStubs }
         - { target: "ports/**", kind: RequireMinPortImplementations, value: 2 }
         - { target: "adapters/**", kind: EnforceNamespaceOwnership }
         - { target: "adapters/**", kind: RequireBoundedIo }
@@ -424,6 +435,7 @@ lifecycle:
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/**|tests/**", access: Writable }
       ast_rules:
+        - { target: "**", kind: ZeroStubs }
         - { target: "**", kind: RequireReachabilityBfs }
         - { target: "**", kind: RequirePinnedDependencies }
         - { target: "adapters/**|infra/**", kind: EnforceExpandAndContractDdl }
@@ -438,6 +450,7 @@ lifecycle:
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/**|tests/**", access: Writable }
       ast_rules:
+        - { target: "**", kind: ZeroStubs }
         - { target: "core/**", kind: RuleOfThreeClones }
         - { target: "**", kind: ZeroDeadExports }
         - { target: "**", kind: ZeroUnusedDeps }
@@ -466,7 +479,7 @@ containment:
     - "lasagna.yaml"
     - "lasagna.lock"
     - "REPO_MAP.md"
-    - "**/manifest.yaml#phase"
+    - "**/manifest.yaml"               # Stamped manifests locked at Layer 0; mutated only via CLI transactions
     - "AGENTS.md"
     - "**/AGENT.md"
 
@@ -499,6 +512,7 @@ languages:
     ast_parser: tree-sitter-typescript
     resolver_config: tsconfig.json
     compiler_delegate: ["tsc", "--noEmit", "--pretty", "false"]
+    strict_compiler_flags: ["--strict", "--noUnusedLocals", "--noUnusedParameters"]
     test_delegate: ["vitest", "run", "--reporter=json"]
     stub_sentinels: ["throw new NotImplementedError(", "Err(NotImplemented)"]
     untyped_escapes: ["any", "as any"]

@@ -1,0 +1,24 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CTX · scope: payment · phase: P4 · tier: auto → sigs → rollback(full) · 42ms
+ budget: 15,420 / 12,000 BPE (128% OVERFLOW) · compile-check: FAIL(sigs) · trace: 9f8a1e06
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CONTEXT PACKING FAILURE (overflow_action: error · EXIT 4)
+  1. Tier `sigs` stripped bodies in `contracts/billing/idl/types.rs` → in-memory `cargo check` FAILED
+     (E0277: missing `const fn` / macro trait expansion in stripped contract signature).
+  2. Rolled back to Tier `full` to preserve semantic integrity (`tier_fallback: true`).
+  3. Combined Tier 2 + Tier 3 payload (15,420 BPE) exceeds `task_slice` ceiling (12,000 BPE) by +3,420 BPE.
+
+OVERSIZED SLICE BREAKDOWN (15,420 / 12,000 BPE)
+  BUCKET                          FILES   BPE      SHARE
+  Tier 2 · Control                2       900      6%
+  Tier 2 · Contracts (full)       3       6,840    44%  (! rollback from sigs)
+  Tier 3 · Target (core + flow)   4       7,680    50%
+
+REQUIRED REMEDIATION
+  Narrow scope to a single layer (`--layer core` or `--layer flow`) or slice (`--slice refund`),
+  or split oversized contracts/modules above `per_file` cap (`lasagna bloat --scope payment`).
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 4 · Task Slice Budget Overflow (+3,420 BPE) · Next: `lasagna ctx payment --layer core`
+════════════════════════════════════════════════════════════════════════════════════════════

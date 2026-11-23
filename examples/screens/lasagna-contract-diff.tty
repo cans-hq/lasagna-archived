@@ -3,7 +3,7 @@
  mode: domain_federated · blast_radius: 2/8 dependents · offline · trace: 9f8a1c05
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-CONTRACT ABI & POLICY POSTURE
+CONTRACT ABI & POLICY POSTURE (Zero Business Logic · Pure Wire Types & Signatures)
   Contract        : contracts.billing (owner: billing · write_rule: AdditiveContractOnly)
   ABI Hash Shift  : 2a71d0e8 ──▶ 9c4410f3 (BREAKING signature change detected)
   Transitive Deps : contracts.identity (8f3c91a0 · unchanged)
@@ -14,7 +14,7 @@ SEMANTIC AST DIFF (Page 1 of 1 · 2 of 2 shown)
      `normalized_sig_hash` mutated on `reserve_invoice`:
        - fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
        + fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor, key: IdempotencyKey) -> Result<...>;
-     fix: Revert signature & bump `contracts/billing-v2`, or run `demote --cascade`.
+     fix: Revert signature & run `lasagna add contract billing-v2`, or `lasagna demote billing P1 --soft --cascade`.
 
   2. [ADDITIVE · NON_BREAKING · OK]
      contracts/billing/idl/types.rs:28:1 (contracts.billing@P2)

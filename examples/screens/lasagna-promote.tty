@@ -4,6 +4,8 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 TRANSITION PLAN & GATE CHECKLIST (P6 ──▶ P7)
+  Current Phase   : apps.api@P6 complete (0 errors, 0 stubs)                       [PASS]
+  Slice Parity    : full_domain (0 trailing slices)                                [PASS]
   Approval Policy : Signed (SLSA v1.0 / in-toto · verifier: cosign · signer: release-ci@acme)
   Upstream Floor  : min_upstream_phase = P6 · allow_fake_fallback = false          [PASS]
   Gate Checks     : L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ · test_globs: ["*"] · e2e: 18/18 green  [PASS]

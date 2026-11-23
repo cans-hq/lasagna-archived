@@ -1,0 +1,26 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA PROMOTE · unit: identity · P5 ──▶ P6 · DENIED · 62ms
+ gate: L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ · approval: Signed (escalated: SchemaChanged) · trace: 9f8a1e03
+════════════════════════════════════════════════════════════════════════════════════════════
+
+GATE CHECKLIST (P5 ──▶ P6)
+  [✓] Mechanical L1–L6: all AST, compiler, reachability BFS & E2E suites green
+  [✓] Upstream Floor  : min_upstream_phase = P6 · allow_fake_fallback = false          [PASS]
+  [✗] Approval Policy : Signed required (`P6` + `escalate_signed_if: [SchemaChanged]`)
+  [✗] Signer Verify   : `.lasagna/allowed_signers` check failed (`--sign` / `--sig` missing)
+
+SIGNATURE & ATTESTATION ERRORS (EXIT 2)
+  1. [MISSING_CRYPTO_SIGNATURE · E2/L6]
+     domains/identity/manifest.yaml:1:1 (identity@P5)
+     Unsigned promotion attempt on `ApprovalPolicy::Signed` gate (SchemaChanged detected).
+     fix: Pass `--sign` (FIDO2/SSH key) or `--sig <path>` matching `.lasagna/allowed_signers`.
+
+  2. [ATTESTATION_NOT_WRITTEN · E2/L6]
+     .lasagna/attestations/identity-P6.intoto.jsonl
+     SLSA v1.0 / in-toto provenance staging aborted; zero state mutated.
+
+NO STATE MUTATED (domains/identity/manifest.yaml untouched at P5)
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 2 · Cryptographic Approval Required · Next: `lasagna promote identity P6 --sign`
+════════════════════════════════════════════════════════════════════════════════════════════

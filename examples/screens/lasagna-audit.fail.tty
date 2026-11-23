@@ -1,0 +1,25 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA AUDIT VERIFY · ledger: events.jsonl · --attestations · 28ms
+ hash_chain: blake3 · head_sig: os_keyring_or_ci_hmac · trace: 9f8a1e05
+════════════════════════════════════════════════════════════════════════════════════════════
+
+INTEGRITY VERIFICATION RESULTS
+  [✗] BLAKE3 Hash Chain : BROKEN at seq 184 (prev_event_hash 8b12f0c3 != expected 4a9e7710)
+  [✗] Rolling Tip Sig   : INVALID `.lasagna/audit/head.sig` (head mismatch after truncation)
+  [✗] SLSA Attestations : 1 of 2 INVALID (`apps.api-P7.intoto.jsonl` bad cosign signature)
+  [✓] Redaction Audit   : 0 unredacted `owns_env` / high-entropy leaks across 184 events
+
+TAMPER & PROVENANCE VIOLATIONS (EXIT 6)
+  1. [AUDIT_CHAIN_BROKEN · E6/L0]
+     .lasagna/audit/events.jsonl:184:1
+     Hash-chain link mismatch indicates manual deletion or out-of-band edit.
+     fix: Compare against SIEM archive via `lasagna audit export --format ocsf --since HEAD~5`.
+
+  2. [ATTESTATION_SIG_INVALID · E6/L6]
+     .lasagna/attestations/apps.api-P7.intoto.jsonl:1:1 (apps.api@P7)
+     `cosign` signature does not match `.lasagna/allowed_signers` or `lockfile_sha256`.
+     fix: Re-run signed transition `lasagna promote apps.api P7 --sign` or demote unit.
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 6 · Audit Ledger Tamper Detected · Next: `lasagna audit export --format ocsf --since main`
+════════════════════════════════════════════════════════════════════════════════════════════

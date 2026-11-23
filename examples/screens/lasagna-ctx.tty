@@ -4,8 +4,8 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 CONTAINMENT & WRITE BOUNDARY
-  WRITABLE NOW : domains/payment/** (scoped unit)
-  LOCKED       : contracts/* (P3+ locked), apps/* (prod mounts), foreign domains
+  WRITABLE NOW : domains/payment/** (scoped unit), apps/** (DevFlagged wiring only)
+  LOCKED       : contracts/* (P3+ locked), foreign domains, hard_control_locks
   EXCLUDED     : foreign domain impls, unreferenced exports
 
 PACKING STRATEGY & BUDGET BREAKDOWN

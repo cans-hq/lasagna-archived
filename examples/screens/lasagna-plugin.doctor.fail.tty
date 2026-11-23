@@ -1,0 +1,31 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA PLUGIN DOCTOR · lockfile: lasagna.lock (abi: 1.0.0) · offline · 10,041ms
+ sandbox: wasm_fuel=10,000,000 · stdio_timeout=10,000ms · trace: 9f8a1e04
+════════════════════════════════════════════════════════════════════════════════════════════
+
+LOCKFILE & SANDBOX HEALTH (3 plugins · 1 preset)
+  ID               RUNTIME  STATE     DIAGNOSTIC
+  sdd-8            preset   ✓ PASS    sha256: b4c5d6e7... verified
+  rule-sql-lint    wasm     ✗ FAIL    SHA256_MISMATCH (locked e3b0c442 != cached 4f1c9a08)
+  cmd-openapi-gen  stdio    ✗ FAIL    STDIO_TIMEOUT_SIGKILL (>10,000ms) · missing /usr/local/bin/spectral
+  rule-custom-ast  wasm     ✗ FAIL    MUTABLE_REF_REJECTED (`github:acme/rules#main`)
+
+PLUGIN FAULTS (EXIT 7)
+  1. [VERIFY · LOCKFILE_SHA_MISMATCH · E7/L0]
+     lasagna.lock:11:5 (rule-sql-lint)
+     Cached `.wasm` artifact digest mismatches pinned lockfile SHA-256.
+     fix: Run `lasagna fetch --frozen` from clean cache or `lasagna plugin update rule-sql-lint`.
+
+  2. [EXECUTE · SANDBOX_SIGKILL_TIMEOUT · E7/L3]
+     cmd-openapi-gen (stdio)
+     Subprocess exceeded `stdio_process_timeout_ms: 10000` and failed `exec` probe `/usr/local/bin/spectral`.
+     fix: Install declared binary or inspect plugin via `lasagna plugin list`.
+
+  3. [DISCOVER · MUTABLE_SOURCE_URI · E7/L0]
+     lasagna.yaml (rule-custom-ast)
+     Floating ref `#main` rejected (`require_immutable_rev: true`).
+     fix: Pin 40-char commit SHA (`#d670112da68c1f83c0613d0584a9d686f9076057`).
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 7 · Plugin Verification Fault (3 failed) · Next: `lasagna fetch --frozen`
+════════════════════════════════════════════════════════════════════════════════════════════

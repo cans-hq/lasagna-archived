@@ -3,9 +3,9 @@
  engine: L0✓ L1✗ L2✗ L3✗ L4✗ L5· L6! · trace: 9f8a1d10
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-POSTURE: 14 ERRORS across 3 RULE CLUSTERS · 2 WARNINGS · Gate P4 ──▶ P5: BLOCKED
+POSTURE: 16 ERRORS across 4 RULE CLUSTERS · 2 WARNINGS · Phase P4: INCOMPLETE
 
-CLUSTERED VIOLATIONS (Sorted by Exit Precedence: 6 > 3 > 2 > 1 > 4)
+CLUSTERED VIOLATIONS (Sorted by Exit Precedence: 7 > 6 > 3 > 2 > 1 > 5 > 4)
 
   1. [P4 INVARIANT · CORE_IMPURE_IO · E3/L3 · 7 FILES]
      Rule    : `core/**` cannot import I/O, clock, RNG, or DB clients (must be pure).
@@ -20,9 +20,9 @@ CLUSTERED VIOLATIONS (Sorted by Exit Precedence: 6 > 3 > 2 > 1 > 4)
        domains/payment/core/tax.rs             39:8       std::env::var("TAX_MODE")
        domains/payment/core/currency.rs        54:11      chrono::Utc::now()
 
-  2. [P4 GATE · STUB_BLOCKING_NEXT · E3/L3 · 4 FILES]
-     Rule    : `todo!()` / `unimplemented!()` in `flow/**` blocks P5 promotion.
-     Fix     : Implement handlers or isolate unfinished work under `slice:<id>` at P2.
+  2. [P4 INVARIANT · ZERO_STUBS_VIOLATED · E3/L3 · 4 FILES]
+     Rule    : `flow/**` cannot contain stubs in P4 (`ZeroStubs` active from P3+).
+     Fix     : Implement handlers in `flow/**` or demote `payment` (`slice` allowed only if parity != full_domain).
        FILE                                    LINE:COL   MARKER
        domains/payment/flow/refund/mod.rs      34:9       todo!("idempotency replay")
        domains/payment/flow/chargeback.rs      19:5       unimplemented!("dispute hook")
@@ -37,6 +37,13 @@ CLUSTERED VIOLATIONS (Sorted by Exit Precedence: 6 > 3 > 2 > 1 > 4)
        domains/payment/core/fees.rs            61:1       0.94         48
        domains/payment/core/tax.rs             44:1       0.91         44
 
+  4. [L1 TOPOLOGY · ZERO_LOC_FILE_FORBIDDEN · E1/L1 · 2 FILES]
+     Rule    : 0-LOC placeholders and `.gitkeep` files are strictly banned.
+     Fix     : Delete empty shells. Skeletons must drop at P2 with compilable typed stubs.
+       FILE                                    LINE:COL   VIOLATION
+       domains/payment/ports/.gitkeep          1:1        BANNED_FILENAME_DETECTED (.gitkeep)
+       domains/payment/core/types_prep.rs      1:1        ZERO_LOC_FILE_FORBIDDEN (0 lines)
+
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 3 · Gate Blocked (14 errors in 3 clusters) · Next: `lasagna ctx payment --layer core`
+ EXIT 3 · Phase Incomplete (16 errors in 4 clusters) · Next: `lasagna ctx payment --layer core`
 ════════════════════════════════════════════════════════════════════════════════════════════

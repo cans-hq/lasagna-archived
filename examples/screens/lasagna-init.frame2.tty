@@ -15,4 +15,4 @@ Reproducible command:
 ── lasagna check (Day-1 Verification) ────────────────────────────────────────────────────
  L0 [PASS]  L1 [PASS]  L2 [PASS]  L3 [PASS]  L4 [PASS]  L5 [SKIP]  L6 [PASS]
  Posture: P0:2  P2:1  P6:1  |  Legacy Frozen: 1 dir  |  Baseline Debt: 142 (frozen)
- Status: READY · Exit 0
+ Status: COMPLETE · Exit 0

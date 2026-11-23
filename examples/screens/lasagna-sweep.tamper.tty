@@ -8,7 +8,7 @@
 
   VIOLATION            PATH                                 PRE-BLAKE3   ACTION TAKEN
   HARD_LOCK_TAMPER     lasagna.yaml                         f03b9a12     stashed → restored HEAD
-  HARD_LOCK_TAMPER     domains/payment/manifest.yaml#phase  18c4e209     stashed → restored P4
+  HARD_LOCK_TAMPER     domains/payment/manifest.yaml        18c4e209     stashed → restored HEAD
   LEGACY_EXPANSION     legacy/billing_bridge.rs             77a1d4f0     quarantined → removed
   OUT_OF_SCOPE (x3)    domains/billing/core/*.rs            (3 files)    stashed → restored HEAD
 
