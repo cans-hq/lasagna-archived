@@ -364,4 +364,65 @@ BFS reachability roots must resolve from `UnitKind` (`manifest.yaml#kind`), wher
 * If `packages/auth-contract` has `kind: contract`, it's automatically a production BFS root.
 * You never have to touch path globs when adding new apps or contracts inside `crates/` or `packages/`.
 
-* 
+
+Here is the exact backend implementation patch for `lasagna init` in `lasagna-cli.architecture.md`. 
+
+It specifies the mechanical 7-step transactional sequence executed by `plugins/cmd-scaffolder` and `domains/containment` during initialization.
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -692,10 +692,44 @@
+ ### 8.6 Brownfield Onboarding & TTY Protocol (`apps/cli` & `plugins/cmd-scaffolder`)
+ * **Interactive Terminal Split-Pane (`apps/cli`):** On bare `lasagna init` with TTY, launches `crossterm`/`ratatui` UI displaying live repo tree preview, detected workspace crates, and preset selection. Non-TTY or `--yes` executes headless.
+ * **LOC Disqualification Gate:** If sniffed repo mass is $< 5,000$ LOC, emits mandatory low-mass ROI warning prior to blueprint generation.
+-* **Pure Scaffolder Core (`plugins/cmd-scaffolder/core`):** Tree rendering and config generation logic contain zero I/O side effects, emitting pure `(ResolvedGlobalConfig, BaselineSnapshot, Vec<ScaffoldFile>)`.
+-* **Day-1 Baseline Initialization:** When adopting existing units, automatically runs `baseline init` across current codebase, persisting existing AST/lint hits into `.lasagna/baseline.json` under `ToolingMutation` audit. Adopted active units receive initial phase `P5` or `P6` in `manifest.yaml`.
++
++### 8.7 `lasagna init` Transactional Backend Sequence
++The `init` backend operates as an atomic two-phase commit (2PC) pipeline inside `plugins/cmd-scaffolder`:
++
++1. **Workspace Inspection & Auto-Sniff (<15 ms):**
++   - Traverses workspace roots using parallel `ignore::WalkBuilder`.
++   - Inspects existing manifests (`Cargo.toml#workspace.members`, `pnpm-workspace.yaml`, `package.json#workspaces`, `go.work`).
++   - Classifies existing directories into `auxiliary_paths` (`docs/`, `.github/`, `scripts/`, `examples/`), `legacy_paths` (`src/`, `legacy/`), and `unit_roots` (`crates/*`, `packages/*`, `domains/*`).
++   - Sniffs existing AI harnesses (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/`, `GEMINI.md`).
++
++2. **Preset Fetch & Lock Pinning:**
++   - Resolves target `preset` (builtin or remote `SourceUri`). Asserts immutable commit SHA.
++   - Calculates `preset_sha256 = blake3(preset_bundle_bytes)`.
++   - Staged write: Prepares `lasagna.lock` pinning resolved preset digest and builtin plugin capabilities.
++
++3. **Manifest & Topology Synthesis:**
++   - Synthesizes `lasagna.yaml` containing resolved `unit_roots`, `auxiliary_paths`, `legacy_paths`, and `production_unit_kinds: [app, contract]`.
++   - **Adopted Units:** Synthesizes `manifest.yaml` inside existing unit folders, stamped at `phase: P6` (if wired in app/entrypoint) or `P5` (if standalone domain), populating `phase_anchors.<phase>: <git_HEAD_sha>`.
++   - **New Batch Units:** If `--add-domain <ids>...` is passed, scaffolds initial `P0` skeletons (`manifest.yaml`, `AGENT.md` with `## Negative Invariants`) atomically.
++
++4. **Day-1 Baseline Ratchet Generation:**
++   - Invokes Layer 1–Layer 3 AST static passes in-memory across all adopted units.
++   - Collects all pre-existing architectural debt (token cap breaches, banned stems, impure core patterns, cross-domain imports).
++   - Normalizes violations into debt keys: `(rule_id, canonical_file_path, normalized_ast_hash)`.
++   - Staged write: Serializes sorted debt entries to `.lasagna/baseline.json`.
++
++5. **Harness Fence Sync:**
++   - Renders the `<400`-token system prompt containing active phase matrix, `REPO_MAP.md` summary, and `check` rules.
++   - Atomically injects text between `<!-- lasagna:begin -->` and `<!-- lasagna:end -->` in all detected harness files.
++
++6. **Atomic Commit & Rollback Guard:**
++   - Acquires OS lock `.lasagna/.lock`.
++   - Staged changes are written to `.lasagna/tmp/init/` and validated.
++   - Atomic rename swaps `.lasagna/baseline.json`, `lasagna.yaml`, `lasagna.lock`, and synthesized `manifest.yaml` files into place via filesystem rename.
++   - On any I/O or validation failure, purges `.lasagna/tmp/init/`, restores git status to pre-init state, and exits with code `1`.
++
++7. **Ledger Audit & Smoke Verification:**
++   - Appends `AuditEvent { category: ToolingMutation, action: "init", forced: false }` to `.lasagna/audit/events.jsonl` and updates `.lasagna/audit/head.sig`.
++   - Immediately invokes `domains/pipeline::run_check(Scope::Global)`.
++   - Emits passing Day-1 Check HUD with zero errors, baselined debt summary, and terminates with Exit `0`.
+```
+
+---
+
+### Key Backend Invariants Enforced
+* **Zero Partial Writes:** If step 4 (baseline generation) or step 2 (preset resolution) fails, step 6 aborts. Zero modified files remain on disk.
+* **Instant Exit 0:** Because step 4 baselines existing code before step 7 calls `run_check`, the developer gets a passing green HUD on their first run.
+* **Locked Tip Audit:** Step 7 immediately writes the genesis audit hash into `.lasagna/audit/events.jsonl`, binding the entire initialization to an immutable BLAKE3 chain.
