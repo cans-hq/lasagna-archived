@@ -12,7 +12,20 @@ schema_version: 1
 topology:
   max_depth: 3                         # Relative from unit root; exceeding -> TOPOLOGY_DEPTH_EXCEEDED
   enforce_strict_whitelist: true       # Unmapped files fail Layer 1 immediately
-  reject_symlinks_and_hardlinks: true  # Absolute ban on filesystem indirection
+  reject_symlinks_and_hardlinks:       # Absolute ban on tracked filesystem indirection
+    enabled: true
+    scope: git_tracked_only            # Permits untracked pnpm/nix runtime node_modules symlinks
+  root_allowlist:
+    - "README*"
+    - "LICENSE*"
+    - "docs/**"
+    - ".github/**"
+    - ".gitignore"
+    - ".gitattributes"
+    - ".editorconfig"
+    - ".tool-versions"
+    - "REPO_MAP.md"
+    - "AGENTS.md"
   case_insensitive_collision_check: true
   barrel_policy: domain_root_only      # deny | domain_root_only | allow
 
@@ -68,6 +81,7 @@ topology:
       layout: dir
     app:
       allowed_layers: [routes, workers, wiring, tests]
+      max_depth: 5                     # Permits nested file-system routing conventions
       layout: flat
     platform:
       allowed_layers: [core, adapters, tests]
@@ -98,6 +112,24 @@ topology:
     codegen:
       paths: ["contracts/*/gen/**"]    # Exempt from depth, AST cyclomatic & token caps; IDL parity enforced
       bypass_depth: true
+
+# ==============================================================================
+# 1B. CONTRACT TOPOLOGY & BLAST-RADIUS GOVERNANCE
+# ==============================================================================
+contracts:
+  default_mode: domain_federated        # consumer_driven | hub_and_spoke | domain_federated
+  default_max_dependents: 8             # Exceeding -> CONTRACT_BLAST_RADIUS_EXCEEDED
+  enforce_consumer_parity: true         # Consumer ABI pins must match exported signatures
+  modes:
+    consumer_driven:
+      max_dependents: 4
+      require_consumer_tests: true      # Consumer domains must supply contract suites
+    hub_and_spoke:
+      max_dependents: unlimited
+      require_additive_only: true       # Zero deprecations/removals allowed at P2+
+      enforce_abi_compat_depth: 3       # Must maintain backward compat across 3 git minor tags
+    domain_federated:
+      max_dependents: 8
 
 # ==============================================================================
 # 2. SPATIAL ISOLATION: NAMESPACES & REACHABILITY
@@ -157,14 +189,14 @@ ast_rules:                             # Pure parameter & threshold definitions 
     non_error_default_action: warn     # Escalates to error when PhaseSpec includes RuleOfThreeClones
 
   flow_constraints:
-    max_cyclomatic: 4
+    max_cognitive: 8                   # Cognitive Complexity <= 8 (replaces rigid cyclomatic limit)
     prohibit_raw_queries: true
     prohibit_business_math: true
-    forbid_io_in_loops: true
+    forbid_unbounded_io_in_loops: true # Permitted strictly via explicit pagination/retry pragmas
     forbid_error_erasure: true
 
   core_constraints:
-    forbid_closures: true
+    forbid_capturing_closures: true    # Prohibits closures capturing mutable external state or ports
     forbid_interface_ports: true
     forbid_mutable_references: true
     forbid_global_mutable_state: true
@@ -175,7 +207,7 @@ ast_rules:                             # Pure parameter & threshold definitions 
     forbid_transparent_type_aliases: true
 
   aliasing_constraints:
-    forbid_import_alias: true
+    forbid_import_alias: false         # Permitted for local identifier conflict resolution
     forbid_export_alias: true
     forbid_wire_aliases: true          # Temporal enforcement window defined by NoWireAliases in lifecycle
     forbid_sql_alias_masking: true
@@ -188,6 +220,8 @@ ast_rules:                             # Pure parameter & threshold definitions 
     reject_empty_catch: true
     reject_dummy_returns: true
     reject_silent_resilience: true
+    forbid_proxy_hop_slop: true         # Flags trivial wrapper methods written solely to bypass size caps
+    forbid_type_coercion_evasion: true  # Flags casting hacks built to cheat sentinels
     forbid_debug_noise: true
     forbid_insecure_dev_shortcuts: true
     forbid_test_skips_in_gates: true
@@ -241,6 +275,14 @@ lifecycle:
 
   # Sparse PhaseSpec deltas merged over active preset (100% owner of temporal gates)
   phase_overrides:
+    P-Spike:
+      approval: Agent
+      write_rules:
+        - { target: "{unit_root}/**", access: Writable }
+      ast_rules: []
+      quarantine: { min_upstream_phase: P0, allow_fake_fallback: true }
+      ci_plan: { l1_l6_scope: [0, 1], test_globs: [], app_mount_policy: Forbidden, strict: false }
+
     P0:
       approval: Agent
       write_rules:
@@ -277,7 +319,6 @@ lifecycle:
       ast_rules:
         - { target: "flow/**|core/**", kind: StubOnlyWithSentinel }
         - { target: "flow/**|core/**", kind: MaxStubsPerFile, value: 5 }
-        - { target: "ports/**", kind: RequireMinPortImplementations, value: 2 }
         - { target: "**", kind: NoSilentSlop }
         - { target: "**", kind: NoWireAliases }
         - { target: "tests/**", kind: RequireDeterministicTests }
@@ -326,6 +367,7 @@ lifecycle:
         - { target: "contracts/{unit}/**|{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/ports/**", access: Locked }
         - { target: "{unit_root}/adapters/**|{unit_root}/tests/**", access: Writable }
       ast_rules:
+        - { target: "ports/**", kind: RequireMinPortImplementations, value: 2 }
         - { target: "adapters/**", kind: EnforceNamespaceOwnership }
         - { target: "adapters/**", kind: RequireBoundedIo }
         - { target: "adapters/**", kind: NoUnboundedQueries }
@@ -405,6 +447,8 @@ containment:
       - { file: "GEMINI.md", strategy: fenced_replace }
 
   sweep:
+    non_destructive: true               # Move to quarantine stash instead of hard deleting
+    quarantine_dir: ".lasagna/quarantine"
     revert_out_of_scope: true
     revert_phase_ceiling_violations: true
     auto_purge_patterns:
@@ -595,7 +639,7 @@ telemetry:
     max_file_mb: 50
     rotate_keep: 10
     rotation_lock_timeout_ms: 2000
-    fail_closed_on_sink_error: false   # Set true in CI / hardened pipelines
+    fail_closed_policy: escalate_at_p5 # P0-P4: false (local velocity); P5-P7: true (hard CI failure)
 
   exporters:
     otlp:
@@ -619,3 +663,26 @@ telemetry:
       output_dir: .lasagna/attestations/
       require_signature_for_approval: Signed # Dynamically binds to lifecycle phases with approval: Signed
       verifier: cosign                 # cosign | gpg | ssh-keygen
+
+# ==============================================================================
+# 8. REPORTING: OUTPUT SINKS, PAGINATION & FOOTER (ALL REPORT-EMITTING CMDS)
+# ==============================================================================
+reporting:
+  # --- Report sink (--output) ---
+  output: null                         # null | "-" | <file-or-dir>
+  output_dir: .lasagna/reports         # Base for relative --output & template expansion
+  filename_template: "report-{command}-{scope}-{trace_id}.{ext}"
+  atomic_write: true                   # tmp -> fsync -> rename
+  create_parent_dirs: true
+  max_bytes: 10485760                  # 10 MiB; overflow -> truncate + "truncated": true + WARN
+  allow_out_of_scope: false            # reject writes outside output_dir/.lasagna/** unless true
+
+  # --- Pagination (--page / --limit) ---
+  pagination:
+    default_page_size: 50              # Applied when --limit omitted (non-file sinks only)
+    max_page_size: 500                 # --limit ceiling; exceeding -> clamp + WARN
+    bypass_on_file_output: true        # --output <file> forces full non-paginated report
+    bypass_for_sarif: true             # SARIF single-doc spec; --page/--limit WARN if set
+
+  # --- State Footer (check/ci only; §6.1 invariant) ---
+  state_footer: auto                   # auto | stdout | stderr   (none: rejected at L1)
