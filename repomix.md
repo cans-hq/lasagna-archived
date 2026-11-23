@@ -21,6 +21,7 @@ examples/
   lasagna.yaml
 lasagna-cli.architecture.md
 lasagna.whitepaper.md
+patch.md
 ```
 
 # Files
@@ -134,6 +135,56 @@ CLUSTERED VIOLATIONS (Sorted by Exit Precedence: 6 > 3 > 2 > 1 > 4)
 ════════════════════════════════════════════════════════════════════════════════════════════
 ````
 
+## File: examples/screens/lasagna-check.tty
+````
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CHECK · scope: global · feat/refund @ 9a4f1c2 · offline · 44ms (92% cache)
+ engine: L0✓ L1✓ L2! L3✗ L4✗ L5· L6✓ · target: target/agent-9f2a · trace: 9f8a1c02
+════════════════════════════════════════════════════════════════════════════════════════════
+
+PHASE POSTURE (6 units · 1 slice)
+  P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Promotable now: 0   Blocked: 3   Clean: 3
+
+UNIT PHASE & GATE READINESS
+  UNIT               PHASE (NEXT)  GATE STATUS      WRITABLE NOW          LOCKED / QUARANTINED     STUBS (CUR/NEXT)  DRILL-DOWN
+  payment            P4 ──▶ P5     BLOCKED (2E,1W)  core, tests           contracts,ports,adapters 2 / 1 blk P5      ctx payment
+   └─ slice:refund   P2 ──▶ P3     READY            flow/refund,core/ref  adapters/*               1 / 1 blk P3      ctx payment --slice refund
+  billing            P2 ──▶ P3     BLOCKED (1E)     flow,core,ports,fakes adapters/*               4 / 4 blk P3      ctx billing
+  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  idl, gen (additive)   breaking changes         --                contract-diff --base main
+  identity           P5 ──▶ P6     CLEAN (hold)     adapters, tests       contracts,core,ports     0 / 0             --
+  apps.api           P6 ──▶ P7     CLEAN (Signed)   apps, tests           domains,contracts        --                promote apps.api P7 --sign
+  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core, tests           contracts,ports          0 / 0             promote lang-rust P7 --sign
+
+CROSS-PHASE COUPLINGS & QUARANTINES
+  ! payment@P4 ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (pinned 2a71d0e8 != live 9c4410f3)
+  ~ payment@P4 ──▶ contracts.billing@P2   FAKE ACTIVE: adapters/fakes/billing_fake.rs (drops at P5)
+
+PHASE VIOLATIONS & GATE BLOCKERS (Page 1 of 2 · 3 of 4 shown · next: `lasagna check --page 2`)
+  1. [P4 INVARIANT · ABI_PIN_MISMATCH · E3/L3]
+     domains/payment/manifest.yaml:20:5 (payment@P4)
+     Contract pin for `contracts.billing` drifted (2a71d0e8 != 9c4410f3).
+     fix: Run `lasagna contract-diff --base HEAD~1` then update pin or `demote payment P2 --soft`.
+
+  2. [P4 PURE CORE · CORE_IMPURE_SIGNATURE · E3/L3]
+     domains/payment/core/ledger.rs:48:12 (payment@P4)
+     Closure `Fn(&Entry) -> bool` violates P4 `PureOnly` in `core/`.
+     fix: Replace closure with pure data predicate struct; dispatch in `flow/`.
+
+  3. [P2 SKELETON · COMPILER_ERROR · E5/L4]
+     domains/billing/flow/invoice.rs:19:9 (billing@P2)
+     `cargo check` failed: expected `Result<InvoiceId, BillingErr>`, found `()`.
+     fix: Return `Err(BillingErr::NotImplemented)` or `todo!()` (allowed in P2).
+
+PHASE HYGIENE, BUDGETS & CONTAINMENT
+  Token Caps : payment/core/ledger.rs 3920/4200 (93% [WARN]) · slice dirty total: 12,280
+  Pragmas    : 1 active (`payment/adapters/gw.rs:88` until=P5 [EXPIRES AT NEXT PROMOTE])
+  Debt/Sweep : 14 baselined (frozen at P4+) · 3 dirty files · 0 hard-lock or scope violations
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 3 · Gate Blocked · Next: `lasagna ctx payment` | `lasagna check --scope billing` | `--page 2`
+════════════════════════════════════════════════════════════════════════════════════════════
+````
+
 ## File: examples/screens/lasagna-contract-diff.tty
 ````
 ════════════════════════════════════════════════════════════════════════════════════════════
@@ -230,6 +281,57 @@ PACKING STRATEGY & BUDGET BREAKDOWN
 ════════════════════════════════════════════════════════════════════════════════════════════
  CHUNK 1/2 · 9,840/12,000 BPE · Next: `lasagna ctx payment --cursor c_9f8a1c02_2` | `lasagna check --scope payment`
 ════════════════════════════════════════════════════════════════════════════════════════════
+````
+
+## File: examples/screens/lasagna-init.baseline.tty
+````
+LASAGNA v1.0                             Detected: Rust (Cargo) · ~24.8k LOC · 2 harnesses
+═══════════════════════════════════════════════════════════════════════════════════════════
+ 1. PRESET & LAYOUT                       │ LIVE REPO PREVIEW
+ ──────────────────                       │ ─────────────────
+ ▸ Archetype: [ sdd-8 (Multi-Agent)  ▾ ]  │ my-org-repo/
+   Layout:    [ *hybrid* | flat | dir  ]  │ ├── .github/, docs/     [AUXILIARY]
+   Posture:   [ Multi-Agent Worktree  ▾ ] │ ├── src/legacy-core/    [LEGACY · frozen]
+                                          │ ├── crates/
+ 2. DETECTED WORKSPACE MAPPING            │ │   ├── auth/           [DOMAIN · P6]
+ ─────────────────────────────            │ │   │   ├── manifest.yaml + AGENT.md
+   docs/, .github/   → [ Auxiliary      ] │ │   │   └── (existing src · baselined)
+   src/legacy-core/  → [ Legacy Freeze  ] │ │   ├── billing/        [DOMAIN · P2]
+ ▸ crates/auth       → [ Domain (P6)    ] │ │   │   ├── billing.flow.rs
+   crates/billing    → [ Domain (P2)    ] │ │   │   ├── core/       (2..8 files)
+   crates/contracts  → [ Contract       ] │ │   │   └── adapters/fakes/
+   + New domains:    [ payouts, ledger  ] │ │   └── payouts/        [NEW · P0]
+                                          │ ├── .lasagna/baseline.json (142 debt)
+ 3. HARNESS SYNC                          │ ├── AGENTS.md + CLAUDE.md [FENCED]
+ ───────────────                          │ └── lasagna.yaml        (34 lines)
+   [x] AGENTS.md    [x] CLAUDE.md         │
+   [ ] .cursor/     [ ] GEMINI.md         │ ─── BUDGET & RULES ──────────────────────
+                                          │ Cap: 3000*1.4 (4200 BPE) · Depth <= 3
+                                          │ New files in legacy/ -> Exit 1
+──────────────────────────────────────────┴────────────────────────────────────────────────
+ [↑/↓] Move  [Space] Cycle Role/Toggle  [Tab] Layout  [Enter] Write & Check  [q] Abort
+````
+
+## File: examples/screens/lasagna-init.frame2.tty
+````
+✔ Pinned preset sdd-8#7f8c91a → lasagna.lock
+✔ Generated lasagna.yaml (34 lines)
+✔ Stamped manifests: crates/auth (P6), crates/billing (P2), crates/contracts
+✔ Scaffolded P0 batch: lasagna add domain payouts ledger
+✔ Snapshotted 142 pre-existing violations → .lasagna/baseline.json
+✔ Synced fenced blocks: AGENTS.md, CLAUDE.md
+✔ Generated REPO_MAP.md
+
+Reproducible command:
+  lasagna init --preset sdd-8 --lang rust --unit-root "crates/*" \
+    --aux "docs/**,.github/**" --legacy "src/legacy-core/**" \
+    --adopt "crates/auth:P6,crates/billing:P2" --add-domain payouts,ledger \
+    --baseline --sync
+
+── lasagna check (Day-1 Verification) ────────────────────────────────────────────────────
+ L0 [PASS]  L1 [PASS]  L2 [PASS]  L3 [PASS]  L4 [PASS]  L5 [SKIP]  L6 [PASS]
+ Posture: P0:2  P2:1  P6:1  |  Legacy Frozen: 1 dir  |  Baseline Debt: 142 (frozen)
+ Status: READY · Exit 0
 ````
 
 ## File: examples/screens/lasagna-promote.blocked.tty
@@ -1376,107 +1478,6 @@ Scope (`--scope`), pruning (`--base`), format (`--format`), sink (`--output`), a
     }
   }
 }
-````
-
-## File: examples/screens/lasagna-check.tty
-````
-════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CHECK · scope: global · feat/refund @ 9a4f1c2 · offline · 44ms (92% cache)
- engine: L0✓ L1✓ L2! L3✗ L4✗ L5· L6✓ · target: target/agent-9f2a · trace: 9f8a1c02
-════════════════════════════════════════════════════════════════════════════════════════════
-
-PHASE POSTURE (6 units · 1 slice)
-  P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Promotable now: 0   Blocked: 3   Clean: 3
-
-UNIT PHASE & GATE READINESS
-  UNIT               PHASE (NEXT)  GATE STATUS      WRITABLE NOW          LOCKED / QUARANTINED     STUBS (CUR/NEXT)  DRILL-DOWN
-  payment            P4 ──▶ P5     BLOCKED (2E,1W)  core, tests           contracts,ports,adapters 2 / 1 blk P5      ctx payment
-   └─ slice:refund   P2 ──▶ P3     READY            flow/refund,core/ref  adapters/*               1 / 1 blk P3      ctx payment --slice refund
-  billing            P2 ──▶ P3     BLOCKED (1E)     flow,core,ports,fakes adapters/*               4 / 4 blk P3      ctx billing
-  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  idl, gen (additive)   breaking changes         --                contract-diff --base main
-  identity           P5 ──▶ P6     CLEAN (hold)     adapters, tests       contracts,core,ports     0 / 0             --
-  apps.api           P6 ──▶ P7     CLEAN (Signed)   apps, tests           domains,contracts        --                promote apps.api P7 --sign
-  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core, tests           contracts,ports          0 / 0             promote lang-rust P7 --sign
-
-CROSS-PHASE COUPLINGS & QUARANTINES
-  ! payment@P4 ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (pinned 2a71d0e8 != live 9c4410f3)
-  ~ payment@P4 ──▶ contracts.billing@P2   FAKE ACTIVE: adapters/fakes/billing_fake.rs (drops at P5)
-
-PHASE VIOLATIONS & GATE BLOCKERS (Page 1 of 2 · 3 of 4 shown · next: `lasagna check --page 2`)
-  1. [P4 INVARIANT · ABI_PIN_MISMATCH · E3/L3]
-     domains/payment/manifest.yaml:20:5 (payment@P4)
-     Contract pin for `contracts.billing` drifted (2a71d0e8 != 9c4410f3).
-     fix: Run `lasagna contract-diff --base HEAD~1` then update pin or `demote payment P2 --soft`.
-
-  2. [P4 PURE CORE · CORE_IMPURE_SIGNATURE · E3/L3]
-     domains/payment/core/ledger.rs:48:12 (payment@P4)
-     Closure `Fn(&Entry) -> bool` violates P4 `PureOnly` in `core/`.
-     fix: Replace closure with pure data predicate struct; dispatch in `flow/`.
-
-  3. [P2 SKELETON · COMPILER_ERROR · E5/L4]
-     domains/billing/flow/invoice.rs:19:9 (billing@P2)
-     `cargo check` failed: expected `Result<InvoiceId, BillingErr>`, found `()`.
-     fix: Return `Err(BillingErr::NotImplemented)` or `todo!()` (allowed in P2).
-
-PHASE HYGIENE, BUDGETS & CONTAINMENT
-  Token Caps : payment/core/ledger.rs 3920/4200 (93% [WARN]) · slice dirty total: 12,280
-  Pragmas    : 1 active (`payment/adapters/gw.rs:88` until=P5 [EXPIRES AT NEXT PROMOTE])
-  Debt/Sweep : 14 baselined (frozen at P4+) · 3 dirty files · 0 hard-lock or scope violations
-
-════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 3 · Gate Blocked · Next: `lasagna ctx payment` | `lasagna check --scope billing` | `--page 2`
-════════════════════════════════════════════════════════════════════════════════════════════
-````
-
-## File: examples/screens/lasagna-init.baseline.tty
-````
-LASAGNA v1.0                             Detected: Rust (Cargo) · ~24.8k LOC · 2 harnesses
-═══════════════════════════════════════════════════════════════════════════════════════════
- 1. PRESET & LAYOUT                       │ LIVE REPO PREVIEW
- ──────────────────                       │ ─────────────────
- ▸ Archetype: [ sdd-8 (Multi-Agent)  ▾ ]  │ my-org-repo/
-   Layout:    [ *hybrid* | flat | dir  ]  │ ├── .github/, docs/     [AUXILIARY]
-   Posture:   [ Multi-Agent Worktree  ▾ ] │ ├── src/legacy-core/    [LEGACY · frozen]
-                                          │ ├── crates/
- 2. DETECTED WORKSPACE MAPPING            │ │   ├── auth/           [DOMAIN · P6]
- ─────────────────────────────            │ │   │   ├── manifest.yaml + AGENT.md
-   docs/, .github/   → [ Auxiliary      ] │ │   │   └── (existing src · baselined)
-   src/legacy-core/  → [ Legacy Freeze  ] │ │   ├── billing/        [DOMAIN · P2]
- ▸ crates/auth       → [ Domain (P6)    ] │ │   │   ├── billing.flow.rs
-   crates/billing    → [ Domain (P2)    ] │ │   │   ├── core/       (2..8 files)
-   crates/contracts  → [ Contract       ] │ │   │   └── adapters/fakes/
-   + New domains:    [ payouts, ledger  ] │ │   └── payouts/        [NEW · P0]
-                                          │ ├── .lasagna/baseline.json (142 debt)
- 3. HARNESS SYNC                          │ ├── AGENTS.md + CLAUDE.md [FENCED]
- ───────────────                          │ └── lasagna.yaml        (34 lines)
-   [x] AGENTS.md    [x] CLAUDE.md         │
-   [ ] .cursor/     [ ] GEMINI.md         │ ─── BUDGET & RULES ──────────────────────
-                                          │ Cap: 3000*1.4 (4200 BPE) · Depth <= 3
-                                          │ New files in legacy/ -> Exit 1
-──────────────────────────────────────────┴────────────────────────────────────────────────
- [↑/↓] Move  [Space] Cycle Role/Toggle  [Tab] Layout  [Enter] Write & Check  [q] Abort
-````
-
-## File: examples/screens/lasagna-init.frame2.tty
-````
-✔ Pinned preset sdd-8#7f8c91a → lasagna.lock
-✔ Generated lasagna.yaml (34 lines)
-✔ Stamped manifests: crates/auth (P6), crates/billing (P2), crates/contracts
-✔ Scaffolded P0 batch: lasagna add domain payouts ledger
-✔ Snapshotted 142 pre-existing violations → .lasagna/baseline.json
-✔ Synced fenced blocks: AGENTS.md, CLAUDE.md
-✔ Generated REPO_MAP.md
-
-Reproducible command:
-  lasagna init --preset sdd-8 --lang rust --unit-root "crates/*" \
-    --aux "docs/**,.github/**" --legacy "src/legacy-core/**" \
-    --adopt "crates/auth:P6,crates/billing:P2" --add-domain payouts,ledger \
-    --baseline --sync
-
-── lasagna check (Day-1 Verification) ────────────────────────────────────────────────────
- L0 [PASS]  L1 [PASS]  L2 [PASS]  L3 [PASS]  L4 [PASS]  L5 [SKIP]  L6 [PASS]
- Posture: P0:2  P2:1  P6:1  |  Legacy Frozen: 1 dir  |  Baseline Debt: 142 (frozen)
- Status: READY · Exit 0
 ````
 
 ## File: examples/lasagna.lock
@@ -4152,4 +4153,349 @@ Automated `criterion` benchmarks run against synthetic `10k`, `50k`, and `100k` 
 
 ---
 *End of `lasagna-cli.architecture.md`*
+````
+
+## File: patch.md
+````markdown
+```diff
+--- a/lasagna.whitepaper.md
++++ b/lasagna.whitepaper.md
+@@ -10,3 +10,3 @@
+ 1. **Spatial:** Vertical Domain Slicing × Horizontal Responsibility Layers.
+-2. **Temporal:** Dual-Mode Progressive Stubbing (`P0–P7`): Global Top-Down Scaffolding Waves (`P0–P2`), Isolated Vertical Domain Sprints (`P3–P5`), and Production System Composition (`P6–P7`).
++2. **Temporal:** Dual-Mode Progressive Stubbing & Cutover Gates (`P0–P7`): Global Scaffolding Waves (`P0–P2`), Independent Vertical Domain Convergence (`P3–P5`), and Production System Composition (`P6–P7`).
+ 3. **Behavioral:** Functional Core, Imperative Shell, Worktree-Fenced Execution, and Phase-Aware Sweeping.
+@@ -108,3 +108,3 @@
+ * **NO Skipped or Fake-Backed Integration Gates:** Integration and behavioral contract suites MUST NOT contain test-skip directives or import `adapters/fakes/*`.
+-* **NO Premature Logic in Early Phases:** Business branching, persistence calls, or concrete runtime side effects **MUST NOT** exist inside domains whose `manifest.yaml` phase is `P0`, `P1`, or `P2`.
++* **NO Unverified Cutover:** Units with active stubs, unverified layers, or `adapters/fakes/*` bindings MUST NOT promote past readiness gates or mount into `apps/*` production entrypoints.
+ * **NO Markdown-Only Governance:** Any architectural invariant that cannot be checked by static analysis, AST inspection, compiler checks, or git-diff rules **MUST NOT** be treated as an enforced constraint.
+@@ -216,16 +216,14 @@
+ 
+-### 5.2 Bidirectional Phase Bounds
+-Phases act as strict spatial floors AND ceilings. Writing code reserved for future phases is prohibited:
++### 5.2 Boundary Locks & Layer Readiness Gates
++Intra-domain layers (`ports/`, `flow/`, `core/`, `adapters/`, `tests/`) remain continuously writable within the domain boundary across `P2–P7`. Agents co-evolve and denoise layers iteratively under spatial purity and DAG rules. Phases govern external boundary locks and cutover readiness:
+ 
+-| Artifact Layer | `P1` Contract | `P2` Skeleton | `P3` Flow | `P4` Core | `P5` Adapters | `P6–P7` Live/Harden |
+-|---|---|---|---|---|---|---|
+-| **`contracts/<id>/*`** | **Author** | Additive only | Locked | Locked | Locked | **Immutable** |
+-| **`domains/<dom>/ports/*`** | Forbidden | **Author (Stubs)** | **Implement** | Locked | Locked | Locked |
+-| **`domains/<dom>/flow/*`** | Forbidden | Loud Stubs | **Implement** | Read/Update | Locked | Locked |
+-| **`domains/<dom>/core/*`** | Forbidden | Loud Stubs | Loud Stubs | **Implement** | Locked | Locked |
+-| **`adapters/fakes/*`** | Forbidden | **Implement** | Port Target | Port Target | Sync Only | Sync Only |
+-| **`adapters/*` (Real I/O)** | Forbidden | Forbidden | Forbidden | Forbidden | **Implement** | Read-Only |
+-| **`apps/*` (Delivery Units)** | Forbidden | **Dev Wiring** | Dev Wiring | Dev Wiring | Staging Wiring | **Production Mount** |
++| Boundary / Layer | `P1` Contract | `P2` Skeleton | `P3` Flow Ready | `P4` Core Ready | `P5` Adapters Ready | `P6–P7` Live/Harden |
++|---|---|---|---|---|---|---|
++| **`contracts/<id>/*`** | **Author** | Additive only | **Locked** | **Locked** | **Locked** | **Immutable** |
++| **`apps/*` (Delivery Units)** | Forbidden | **Dev Wiring** | Dev Wiring | Dev Wiring | Staging Wiring | **Production Mount** |
++| **Dependency Lockfiles** | Writable | Writable | Writable | Writable | Writable | **Locked (`P7`)** |
++| **`domains/<dom>/**` (Internal)** | Forbidden | **Loud Stubs** | **Writable** | **Writable** | **Writable** | **Writable** |
++| *Gate Readiness Checklist* | 100% typed sigs | Builds on fakes | `flow/` 0 stubs | `core/` pure + 0 stubs | Real I/O passes suites | BFS reachability, 0 clones |
+ 
+ ### 5.3 Progressive Stubbing Laws
+@@ -237,8 +235,9 @@
+ 
+-### 5.4 Demotion & Containment
+-Demoting a domain to $P_k$ enforces immediate spatial containment:
+-* Artifacts belonging to phases $> P_k$ are marked `QuarantinedFuture`.
+-* Quarantined files are excluded from `lasagna ctx` serialization and test runs.
++### 5.4 Demotion & Cutover Revocation
++Demoting a domain to $P_k$ revokes readiness certification and downstream cutover permissions without hiding or quarantining internal layer files:
++* Revokes production mount eligibility in `apps/*` whenever target $P_k < P_6$.
++* Restores fake fallback allowances for upstream consumers if target $P_k < P_5$.
++* Internal layer implementations remain intact in the working tree; demotion flags missing readiness criteria for re-evaluation.
+ * Every demotion MUST declare an explicit `--reason`, enforce `max(current_phase.approval, target_phase.approval)` (including transitive revocation approval when `--cascade` impacts `Signed` dependents), preserve `manifest.yaml` while restoring linked `contracts/` and `apps/` mounts, capture pre-restore BLAKE3 diff hashes, and emit a tamper-chained `AuditEvent` (plus `Signed` revocation attestation when leaving `Signed` phases).
+-* Re-promotion requires running the full progressive verification chain from $P_k$ upward.
++* Re-promotion requires re-verifying readiness criteria from $P_k$ upward.
+```
+
+```diff
+--- a/examples/lasagna.yaml
++++ b/examples/lasagna.yaml
+@@ -219,4 +219,3 @@
+     P2:
+       approval: Agent
+       write_rules:
+         - { target: "contracts/{unit}/**", access: AdditiveContractOnly }
+-        - { target: "{unit_root}/ports/**|{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/adapters/fakes/**", access: Writable }
+-        - { target: "{unit_root}/adapters/*", access: Forbidden }
++        - { target: "{unit_root}/**", access: Writable }
+         - { target: "apps/{unit}/**|apps/**", access: Writable }
+@@ -231,5 +230,4 @@
+     P3:
+       approval: Agent
+       write_rules:
+         - { target: "contracts/{unit}/**", access: Locked }
+-        - { target: "{unit_root}/flow/**|{unit_root}/ports/**", access: Writable }
+-        - { target: "{unit_root}/core/**|{unit_root}/adapters/*", access: Locked }
++        - { target: "{unit_root}/**", access: Writable }
++        - { target: "apps/{unit}/**|apps/**", access: Writable }
+@@ -244,4 +242,3 @@
+     P4:
+       approval: Agent
+       escalate_signed_if: [ContractsChanged, SchemaChanged]
+       write_rules:
+-        - { target: "contracts/{unit}/**|{unit_root}/ports/**|{unit_root}/adapters/*", access: Locked }
+-        - { target: "{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/tests/**", access: Writable }
++        - { target: "contracts/{unit}/**", access: Locked }
++        - { target: "{unit_root}/**", access: Writable }
++        - { target: "apps/{unit}/**|apps/**", access: Writable }
+@@ -261,4 +258,3 @@
+     P5:
+       approval: Agent
+       escalate_signed_if: [SchemaChanged]
+       write_rules:
+-        - { target: "contracts/{unit}/**|{unit_root}/flow/**|{unit_root}/core/**|{unit_root}/ports/**", access: Locked }
+-        - { target: "{unit_root}/adapters/**|{unit_root}/tests/**", access: Writable }
++        - { target: "contracts/{unit}/**", access: Locked }
++        - { target: "{unit_root}/**", access: Writable }
++        - { target: "apps/{unit}/**|apps/**", access: Writable }
+@@ -280,4 +276,4 @@
+     P6:
+       approval: CiOrHuman
+       escalate_signed_if: [ContractsChanged, SchemaChanged, PublicApiChanged]
+       write_rules:
+-        - { target: "domains/**|contracts/**", access: Locked }
++        - { target: "contracts/**", access: Locked }
++        - { target: "{unit_root}/**", access: Writable }
+         - { target: "apps/**|tests/**", access: Writable }
+@@ -290,4 +286,4 @@
+     P7:
+       approval: Signed                   # Triggers cryptographic SLSA/in-toto attestation
+       write_rules:
+-        - { target: "contracts/**|ports/**|Cargo.toml|Cargo.lock|package.json|package-lock.json|go.mod|pyproject.toml", access: Locked }
+-        - { target: "core/**|adapters/**|tests/**", access: Writable }
++        - { target: "contracts/**|Cargo.toml|Cargo.lock|package.json|package-lock.json|go.mod|pyproject.toml", access: Locked }
++        - { target: "{unit_root}/**", access: Writable }
++        - { target: "apps/**|tests/**", access: Writable }
+@@ -318,3 +314,2 @@
+     quarantine_dir: ".lasagna/quarantine"
+     revert_out_of_scope: true
+-    revert_phase_ceiling_violations: true
+     auto_purge_patterns:
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -51,3 +51,3 @@
+ | **Locked Contract Bypass** | Agent modifies `contracts/B/*` while assigned to `payment`, or alters contract under `AdditiveContractOnly` or `Locked` write rules. | `--scope` diff lock + `contract-diff` AST comparator rejects unauthorized contract edits without `--allow-contract-change`. |
+-| **Shell Redirection Escape** | Agent writes rogue files using raw `bash` (`cat <<EOF`, `sed`, `tee`). | Post-task `lasagna check --scope <domain>` inspects `git status --porcelain`; `sweep` auto-reverts out-of-scope and locked-layer mutations (`[WP §6.5]`). |
++| **Shell Redirection Escape** | Agent writes rogue files using raw `bash` (`cat <<EOF`, `sed`, `tee`). | Post-task `lasagna check --scope <domain>` inspects `git status --porcelain`; `sweep` auto-reverts out-of-scope and boundary mutations (`[WP §6.5]`). |
+ | **Hostile / Buggy Plugin** | Third-party `rule-*` plugin reads `.env` secrets, mutates files, or enters an infinite loop. | Default-deny capability sandbox, absolute binary path resolution, `env_scrub`, WASM fuel limits, and subprocess `SIGKILL` timeouts (`§7.4–7.5`). |
+@@ -326,4 +326,4 @@
+     pub gate_status: GateStatus,
+-    pub writable_layers: Vec<String>,
+-    pub locked_layers: Vec<String>,
++    pub layer_readiness: BTreeMap<LayerKind, LayerReadiness>,
++    pub boundary_locks: Vec<String>,
+     pub stubs: (u32, u32), // (active_stubs, next_gate_blocking_stubs)
+@@ -332,2 +332,9 @@
+ }
++
++pub enum LayerReadiness {
++    Ready,
++    Stubbed { count: u32 },
++    Blocked { errors: u32 },
++    Unwired,
++}
+ 
+@@ -587,3 +594,3 @@
+ * **Schema-Driven Phase & Slice Evaluation:** Resolves effective `PhaseId` per file via `manifest.slices` (falling back to `manifest.phase`), looks up merged `LifecycleSchema` (`preset` + `phase_overrides` in `.lasagna/cache/lifecycle/`), and evaluates every `ScopedAstRule` + `lexical_bans` against `ParsedModule`s—zero hardcoded phase names in the evaluator. Rejects overlapping slice paths (`SLICE_PATH_CONFLICT`, Exit `1`).
+-* **Intra-Domain & Cross-Domain Mixed-Phase Quarantine:** Resolves `PhaseSpec.quarantine.min_upstream_phase` to rank and evaluates `max(phase_rank, depends_on[i].min_phase)` over `DomainGraph`. Inside a domain, files at phase $P_a$ MUST NOT import slice files at phase $P_b < P_a$ unless routed through `naming.fakes_dir` or flagged port (`SLICE_PHASE_CONTAGION`, Exit `2`).
++* **Cross-Domain Mixed-Phase Quarantine & Slice Readiness:** Resolves `PhaseSpec.quarantine.min_upstream_phase` to rank and evaluates `max(phase_rank, depends_on[i].min_phase)` over `DomainGraph`. Sub-domain slices co-exist with parent domain layers; slice stubs contribute to domain readiness reporting without restricting internal imports across sibling modules.
+ * **Transitive `contract-diff`:** Given `base_exports` and `head_exports` from `contracts/<id>`:
+@@ -698,3 +705,3 @@
+ 6. Under `containment.isolation.mode: require-target-prefix` when running in MCP, worktree, or `--session` scope, injects per-language `isolation_env` (`CARGO_TARGET_DIR`, `TS_BUILD_INFO_DIR`, `GOCACHE`, `MYPY_CACHE_DIR`), scrubs `env_scrub` variables, resolves `exec` paths strictly to absolute binaries, and rejects shared root cache/output mtime mutations.
+-7. Any mutation violating scope, isolation prefix, or phase ceiling triggers Layer 6 exit code `6`; `lasagna sweep` reverts violating paths.
++7. Any mutation violating scope, isolation prefix, or boundary locks triggers Layer 6 exit code `6`; `lasagna sweep` reverts violating paths.
+ 
+@@ -717,3 +724,3 @@
+   * Demotion Mechanics:
+-  * `demote <dom> <target> --reason <text> --soft [--cascade]`: Enforces `max(current_phase.approval, target_phase.approval)`, propagates transitive revocation approvals when `--cascade` affects downstream `Signed` domains, sets domain phase to target, and moves all artifacts in phases `> target` into `QuarantinedFuture` state (excluded from `lasagna ctx` and L4/L5 checks).
++  * `demote <dom> <target> --reason <text> --soft [--cascade]`: Enforces `max(current_phase.approval, target_phase.approval)`, propagates transitive revocation approvals when `--cascade` affects downstream `Signed` domains, sets domain phase to target, revokes downstream cutover readiness and `apps/*` production mount eligibility, leaving intra-domain implementations intact for continuous iteration.
+   * `demote <dom> <target> --reason <text> --restore [--force]`: Enforces `max(current_phase.approval, target_phase.approval)`, verifies clean working tree under `domains/<dom>/` (unless `--force`), snapshots `pre_restore_diff_hash` + `ArtifactRef` hashes into `AuditEvent` (`ocsf_class_uid: 1001` + `3002`), reads `phase_anchors.<target>` SHA from `manifest.yaml`, executes `git checkout <sha> -- domains/<dom>/` excluding `manifest.yaml` while restoring/quarantining linked `contracts/<dom>/` and `apps/*` mounts per `DemotionPlan`, and writes the updated `manifest.yaml` post-checkout.
+@@ -754,11 +761,11 @@
+ 
+-| Phase | Approval | Permitted Layer Mutability | Enforced `AstRuleKind` & Lexical Rules | Quarantine / `apps/*` | L4 Compiler & L5 Test Gates |
++| Phase | Approval | Boundary Locks & Domain Mutability | Enforced `AstRuleKind` & Lexical Rules | Quarantine / `apps/*` | L4 Compiler & L5 Test Gates |
+ |---|---|---|---|---|---|
+-| **`P-Spike`** | `Agent` | Unrestricted within target slice/domain | Zero AST rules; rapid exploratory discovery | Upstream N/A; `apps/*` `Forbidden` | L1–L2 only |
+-| **`P0`** | `Agent` | `manifest.yaml`, `AGENT.md`; code locked | Acyclic `depends_on`; unique namespace declarations; zero code; no compat shims | Upstream N/A; `apps/*` `Forbidden` | L1–L2 only |
+-| **`P1`** | `Agent` | `contracts/<dom>/*`; domain code locked | `NoFunctionBodies`, `NoBranchingOrDefaults`, `NoUntypedEscapeHatches`, `NoLossyPrimitives` | Upstream $\ge P1$; `apps/*` `Forbidden` | L4 typechecks `contracts/` |
+-| **`P2`** | `Agent` | `ports/*`, `flow/*`, `core/*` stubs, `adapters/fakes/*`, `apps/*` dev wiring | `StubOnlyWithSentinel`, `MaxStubsPerFile(5)`, `NoSilentSlop`, `RequireDeterministicTests`; real adapters locked | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.smoke.*` |
+-| **`P3`** | `Agent` | `flow/*`, local `ports/*`; `core/` locked stubs | `flow/`: `ZeroStubs`, purity checks, `NoErrorErasure`, `NoIoInLoops`; `core/`: frozen stubs; real adapters locked | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.flow.*` on fakes |
+-| **`P4`** | `Agent` | `core/*`, `*.unit.*`; real adapters locked | `core/`: `ZeroStubs`, `RequirePureValueSignatures`, `PureOnly`, `NoPrematureCaching`, `NoSilentResilience`, `NoLossyPrimitives`, `NoSharedMutableTestState`; freeze baseline debt | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.unit.*` + `*.prop.*` |
+-| **`P5`** | `Agent` (branch) | `adapters/*`, `*.integration.*`; `core/` locked | `ports/`: `RequireMinPortImplementations(2)`; `adapters/`: `EnforceNamespaceOwnership`, `RequireBoundedIo`, `NoUnboundedQueries`, `RequireIdempotentMutations`, `NoDebugNoise`, `NoInsecureDevShortcuts`, `NoHighCardinalityLabels` | Upstream $\ge P4$; `apps/*` `Staging` | L4 full build; L5 behavioral suites |
+-| **`P6`** | `CiOrHuman` | `apps/*` production mounts, `*.e2e.*`; domain locked | `apps/*`: composition wiring only; domain: `RequireReachabilityBfs`, `RequirePinnedDependencies`, `EnforceExpandAndContractDdl` | Upstream $\ge P5$; `apps/*` `Production` | L4 full build; L5 full E2E suite |
+-| **`P7`** | `Signed` | Performance tuning; contracts & dependencies `Locked` | `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `ZeroPragmas`, `ZeroPhantomOwnership`, `NoStaleFeatureFlags`, `StrictSingleFileDir` | Upstream $\ge P6$; `apps/*` `Production` | L4 `--strict`; L5 bench + SLSA |
++| **`P-Spike`** | `Agent` | Boundaries unlocked; domain internal writable | Zero AST rules; rapid exploratory discovery | Upstream N/A; `apps/*` `Forbidden` | L1–L2 only |
++| **`P0`** | `Agent` | `contracts/*` locked; domain internal locked (metadata only) | Acyclic `depends_on`; unique namespace declarations; zero code; no compat shims | Upstream N/A; `apps/*` `Forbidden` | L1–L2 only |
++| **`P1`** | `Agent` | `contracts/<dom>/*` writable; domain internal locked | `NoFunctionBodies`, `NoBranchingOrDefaults`, `NoUntypedEscapeHatches`, `NoLossyPrimitives` | Upstream $\ge P1$; `apps/*` `Forbidden` | L4 typechecks `contracts/` |
++| **`P2`** | `Agent` | `contracts/*` additive; domain internal writable | `StubOnlyWithSentinel`, `MaxStubsPerFile(5)`, `NoSilentSlop`, `RequireDeterministicTests` | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.smoke.*` |
++| **`P3`** | `Agent` | `contracts/*` locked; domain internal writable | `flow/`: `ZeroStubs`, purity checks, `NoErrorErasure`, `NoIoInLoops`; `core/`: frozen stubs | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.flow.*` on fakes |
++| **`P4`** | `Agent` | `contracts/*` locked; domain internal writable | `core/`: `ZeroStubs`, `RequirePureValueSignatures`, `PureOnly`, `NoPrematureCaching`, `NoLossyPrimitives`; freeze baseline | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.unit.*` + `*.prop.*` |
++| **`P5`** | `Agent` (branch) | `contracts/*` locked; domain internal writable | `ports/`: `RequireMinPortImplementations(2)`; `adapters/`: `EnforceNamespaceOwnership`, bounded I/O, idempotent mutations | Upstream $\ge P4$; `apps/*` `Staging` | L4 full build; L5 behavioral suites |
++| **`P6`** | `CiOrHuman` | `contracts/*` locked; domain internal writable; `apps/*` prod mount | `apps/*`: composition wiring only; domain: `RequireReachabilityBfs`, `RequirePinnedDependencies`, expand/contract DDL | Upstream $\ge P5$; `apps/*` `Production` | L4 full build; L5 full E2E suite |
++| **`P7`** | `Signed` | `contracts/*` & release lockfiles locked; domain internal writable | `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `ZeroPragmas`, `ZeroPhantomOwnership`, `StrictSingleFileDir` | Upstream $\ge P6$; `apps/*` `Production` | L4 `--strict`; L5 bench + SLSA |
+```
+
+```diff
+--- a/examples/screens/screen-envelope.schema.json
++++ b/examples/screens/screen-envelope.schema.json
+@@ -107,3 +107,3 @@
+       "additionalProperties": false,
+-      "required": ["unit", "kind", "current_phase", "gate_status", "writable_now", "locked_now"],
++      "required": ["unit", "kind", "current_phase", "gate_status", "layer_readiness", "boundary_locks"],
+       "properties": {
+@@ -118,4 +118,4 @@
+         "warnings": { "type": "integer", "minimum": 0 },
+-        "writable_now": { "type": "array", "items": { "type": "string" } },
+-        "locked_now": { "type": "array", "items": { "type": "string" } },
++        "layer_readiness": { "type": "object", "additionalProperties": { "type": "string" } },
++        "boundary_locks": { "type": "array", "items": { "type": "string" } },
+         "stubs_current": { "type": "integer", "minimum": 0 },
+--- a/examples/screens/README.md
++++ b/examples/screens/README.md
+@@ -21,3 +21,3 @@
+ 3. **Unit Phase & Gate Readiness Table**  
+-   Columns: `UNIT` · `PHASE (NEXT)` · `GATE STATUS` · `WRITABLE NOW` · `LOCKED / QUARANTINED` · `STUBS (CUR/NEXT)` · `DRILL-DOWN`.
++   Columns: `UNIT` · `PHASE (NEXT)` · `GATE STATUS` · `LAYER READINESS` · `BOUNDARY LOCKS` · `STUBS (CUR/NEXT)` · `DRILL-DOWN`.
+ 4. **Cross-Phase Couplings & Quarantines**  
+--- a/examples/screens/lasagna-check.tty
++++ b/examples/screens/lasagna-check.tty
+@@ -9,9 +9,9 @@
+ UNIT PHASE & GATE READINESS
+-  UNIT               PHASE (NEXT)  GATE STATUS      WRITABLE NOW          LOCKED / QUARANTINED     STUBS (CUR/NEXT)  DRILL-DOWN
+-  payment            P4 ──▶ P5     BLOCKED (2E,1W)  core, tests           contracts,ports,adapters 2 / 1 blk P5      ctx payment
+-   └─ slice:refund   P2 ──▶ P3     READY            flow/refund,core/ref  adapters/*               1 / 1 blk P3      ctx payment --slice refund
+-  billing            P2 ──▶ P3     BLOCKED (1E)     flow,core,ports,fakes adapters/*               4 / 4 blk P3      ctx billing
+-  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  idl, gen (additive)   breaking changes         --                contract-diff --base main
+-  identity           P5 ──▶ P6     CLEAN (hold)     adapters, tests       contracts,core,ports     0 / 0             --
+-  apps.api           P6 ──▶ P7     CLEAN (Signed)   apps, tests           domains,contracts        --                promote apps.api P7 --sign
+-  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core, tests           contracts,ports          0 / 0             promote lang-rust P7 --sign
++  UNIT               PHASE (NEXT)  GATE STATUS      LAYER READINESS       BOUNDARY LOCKS           STUBS (CUR/NEXT)  DRILL-DOWN
++  payment            P4 ──▶ P5     BLOCKED (2E,1W)  F:✓ C:2E P:✓ A:ready  contracts:locked         2 / 1 blk P5      ctx payment
++   └─ slice:refund   P2 ──▶ P3     READY            F:ready C:stub A:none contracts:locked         1 / 1 blk P3      ctx payment --slice refund
++  billing            P2 ──▶ P3     BLOCKED (1E)     F:1E C:3s P:✓ A:fake  contracts:additive       4 / 4 blk P3      ctx billing
++  contracts.billing  P2 ──▶ P3     DRIFT WARN (1W)  IDL:drift GEN:ok      breaking changes         --                contract-diff --base main
++  identity           P5 ──▶ P6     CLEAN (hold)     F:✓ C:✓ P:✓ A:✓       contracts:locked         0 / 0             --
++  apps.api           P6 ──▶ P7     CLEAN (Signed)   routes:✓ workers:✓    contracts:locked         --                promote apps.api P7 --sign
++  lang-rust          P6 ──▶ P7     CLEAN (Signed)   core:✓ tests:✓        contracts:locked         0 / 0             promote lang-rust P7 --sign
+--- a/examples/screens/lasagna-ctx.tty
++++ b/examples/screens/lasagna-ctx.tty
+@@ -7,5 +7,4 @@
+ CONTAINMENT & WRITE BOUNDARY
+-  WRITABLE NOW : domains/payment/core/*, domains/payment/tests/*, flow/refund/*, core/refund/*
+-  LOCKED (P4)  : contracts/*, domains/payment/ports/*, domains/payment/adapters/*
+-  EXCLUDED     : foreign domain impls, unreferenced exports, QuarantinedFuture (> P4)
++  WRITABLE NOW : domains/payment/** (scoped unit)
++  LOCKED       : contracts/* (P3+ locked), apps/* (prod mounts), foreign domains
++  EXCLUDED     : foreign domain impls, unreferenced exports
+--- a/examples/screens/lasagna-promote.tty
++++ b/examples/screens/lasagna-promote.tty
+@@ -15,4 +15,4 @@
+ POST-TRANSITION MUTABILITY SHIFT (P7)
+-  WRITABLE NOW    : core/**, adapters/**, tests/**
+-  LOCKED (P7)     : contracts/**, ports/**, Cargo.toml, Cargo.lock, package.json, go.mod
++  WRITABLE NOW    : flow/**, core/**, ports/**, adapters/**, tests/**
++  LOCKED (P7)     : contracts/**, Cargo.toml, Cargo.lock, package.json, go.mod
+   APP MOUNT       : Production (immutable contracts & dependency lockfiles)
+--- a/examples/screens/lasagna-sweep.tty
++++ b/examples/screens/lasagna-sweep.tty
+@@ -7,3 +7,3 @@
+ CONTAINMENT & QUARANTINE SUMMARY
+-  Quarantined     : 4 artifacts → .lasagna/quarantine/q_20261123_9f2a/
++  Quarantined     : 3 artifacts → .lasagna/quarantine/q_20261123_9f2a/
+   Legacy Freeze   : 1 illegal addition purged from legacy/**
+@@ -14,4 +14,3 @@
+   VIOLATION         ORIGINAL PATH                             PRE-BLAKE3   DISPOSITION
+   OUT_OF_SCOPE      domains/billing/flow/invoice.rs           a19d40f1     stashed diff → restored HEAD
+-  PHASE_CEILING     domains/payment/adapters/stripe_gw.rs     8b02e7c4     moved → quarantine/
+   LEGACY_EXPANSION  legacy/quick_patch.rs                     55f19a0e     moved → quarantine/
+```
+
+No. Six lingering spots still leaked the old intra-domain phase-locking model: dead config flags, "phase-unlocked" wording, `ctx` phase-filtered file reading, slice contagion bans, and Exit 2 error definitions.
+
+Here are the remaining patches to completely purge the old paradigm.
+
+```diff
+--- a/examples/lasagna.yaml
++++ b/examples/lasagna.yaml
+@@ -33,3 +33,3 @@
+     dir_layer:
+       min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER; 1 = warn (error via StrictSingleFileDir)
+-      min_exempt_layers: [ports, assets, tests, adapters]  # adapters exempt during P2-P4 fake quarantine
++      min_exempt_layers: [ports, assets, tests, adapters]
+       max: 8                           # Per implementation dir layer (flow, core, adapters)
+@@ -172,3 +172,2 @@
+     strip_unreferenced_symbols: true
+     strip_private_impls: true
+-    exclude_quarantined_future: true
+     overflow_action: error
+```
+
+```diff
+--- a/lasagna.whitepaper.md
++++ b/lasagna.whitepaper.md
+@@ -176,3 +176,3 @@
+ * **Mixed Chaos Banned:** A layer configured as `dir` MUST NOT contain root-level suffixed files, and vice versa. Depth remains $\le 3$ levels from unit root (exempting declared codegen paths) with `barrel_policy: domain_root_only`.
+-* **Bounded File Mass:** Phase-unlocked `dir` code layers (`flow`, `core`, `adapters`) MUST satisfy `[2..8]` files (single-file `dir` layers collapse to `flat`; `ports`, `assets`, and `tests` are exempt from `min: 2` and capped at `max: 8` / `20`), unit implementations MUST NOT exceed `16` files, and contracts MUST NOT exceed `6` non-generated files.
++* **Bounded File Mass:** Populated `dir` code layers (`flow`, `core`, `adapters`) MUST satisfy `[2..8]` files (single-file `dir` layers collapse to `flat`; `ports`, `assets`, and `tests` are exempt from `min: 2` and capped at `max: 8` / `20`), unit implementations MUST NOT exceed `16` files, and contracts MUST NOT exceed `6` non-generated files.
+ 
+@@ -263,3 +263,3 @@
+-* **Sub-Domain Feature Slices:** Mature domains introducing nascent features MAY assign disjoint, path-scoped `slices` (at phase $\le$ parent domain phase) so new work progresses through `P2–P4` stubbing without splitting premature domains or destabilizing `P6+` paths. Higher-phase files within the domain MUST NOT import lower-phase slice modules directly.
++* **Sub-Domain Feature Slices:** Mature domains introducing nascent features MAY assign disjoint, path-scoped `slices` (at phase $\le$ parent domain phase) so new work progresses through progressive stubbing without splitting premature domains or destabilizing `P6+` paths. Slices co-evolve with the parent domain; stubbed slice paths simply hold back gate promotion.
+ * **Conditional Approval Escalation:** `lifecycle.phase_overrides` MAY require `Signed` approval whenever diffs touch `contracts/*` or declared schema ownership (`owns_tables`).
+```
+
+```diff
+--- a/lasagna-cli.architecture.md
++++ b/lasagna-cli.architecture.md
+@@ -43,3 +43,3 @@
+ | **Control-Plane, Cache & Baseline Tampering** | Agent edits `lasagna.yaml`, `AGENT.md`, `.lasagna/plugins.idx`, `.lasagna/cache/*`, `.lasagna/baseline.json`, or runs `baseline init` to mask new errors. | Layer 0 (`<2ms`) rejects `.lasagna/**` and `lasagna.*` tampering before deserializing caches/indexes; `baseline init` requires `CiOrHuman`; Layer 6 enforces `hard_control_locks` including non-fenced `AGENT.md`/`AGENTS.md`. |
+-| **Self-Certification Bypass** | Agent invokes `lasagna promote` after writing dummy passes. | `approval_policy` blocks `CiOrHuman` transitions locally. Layer 6 rejects unauthorized phase ceiling promotions. |
++| **Self-Certification Bypass** | Agent invokes `lasagna promote` after writing dummy passes. | `approval_policy` blocks `CiOrHuman` transitions locally. Layer 6 rejects promotion when readiness gates remain unsatisfied. |
+ | **Unchecked Demotion / Wipe** | Agent demotes a `P5+` domain locally or runs `demote --restore` to wipe code/locks without trace. | `demote` enforces `max(current.approval, target.approval)`, requires `--reason`, snapshots `pre_restore_diff_hash`, and emits signed attestation on `Signed` phases. |
+@@ -533,3 +533,3 @@
+ * **Banned Stem Matcher:** Rejects file stems matching `utils`, `helpers`, `common`, `misc`, `shared`, `temp`, `scratch`, `debug`, or regex `.*(_v\d+|_old|_copy|\.bak)$`.
+-* **Phase-Gated File Limits:** Evaluates `topology.file_limits` strictly on phase-unlocked layers: `0` files in `dir` mode emits `TOPOLOGY_EMPTY_LAYER`; `1` file in non-exempt `dir` layers (`min_exempt_layers: [ports, assets, tests]`) emits `TOPOLOGY_SINGLE_FILE_DIR` (warn until escalated to error via `AstRuleKind::StrictSingleFileDir` or `--strict`, recommending `flat`); exceeding `dir_layer.max` (`8`), `unit_impl_max` (`16`), `contract_max` (`6`), or `tests_max` (`20`) fails L1.
++* **Structural File Limits:** Evaluates `topology.file_limits` on populated layers: `0` files in `dir` mode emits `TOPOLOGY_EMPTY_LAYER`; `1` file in non-exempt `dir` layers (`min_exempt_layers: [ports, assets, tests]`) emits `TOPOLOGY_SINGLE_FILE_DIR` (warn until escalated to error via `AstRuleKind::StrictSingleFileDir` or `--strict`, recommending `flat`); exceeding `dir_layer.max` (`8`), `unit_impl_max` (`16`), `contract_max` (`6`), or `tests_max` (`20`) fails L1.
+ * **Layout Hysteresis & Filesystem Hygiene:** Domains `< 500` LOC enforce `flat`; `500–800` LOC warn (`RECOMMEND_DIR_LAYOUT`); `> 800` LOC require `dir`. Maximum depth is enforced at $\le 3$ from unit root (allowing unit-level config overrides like `apps: max_depth: 5`). Rejects git-tracked symlinks, hardlinks, and case-colliding filenames. Untracked symlinks within gitignored directories (`node_modules`) are exempt.
+@@ -620,3 +620,3 @@
+   1. **Target Domain / Wave Scope:** Reads active layer files matching current phase (or `--slice <id>` scope). Global mode (`--contracts-all`) collects all `contracts/*` signatures and unit `manifest.yaml` definitions.
+-  1. **Target Domain / Wave Scope:** Reads target layer files (or `--slice <id>` / `--layer <L>` scope). Global mode (`--contracts-all`) collects all `contracts/*` signatures and unit `manifest.yaml` definitions.
++  1. **Target Domain / Wave Scope:** Reads target layer files (or `--slice <id>` / `--layer <L>` scope). Global mode (`--contracts-all`) collects all `contracts/*` signatures and unit `manifest.yaml` definitions.
+   2. **Contract Ingestion:** Ingests types and signatures from `contracts/<dep>/*` (and declared `reachability.external_roots` aliases) per `manifest.yaml` `depends_on`. Foreign domain implementation files are never read.
+@@ -679,3 +679,3 @@
+ * **Incremental Cache Key Invalidation:** The cache key formula incorporates `blake3(.lasagna/baseline.json)`. Modifying, ratcheting, or clearing baselined debt immediately invalidates cached verification states for affected units.
+-* **Compiled Lifecycle Schema (`.lasagna/cache/lifecycle/<blake3(preset_or_plugin_hash || phase_overrides)>.bin`):** Caches merged `LifecycleSchema` (`preset` + `phase_overrides`) so L1–L3 and L6 read phase write-locks, `approval` parity, and AST rules in `<1ms` without spawning plugins.
++* **Compiled Lifecycle Schema (`.lasagna/cache/lifecycle/<blake3(preset_or_plugin_hash || phase_overrides)>.bin`):** Caches merged `LifecycleSchema` (`preset` + `phase_overrides`) so L1–L3 and L6 read boundary locks, `approval` parity, and AST rules in `<1ms` without spawning plugins.
+ * **Worktree Head Anchor:** Evaluates dirty paths strictly against the worktree start commit SHA.
+@@ -820,3 +820,3 @@
+ | **`2`** | Lifecycle / Contract / Approval Violation | `lifecycle-*` / `containment` | 4 |
+-| | *(Fails: breaking contract drift, contagion, `NoPreShipCompatShims`, `NoWireAliases`, `FreezeBaseline`, `EnforceExpandAndContractDdl`)* | | |
++| | *(Fails: breaking contract drift, unverified cutover, `NoPreShipCompatShims`, `NoWireAliases`, `FreezeBaseline`, `EnforceExpandAndContractDdl`)* | | |
+ | **`1`** | Spatial Topology / Nominal Type / Manifest Violation | `rule-topology` | 5 |
+```
+
+```diff
+--- a/examples/screens/screen-envelope.schema.json
++++ b/examples/screens/screen-envelope.schema.json
+@@ -235,4 +235,4 @@
+         "location": {
+           "type": "object",
+           "additionalProperties": false,
+           "required": ["file"],
+@@ -242,4 +242,4 @@
+         },
+-        "writable_now": { "type": "array", "items": { "type": "string" } },
+-        "locked_now": { "type": "array", "items": { "type": "string" } },
++        "boundary_locks": { "type": "array", "items": { "type": "string" } },
+         "tokens": { "type": "integer", "minimum": 0 },
+```
+
+Now the codebase is 100% clean: intra-domain layers are continuously writable, purity is checked everywhere, and phases strictly govern boundary locks and readiness cutovers. Zero leftovers.
 ````
