@@ -1,0 +1,210 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use kernel_ir::idl::config::ResolvedGlobalConfig;
+use kernel_ir::idl::lifecycle::{LifecycleSchema, PhaseId};
+use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
+use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope};
+use kernel_ir::idl::workspace::{
+    ContractId, ContractState, DomainId, LayerKind, UnitId, UnitState, WorkspaceSnapshot,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitCode(pub u8);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginErr {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum GrammarSource {
+    BuiltIn,
+    DynamicLibrary(PathBuf),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanguageGrammar {
+    pub language_id: String,
+    pub grammar_source: GrammarSource,
+    pub queries_scm: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompilerSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub cwd: PathBuf,
+}
+
+pub struct SemanticEvalInput<'a> {
+    pub unit: &'a UnitState,
+    pub modules: &'a [ParsedModule],
+    pub graph: &'a DomainGraph,
+    pub compiler_diagnostics: &'a [Diagnostic],
+    pub target_phase: PhaseId,
+    pub published_contracts: &'a BTreeSet<ContractId>,
+}
+
+pub trait LanguagePlugin: Send + Sync {
+    fn grammar(&self) -> LanguageGrammar;
+    fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge>;
+    fn compiler_cmd(&self, unit: &UnitState) -> Option<CompilerSpec>;
+    fn semantic_analyzer_cmd(&self, unit: &UnitState) -> Option<CompilerSpec>;
+    fn evaluate_semantics(&self, input: &SemanticEvalInput<'_>) -> Vec<Diagnostic>;
+    fn behavioral_test_cmd(&self, contract: &ContractState) -> Option<CompilerSpec>;
+}
+
+pub trait RulePlugin: Send + Sync {
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic>;
+}
+
+pub struct LifecycleEvalInput<'a> {
+    pub unit: &'a UnitState,
+    pub modules: &'a [ParsedModule],
+    pub graph: &'a DomainGraph,
+    pub snapshot: &'a WorkspaceSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromoteOpts {
+    pub wave: Option<PhaseId>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DemoteMode {
+    Soft { cascade: bool },
+    Restore,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DemoteOpts {
+    pub mode: DemoteMode,
+    pub reason: String,
+    pub forced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionPlan {
+    pub unit: UnitId,
+    pub from_phase: PhaseId,
+    pub to_phase: PhaseId,
+    pub stages: Vec<u8>,
+    pub test_globs: Vec<String>,
+    pub requires_signature: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DemotionPlan {
+    pub unit: UnitId,
+    pub from_phase: PhaseId,
+    pub to_phase: PhaseId,
+    pub cascaded_domains: Vec<DomainId>,
+    pub restore_anchor_sha: Option<String>,
+    pub requires_signature: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionEvent {
+    pub unit: UnitId,
+    pub from_phase: PhaseId,
+    pub to_phase: PhaseId,
+    pub anchor_sha: String,
+}
+
+pub trait LifecyclePlugin: Send + Sync {
+    fn describe(&self, cfg: &Value) -> Result<LifecycleSchema, PluginErr>;
+    fn evaluate_domain(&self, input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic>;
+    fn plan_promote(
+        &self,
+        unit: &UnitState,
+        target: &PhaseId,
+        opts: &PromoteOpts,
+        graph: &DomainGraph,
+        snap: &WorkspaceSnapshot,
+    ) -> Result<TransitionPlan, Vec<Diagnostic>>;
+    fn plan_demote(
+        &self,
+        unit: &UnitState,
+        target: &PhaseId,
+        opts: &DemoteOpts,
+        graph: &DomainGraph,
+        snap: &WorkspaceSnapshot,
+    ) -> Result<DemotionPlan, Vec<Diagnostic>>;
+    fn on_transitioned(&self, event: TransitionEvent) -> Result<(), PluginErr>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextTier {
+    Auto,
+    Full,
+    Sigs,
+    Used,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextSlice {
+    pub target_domain: Option<DomainId>,
+    pub layer: Option<LayerKind>,
+    pub tier: ContextTier,
+    pub cursor: Option<String>,
+    pub config: ResolvedGlobalConfig,
+    pub modules: Vec<ParsedModule>,
+    pub contracts: Vec<ContractState>,
+}
+
+pub trait ContextPlugin: Send + Sync {
+    fn serialize(&self, slice: &ContextSlice) -> Result<String, PluginErr>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoMapUnitEntry {
+    pub unit: UnitId,
+    pub phase: PhaseId,
+    pub depends_on: Vec<ContractId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoMapSummary {
+    pub units: Vec<RepoMapUnitEntry>,
+    pub config: ResolvedGlobalConfig,
+}
+
+pub trait SyncPlugin: Send + Sync {
+    fn target_files(&self, root: &Path) -> Vec<PathBuf>;
+    fn render_fence(&self, map: &RepoMapSummary) -> String;
+}
+
+pub trait CodegenPlugin: Send + Sync {
+    fn compile_idl(&self, idl_path: &Path, out_dir: &Path) -> Result<(), PluginErr>;
+    fn supported_idls(&self) -> Vec<String>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandSpec {
+    pub name: String,
+    pub about: String,
+    pub plugin_id: String,
+    pub supports_report: bool,
+    pub supports_scope: bool,
+}
+
+pub trait ReportSink: Send + Sync {
+    fn write_report(&self, bytes: &[u8]) -> Result<(), PluginErr>;
+}
+
+pub trait CommandPlugin: Send + Sync {
+    fn spec(&self) -> CommandSpec;
+    fn run(
+        &self,
+        args: &[String],
+        snapshot: &WorkspaceSnapshot,
+        scope: Option<ExecutionScope>,
+        report_sink: Option<&dyn ReportSink>,
+    ) -> ExitCode;
+}

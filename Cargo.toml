@@ -2,8 +2,8 @@
 resolver = "2"
 # P0 = zero code. Uncomment crates incrementally at P1 (contracts) and P2 (domains/plugins/apps).
 members = [
-  # "contracts/kernel-ir",
-  # "contracts/plugin-abi",
+  "contracts/kernel-ir",
+  "contracts/plugin-abi",
   # "domains/pipeline",
   # "domains/plugin-registry",
   # "domains/sandbox",

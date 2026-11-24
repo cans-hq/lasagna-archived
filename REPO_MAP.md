@@ -1,9 +1,9 @@
-# REPO_MAP.md (Phase: P0 Discovery)
+# REPO_MAP.md (Phase: P1 Contract)
 
 | Unit | Kind | Phase | Mode | Depends On |
 |---|---|---|---|---|
-| `contracts/kernel-ir` | `contract` | `P0` | `owned` | — |
-| `contracts/plugin-abi` | `contract` | `P0` | `owned` | `contracts.kernel-ir` |
+| `contracts/kernel-ir` | `contract` | `P1` | `owned` | — |
+| `contracts/plugin-abi` | `contract` | `P1` | `owned` | `contracts.kernel-ir` |
 | `domains/pipeline` | `kernel` | `P0` | `consumer` | `contracts.kernel-ir`, `contracts.plugin-abi` |
 | `domains/plugin-registry` | `kernel` | `P0` | `consumer` | `contracts.kernel-ir`, `contracts.plugin-abi` |
 | `domains/sandbox` | `kernel` | `P0` | `consumer` | `contracts.kernel-ir`, `contracts.plugin-abi` |

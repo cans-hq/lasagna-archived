@@ -6,12 +6,13 @@ reachability:
   discovery: static
 allowed_layers: [idl, gen, tests]
 layout: dir
-phase: P0
+phase: P1
 owns:
   - workspace-snapshot-ir
   - parsed-module-ir
   - lifecycle-schema-ir
   - diagnostic-audit-ir
 depends_on: []
-phase_anchors: {}
+phase_anchors:
+  P0: "9deeb56dc70330d5f7e027891c8b5fbfbfabcb67"
 published_anchor: null

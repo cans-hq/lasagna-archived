@@ -6,7 +6,7 @@ reachability:
   discovery: static
 allowed_layers: [idl, gen, tests]
 layout: dir
-phase: P0
+phase: P1
 owns:
   - language-plugin-abi
   - rule-plugin-abi
@@ -18,5 +18,6 @@ owns:
 depends_on:
   - contract_id: contracts.kernel-ir
     pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-phase_anchors: {}
+phase_anchors:
+  P0: "9deeb56dc70330d5f7e027891c8b5fbfbfabcb67"
 published_anchor: null
