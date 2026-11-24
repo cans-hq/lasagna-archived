@@ -3,8 +3,8 @@
  engine: L0✓ L1✗ L2✗ L3✗ L4✓ L5✗ L6✗ · trace: 9f8a1e01
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-PHASE POSTURE (6 units · 1 slice)
-  P0:0  P1:0  P2:2  P3:0  P4:1  P5:1  P6:2  P7:0   |   Complete: 1   Incomplete: 5   Drift: 0
+PHASE POSTURE (6 units)
+  P0:0  P1:0  P2:2  P3:2  P4:2   |   Complete: 1   Incomplete: 5   Drift: 0
 
 PHASE INVARIANTS & INTEGRITY VIOLATIONS (Sorted by Exit Precedence: 7 > 6 > 3 > 2 > 1 > 5 > 4)
   1. [L6 CONTAINMENT · HARD_LOCK_TAMPER · E6/L6]
@@ -12,8 +12,8 @@ PHASE INVARIANTS & INTEGRITY VIOLATIONS (Sorted by Exit Precedence: 7 > 6 > 3 > 
      Direct edit to kernel-locked file outside transactional CLI command.
      fix: Run `lasagna sweep` to quarantine diff and restore HEAD.
 
-  2. [P4 AST · IO_IN_LOOP_DETECTED · E3/L3]
-     domains/payment/flow/payout.rs:64:9 (payment@P4)
+  2. [P3 AST · IO_IN_LOOP_DETECTED · E3/L3]
+     domains/payment/flow/payout.rs:64:9 (payment@P3)
      Unbounded port call `ledger_port.post()` inside `for item in batch`.
      fix: Batch via single port call or add bounded pagination cursor.
 
@@ -27,14 +27,14 @@ PHASE INVARIANTS & INTEGRITY VIOLATIONS (Sorted by Exit Precedence: 7 > 6 > 3 > 
      Net-new untracked file added inside frozen `legacy_paths`.
      fix: Move new code to `domains/<id>/adapters/` or run `lasagna sweep`.
 
-  5. [P6 REACHABILITY · RESIDUAL_ZOMBIE_FILE · E5/L5]
-     domains/identity/core/session_old_calc.rs:1:1 (identity@P6)
+  5. [P4 REACHABILITY · RESIDUAL_ZOMBIE_FILE · E5/L5]
+     domains/identity/core/session_old_calc.rs:1:1 (identity@P4)
      Unreferenced by production roots (`apps/*`, `contracts/*`); reachable only from `tests/`.
      fix: Wire from `flow/` or delete dead module.
 
   6. [P2 ANTI-SLOP · INVALID_PRAGMA · E4/L2]
      domains/billing/core/tax.rs:12:1 (billing@P2)
-     Pragma `// lasagna-ignore: NO_SILENT_SLOP (until: P5)` targets non-suppressible rule + horizon > 1.
+     Pragma `// lasagna-ignore: NO_SILENT_SLOP (until: P4)` targets non-suppressible rule + horizon > 1.
      fix: Delete pragma and fix empty `catch` / dummy `return true`.
 
 ════════════════════════════════════════════════════════════════════════════════════════════

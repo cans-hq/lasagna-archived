@@ -1,5 +1,5 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CTX · scope: payment · phase: P4 (slice: refund@P2) · tier: auto → sigs · 18ms
+ LASAGNA CTX · scope: payment · phase: P3 · tier: auto → sigs · 18ms
  budget: 9,840 / 12,000 BPE (82%) · compile-check: PASS · trace: 9f8a1c03
 ════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -15,7 +15,7 @@ PACKING STRATEGY & BUDGET BREAKDOWN
 
 ── [TIER 2 · CONTROL] ──────────────────────────────────────────────────────────────────────
 ▶ domains/payment/manifest.yaml (480 BPE)
-  id: payment | kind: domain | lang: rust | phase: P4 | slice: refund@P2
+  id: payment | kind: domain | lang: rust | phase: P3
   owns_tables: [payments, ledger_entries] | owns_events: [payment.*]
   depends_on:
     - contracts.identity @ 8f3c91a0 (NOMINAL)
@@ -38,7 +38,7 @@ PACKING STRATEGY & BUDGET BREAKDOWN
       fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
   }
 
-▶ domains/payment/adapters/fakes/billing_fake.rs (640 BPE · ~ ACTIVE FAKE, drops at P5)
+▶ domains/payment/adapters/fakes/billing_fake.rs (640 BPE · ! EXPIRED FAKE, drops at P3)
   pub struct BillingFakePort; // implements local BillingPort using deterministic map
 
 ── [TIER 3 · TARGET EXECUTION FILES (full)] ────────────────────────────────────────────────
@@ -46,7 +46,7 @@ PACKING STRATEGY & BUDGET BREAKDOWN
   1 │ pub struct EntryPredicate { pub min_minor: i64 }
   ...
  48 │ pub fn filter_entries(entries: &[Entry], pred: impl Fn(&Entry) -> bool) -> Vec<Entry> {
-    │ // ! L3 CORE_IMPURE_SIGNATURE: closure forbidden in P4 core/ (replace with data pred)
+    │ // ! L3 CORE_IMPURE_SIGNATURE: closure forbidden in P3 core/ (replace with data pred)
   ...
 
 ▶ domains/payment/flow/capture.rs (1,780 / 4,200 BPE · 42%)

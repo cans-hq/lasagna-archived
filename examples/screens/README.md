@@ -11,30 +11,26 @@
 | `init.wizard` | `lasagna init` (TTY) | `lasagna-init.baseline.tty` | — (interactive) | No |
 | `init.receipt` | `lasagna init --yes` / post-commit | `lasagna-init.frame2.tty`, `lasagna-init.fail.tty` | Summary envelope | Embedded (`L0–L6`) |
 | `check.global` | `lasagna check` | `lasagna-check.tty`, `lasagna-check.fail.tty`, `lasagna-check.precedence.tty` | `CheckReport` (`agent-json`) / `sarif` | **Yes** (`< 250` tokens) |
-| `ci.global` | `lasagna ci --strict` | `lasagna-ci.fail.tty` | `CheckReport` (`agent-json`) / `sarif` | **Yes** (`< 250` tokens) |
-| `codegen.report` | `lasagna codegen <id> --strict` | `lasagna-codegen.fail.tty` | `LasagnaAgentScreenEnvelope` | No |
-| `baseline.report` | `lasagna baseline init\|prune` | `lasagna-baseline.fail.tty` | `LasagnaAgentScreenEnvelope` | No |
-| `ctx.slice` | `lasagna ctx <unit>` | `lasagna-ctx.tty`, `lasagna-ctx.overflow.tty` | `LasagnaAgentScreenEnvelope` | No |
-| `bloat.report` | `lasagna bloat` | `lasagna-bloat.tty`, `lasagna-bloat.fail.tty` | `LasagnaAgentScreenEnvelope` | No |
-| `contract_diff.report` | `lasagna contract-diff` | `lasagna-contract-diff.tty`, `lasagna-contract-diff.blast.tty` | `LasagnaAgentScreenEnvelope` | No |
+| `contract.codegen.report` | `lasagna contract codegen <id> --strict` | `lasagna-codegen.fail.tty` | `LasagnaAgentScreenEnvelope` | No |
+| `ctx.pack` | `lasagna ctx <unit> [--budget]` | `lasagna-ctx.tty`, `lasagna-ctx.overflow.tty` | `LasagnaAgentScreenEnvelope` | No |
+| `contract.diff.report` | `lasagna contract diff` | `lasagna-contract-diff.tty`, `lasagna-contract-diff.blast.tty` | `LasagnaAgentScreenEnvelope` | No |
 | `promote.plan` / `receipt` | `lasagna promote` | `lasagna-promote.tty`, `lasagna-promote.blocked.tty`, `lasagna-promote.unsigned.tty` | `LasagnaAgentScreenEnvelope` | No |
 | `demote.plan` | `lasagna demote` | `lasagna-demote.cascade.tty` | `LasagnaAgentScreenEnvelope` | No |
 | `sweep.receipt` | `lasagna sweep` | `lasagna-sweep.tty`, `lasagna-sweep.tamper.tty` | `LasagnaAgentScreenEnvelope` | No |
-| `audit.verify` | `lasagna audit verify` | `lasagna-audit.fail.tty` | `LasagnaAgentScreenEnvelope` | No |
 | `plugin.list_doctor` | `lasagna plugin doctor` | `lasagna-plugin.doctor.fail.tty` | `LasagnaAgentScreenEnvelope` | No |
 
 ---
 
-## 2. Six-Zone Anatomy (`check` / `ci` TTY)
+## 2. Six-Zone Anatomy (`check` TTY)
 
 Every verification screen renders top-to-bottom in strict priority order:
 
 1. **Telemetry Header (2 lines)**  
    `scope` · `branch @ sha` · `offline` · latency & cache % · `L0..L6` health strip · `trace` ID.
 2. **Phase Posture Strip**  
-   Aggregate counts (`P0..P7`) + `Complete`, `Incomplete`, `Drift`.
+   Aggregate counts (`P0..P4`) + `Complete`, `Incomplete`, `Drift`.
 3. **Unit Phase Completion Table**  
-   Columns: `UNIT` · `PARITY` · `PHASE` · `STATUS` · `LAYER HEALTH` · `BOUNDARY LOCKS` · `STUBS (ALLOW/BAD)` · `DRILL-DOWN`.
+   Columns: `UNIT` · `PHASE` · `STATUS` · `LAYER HEALTH` · `BOUNDARY LOCKS` · `STUBS (ALLOW/BAD)` · `DRILL-DOWN`.
 4. **Cross-Phase Couplings & Quarantines**  
    Explicit `ABI_PIN_MISMATCH` (`!`) and active `adapters/fakes/*` bindings (`~` + drop phase).
 5. **Paginated Diagnostics (`PHASE INVARIANTS & INTEGRITY VIOLATIONS`)**  
@@ -83,7 +79,7 @@ Scope (`--scope`), pruning (`--base`), format (`--format`), sink (`--output`), a
 
 ## 6. Hard UI/UX Invariants
 
-- **No Dead-End Screens:** Every blocked row, violation, and footer must provide an executable next command (`ctx`, `contract-diff`, `promote`, `demote`, `--page 2`).
+- **No Dead-End Screens:** Every blocked row, violation, and footer must provide an executable next command (`ctx`, `contract diff`, `promote`, `demote`, `--page 2`).
 - **Phase Scope Integrity:** `lasagna check` screens assert 100% current-phase invariants. Target-phase lookahead belongs strictly to `lasagna promote --dry-run`.
 - **Zero-LOC Rejection:** Empty file shells, `.gitkeep` sentinels, and unpopulated directories immediately trigger Layer 1 failures. Skeletons drop populated at `P2`.
 - **Contract Purity:** `contracts/*` screens enforce zero function bodies, pure wire ADTs/errors, and locked mutation policies at `P3+`.

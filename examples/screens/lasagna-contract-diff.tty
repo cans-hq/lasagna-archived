@@ -1,5 +1,5 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CONTRACT-DIFF · base: HEAD~1 ──▶ HEAD · target: contracts.billing@P2 · 31ms
+ LASAGNA CONTRACT DIFF · base: HEAD~1 ──▶ HEAD · target: contracts.billing@P2 · 31ms
  mode: domain_federated · blast_radius: 2/8 dependents · offline · trace: 9f8a1c05
 ════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -14,7 +14,7 @@ SEMANTIC AST DIFF (Page 1 of 1 · 2 of 2 shown)
      `normalized_sig_hash` mutated on `reserve_invoice`:
        - fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>;
        + fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor, key: IdempotencyKey) -> Result<...>;
-     fix: Revert signature & run `lasagna add contract billing-v2`, or `lasagna demote billing P1 --soft --cascade`.
+     fix: Revert signature & run `lasagna contract add billing-v2`, or `lasagna demote billing P1 --soft --cascade`.
 
   2. [ADDITIVE · NON_BREAKING · OK]
      contracts/billing/idl/types.rs:28:1 (contracts.billing@P2)
@@ -23,9 +23,9 @@ SEMANTIC AST DIFF (Page 1 of 1 · 2 of 2 shown)
 
 CONSUMER BLAST RADIUS & PIN PARITY (2 / 8 max_dependents)
   CONSUMER         PHASE    PINNED ABI   LIVE ABI     STATUS
-  payment          P4       2a71d0e8     9c4410f3     ! ABI_PIN_MISMATCH (fake: billing_fake.rs)
+  payment          P3       2a71d0e8     9c4410f3     ! ABI_PIN_MISMATCH
   billing          P2       9c4410f3     9c4410f3     ✓ NOMINAL
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 2 · Breaking Contract Drift · Next: `lasagna demote payment P2 --soft --reason CONTRACT_DRIFT` | `lasagna pin contracts.billing --scope payment`
+ EXIT 2 · Breaking Contract Drift · Next: `lasagna demote payment P2 --soft --reason CONTRACT_DRIFT` | `lasagna contract pin billing --scope payment`
 ════════════════════════════════════════════════════════════════════════════════════════════

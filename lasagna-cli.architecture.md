@@ -12,11 +12,11 @@
 `lasagna` is the mechanical enforcement kernel specified in `[WP §8.4]`. It operates strictly at dev-time and CI-time (`[WP §0.3]`, `[WP §8.1]`), executing:
 1. Fast-path containment and cleanup (`sweep`).
 2. Fail-fast 7-stage (L0–L6) verification pipeline with AST clone detection and slop rejection (`[WP §8.3]`).
-3. Lifecycle state transitions (`promote`, `demote`, `contract-diff`) (`[WP §5]`).
+3. Lifecycle state transitions (`promote`, `demote`, `contract diff`) (`[WP §5]`).
 4. Strict namespace isolation (`tables`, `cache`, `events`, `routes`, `env`).
-5. Token-budgeted context packing (`ctx`, `bloat`) (`[WP §6.2]`).
+5. Token-budgeted context packing (`ctx`) (`[WP §6.2]`).
 6. Plugin-first dynamic command and rule dispatch (`[WP §8.4]`).
-7. Granular kernel observability, BLAKE3-chained audit logging, and SLSA/in-toto phase attestation (`audit`).
+7. Local structured audit logging and signed phase approvals.
 
 ### 0.2 Latency & Resource SLAs
 Agentic harnesses invoke `check` synchronously inside tight tool-call loops. Latency budgets are hard architectural constraints:
@@ -35,20 +35,17 @@ Autonomous agents routinely attempt accidental or heuristic bypasses during erro
 |---|---|---|
 | **Path Traversal, Symlinks & Case Collisions** | Agent creates symlinks/hardlinks outside scope or case-colliding filenames (`Utils.ts`). | Layer 1 rejects all symlinks/hardlinks and case collisions; Layer 6 validates canonical dirty paths against repo root and `--scope`. |
 | **Host Sandbox & Process Escapes** | Agent invokes `bash` to access `/etc`, execute raw sockets, or alter host environment. | Out of scope for `lasagna`. Kernel delegates host containment, file isolation outside the repo tree, and network blocks to external hypervisors/containers (Docker, Seatbelt, Landlock). `lasagna` strictly isolates repo tree and internal plugin executions. |
-| **Control-Plane, Cache & Baseline Tampering** | Agent edits `lasagna.yaml`, `AGENT.md`, `.lasagna/plugins.idx`, `.lasagna/cache/*`, `.lasagna/baseline.json`, or runs `baseline init` to mask new errors. | Layer 0 (`<2ms`) rejects `.lasagna/**` and `lasagna.*` tampering before deserializing caches/indexes; `baseline init` requires `Signed`; Layer 6 enforces `hard_control_locks` including non-fenced `AGENT.md`/`AGENTS.md`. |
 | **Control-Plane, Cache & Baseline Tampering** | Agent edits `lasagna.yaml`, `manifest.yaml`, build manifests (`Cargo.toml`), `AGENT.md`, `.lasagna/*`, or `.lasagna/baseline.json` to cheat checks. | Layer 0 (`<2ms`) checks active worktree against immutable branch head anchor; immediately rejects any `hard_control_locks` tamper with Exit 6 before running L1–L5. |
-| **Self-Certification Bypass** | Unauthenticated process invokes `lasagna promote` on cutover gates. | `approval: Signed` requires cryptographic proof matching `.lasagna/allowed_signers` (FIDO2/Touch ID key or CI OIDC). |
+| **Self-Certification Bypass** | Unauthenticated process invokes `lasagna promote` on cutover gates. | `approval: Signed` requires cryptographic proof matching `.lasagna/allowed_signers`. |
 | **Unchecked Demotion / Wipe** | Local caller demotes domain or runs `demote --restore` to wipe code without trace. | `demote` enforces `max(current.approval, target.approval)`, requires `--reason`, snapshots `pre_restore_diff_hash`, and requires `--sign` if target phase requires `Signed`. |
-| **Locked Contract Bypass** | Agent modifies `contracts/B/*` while assigned to `payment`, or alters contract under `AdditiveContractOnly` or `Locked` write rules. | `--scope` diff lock + `contract-diff` AST comparator rejects unauthorized contract edits without `--allow-contract-change`. |
+| **Locked Contract Bypass** | Agent modifies `contracts/B/*` while assigned to `payment`, or alters contract under `AdditiveContractOnly` or `Locked` write rules. | `--scope` diff lock + `contract diff` AST comparator rejects unauthorized contract edits without `--allow-contract-change`. |
 | **Shell Redirection Escape** | Process writes rogue files using raw `bash` (`cat <<EOF`, `sed`, `tee`). | Post-task `lasagna check --scope <domain>` inspects `git status --porcelain`; `sweep` auto-reverts out-of-scope and boundary mutations (`[WP §6.5]`). |
-| **Hostile / Buggy Plugin** | Third-party `rule-*` plugin reads `.env` secrets, mutates files, or enters an infinite loop. | Default-deny capability sandbox, absolute binary path resolution, `env_scrub`, WASM fuel limits, and subprocess `SIGKILL` timeouts (`§7.4–7.5`). |
+| **Hostile / Buggy Plugin** | Third-party `rule-*` plugin reads `.env` secrets, mutates files, or enters an infinite loop. | Default-deny capability sandbox, absolute binary path resolution, `env_scrub`, and subprocess `SIGKILL` timeouts (`§7.4–7.5`). |
 | **Floating Remote Dependency Injection** | Dynamic branch tag (`@main`) mutates upstream plugin or preset behind CI's back. | Strict URI parser rejects mutable refs; requires 40-char commit SHA or HTTPS SHA-256; verification runs strictly offline (`§7.3`). |
 | **Legacy Strangler Bypass** | Agent creates new files inside `legacy_paths` (`legacy/**`) to bypass AST purity, token caps, or contract locks. | Layer 1 diff inspection compares git untracked/added files against `legacy_paths`; emits `LEGACY_EXPANSION_FORBIDDEN` (Exit 1); `sweep` auto-quarantines additions. |
 | **Namespace Hijacking** | Domain modifies foreign DB table, cache prefix, or route without declared ownership. | Mechanical verification of `owns_*` in `manifest.yaml` against parsed AST literals (`§5.3`). |
 | **Silent Slop Insertion** | Agent inserts empty catch blocks or dummy returns (`return true`) to pass stub checks. | `AstRuleKind::NoSilentSlop` AST inspection immediately exits with code `4` (`§5.4`). |
-| **Audit Log Tampering** | Process deletes/truncates gitignored `.lasagna/audit/events.jsonl`. | BLAKE3 chain anchored by OS-keyring/CI-HMAC `.lasagna/audit/head.sig` + rotation bridge hashes + synchronous out-of-band SIEM flush (`§3.4`, `§6.5`). |
-| **Forged Phase Approval** | Unsigned process fabricates promotion to cutover gates (`P1`, `P6`, `P7`). | `ApprovalPolicy::Signed` strictly requires hardware-touched SSH signature or CI OIDC signature over `in-toto` provenance (`§9.2`). |
-| **Telemetry Secret Leak** | AST diagnostic snippets or CLI args export credentials to external SIEM/OTLP sinks. | Pure `Redactor` scrubs workspace `owns_env` keys, credential regexes, and non-exempt high-entropy literals prior to disk write or sink serialization (`§6.5`). |
+| **Forged Phase Approval** | Unsigned process fabricates promotion to cutover gates (`P1`, `P4`). | `ApprovalPolicy::Signed` strictly requires SSH signature matching `.lasagna/allowed_signers` (`§9.2`). |
 
 ---
 
@@ -58,7 +55,6 @@ Autonomous agents routinely attempt accidental or heuristic bypasses during erro
 `lasagna` is implemented in **Rust** compiled to a single static binary:
 * **Sub-10ms Cold Start:** Eliminates Node/Python VM boot latency (~80–150ms) for ultra-fast L1–L2 CLI checks and State Footer rendering.
 * **Zero-Copy C-FFI & Concurrency:** Native `tree-sitter` C bindings paired with `rayon` work-stealing across CPU cores without GIL/GC pauses.
-* **Embedded Sandbox:** `wasmtime` executes untrusted `.wasm` plugins in-process with deterministic memory/CPU bounds.
 
 ### 1.2 Core Dependency Matrix
 
@@ -70,12 +66,10 @@ Autonomous agents routinely attempt accidental or heuristic bypasses during erro
 | `tree-sitter` | `domains/pipeline` | Native CST parsing executing `LanguagePlugin` grammars across worker threads. |
 | `petgraph` | `plugins/rule-dag-purity` | Native Tarjan SCC cycle detection and BFS reachability for zombie-file pruning. |
 | `tiktoken-rs` | `plugins/ctx-bpe` | Exact `cl100k_base`/`o200k_base` BPE counting (`[WP §6.3]`). |
-| `wasmtime` | `domains/sandbox` | WASI-compliant WASM runtime with fuel metering for fast-path plugins (`§7.5`). |
 | `blake3` + `bincode` | `platform/cache` | High-throughput content hashing and zero-alloc binary IR deserialization. |
 | `serde_yml` + `serde_json` | `contracts/kernel-ir` | Control-plane YAML parsing (`lasagna.yaml`, `manifest.yaml`) and `agent-json` / JSON-RPC wire protocols. |
-| `minijinja` | `plugins/cmd-scaffolder` | Lightweight Jinja2-compatible embedded templates for `init` presets and `add domain`. |
-| `opentelemetry` + `opentelemetry-otlp` | `platform/telemetry` | W3C `traceparent` propagation and `OTLP` gRPC/HTTP export across CLI, MCP, plugins, and compiler delegates. |
-| `uuid` (v7) | `platform/telemetry` | Time-ordered monotonic `event_id` generation for audit ledger sequencing. |
+| `minijinja` | `plugins/cmd-scaffolder` | Lightweight Jinja2-compatible embedded templates for `init` presets and `domain add`. |
+| `uuid` (v7) | `platform/telemetry` | Monotonic `trace_id` and `event_id` generation. |
 
 *Note on Git Operations:* Read-only status/diff inspection and phase tagging/worktrees delegate directly to system `git` subprocesses to guarantee 100% parity with user `.gitconfig`, worktrees, and signed commits.
 
@@ -111,7 +105,7 @@ lasagna-cli/
 ├── domains/                     # Lean microkernel units (kind: kernel)
 │   ├── pipeline/                # L1–L6 fail-fast orchestrator, rayon pool, native tree-sitter host
 │   ├── plugin-registry/         # Discovery, .lasagna/plugins.idx, SHA-256/ABI verification, dispatch
-│   ├── sandbox/                 # Default-deny capability guard, wasmtime fuel, batch JSON-RPC stdio
+│   ├── sandbox/                 # Default-deny capability guard, batch JSON-RPC stdio, SIGKILL timeouts
 │   └── containment/             # Git scope diff guard, worktree sweep, atomic promote/demote anchors
 │
 ├── plugins/                     # First-class built-in plugins (kind: plugin, contract_mode: consumer)
@@ -119,16 +113,16 @@ lasagna-cli/
 │   ├── lang-rust/               # Grammar + .scm queries + Cargo resolver + cargo delegate
 │   ├── lang-go/                 # Grammar + .scm queries + go.mod resolver + go vet delegate
 │   ├── lang-python/             # Grammar + .scm queries + package resolver + mypy delegate
-│   ├── lifecycle-sdd/           # Default P0–P7 LifecycleSchema + transition planner
+│   ├── lifecycle-sdd/           # Default P0–P4 LifecycleSchema + transition planner
 │   ├── rule-topology/           # Whitelist FS, depth<=3, banned stems, 3-tier config cascade
-│   ├── rule-dag-purity/         # Tarjan SCC, cross-domain check, Rule-of-3 clones, BFS zombies, contract-diff
-│   ├── ctx-bpe/                 # tiktoken BPE counter, signature stripper, bloat profiler
+│   ├── rule-dag-purity/         # Tarjan SCC, cross-domain check, Rule-of-3 clones, BFS zombies, contract diff
+│   ├── ctx-bpe/                 # tiktoken BPE counter, signature stripper, budget profiler
 │   ├── sync-harnesses/          # AGENTS.md fenced block injector
-│   └── cmd-scaffolder/          # init, preset, add domain/contract, codegen, REPO_MAP.md generator
+│   └── cmd-scaffolder/          # init, preset, domain/contract add, codegen, REPO_MAP.md generator
 │
 └── platform/
     ├── cache/                   # blake3 + bincode incremental IR store (.lasagna/cache/)
-    └── telemetry/               # OTLP tracer, OCSF/CEF/Syslog SIEM sinks, SARIF 2.1.0 taxonomies, SLSA/in-toto attestor, BLAKE3 audit ledger, redactor
+    └── telemetry/               # SARIF 2.1.0 taxonomies, local audit log, span timing
 ```
 
 ### 2.2 Internal Dependency DAG
@@ -151,7 +145,7 @@ Kernel domains under `domains/<name>/` use `[WP §3.2]`, while built-in extensio
 ```text
 domains/containment/
 ├── Cargo.toml          # Depends strictly on `contracts/kernel-ir` and `contracts/plugin-abi`
-├── manifest.yaml       # id: containment | kind: kernel | phase: P5
+├── manifest.yaml       # id: containment | kind: kernel | phase: P3
 ├── AGENT.md            # <= 600 tokens operational spec
 ├── lib.rs              # Exports `pub mod flow;` and `pub mod adapters;` (core, ports remain crate-private)
 ├── ports/              # containment.ports.rs (AnchorStorePort, WorktreePort)
@@ -184,7 +178,6 @@ pub struct WorkspaceSnapshot {
     pub schema_version: u32,
     pub repo_root: PathBuf,
     pub config: ResolvedGlobalConfig,
-    pub auxiliary_paths: Vec<PathBuf>,
     pub legacy_paths: Vec<PathBuf>,
     pub lifecycle_schema: LifecycleSchema,
     pub resolver_configs_hash: [u8; 32], // Hash of tsconfig.json, Cargo.toml, go.mod, pyproject.toml
@@ -213,12 +206,11 @@ pub struct LockedPreset {
 pub struct LockedPlugin {
     pub id: String,
     pub source: SourceUri,
-    pub runtime: PluginRuntimeMode, // Wasm | Stdio
     pub sha256: [u8; 32],
     pub commit_sha: Option<String>,
     pub hooks: Vec<PluginHookKind>,
     pub capabilities: CapabilitySpec,
-    pub platform_binaries: Option<BTreeMap<String, PlatformArtifact>>, // Mandatory if Stdio + Remote
+    pub platform_binaries: Option<BTreeMap<String, PlatformArtifact>>, // Mandatory for remote stdio plugins
 }
 
 pub struct ControlFiles {
@@ -267,7 +259,7 @@ pub struct ContractState {
     pub abi_hash: [u8; 32],          // Structural hash of breaking public signatures only
     pub exported_types: Vec<ExportedSymbol>,
     pub constants: Vec<ExportedConstant>,
-    pub phase: PhaseId,              // P1 Author | P2 Additive | P3-P5 Locked | P6-P7 Immutable
+    pub phase: PhaseId,              // P1 Author | P2 Additive | P3 Locked | P4 Immutable
 }
 
 pub enum TopologyLayout {
@@ -286,12 +278,6 @@ pub struct ContractEpochPin {
     pub min_phase: Option<PhaseId>,  // Overrides PhaseSpec.quarantine.min_upstream_rank per edge
 }
 
-pub struct SlicePhaseSpec {
-    pub phase: PhaseId,
-    pub paths: Vec<PathBuf>,
-    pub phase_anchors: BTreeMap<PhaseId, String>,
-}
-
 pub struct TokenBudgetOverride {
     pub per_file: Option<u32>,
     pub agent_spec: Option<u32>,
@@ -306,7 +292,6 @@ pub struct DomainManifest {
     pub id: DomainId,
     pub language: String,
     pub kind: UnitKind,
-    pub phase_parity: Option<PhaseParityMode>, // Overrides global config (monotonic tighten only)
     pub contract_mode: ContractMode,
     pub implements: Option<ContractId>,
     pub reachability: ReachabilitySpec,
@@ -314,7 +299,6 @@ pub struct DomainManifest {
     pub layout: Option<LayoutOverride>,
     pub phase: PhaseId,
     // Serde: All collections below default to empty when omitted (e.g. plugins / kernels)
-    pub slices: BTreeMap<String, SlicePhaseSpec>,            // #[serde(default)]
     pub token_budget: Option<TokenBudgetOverride>,
     pub layer_caps: Option<LayerCapSpec>,
     pub owns: Vec<String>,                                  // #[serde(default)]
@@ -371,12 +355,10 @@ pub struct TopologyConfig {
     pub banned_filenames: Vec<String>, // Explicitly bans [".gitkeep"]
     pub reject_symlinks_and_hardlinks: SymlinkConfig,
     pub root_allowlist: Vec<String>,
-    pub auxiliary_paths: Vec<String>,
     pub legacy_paths: Vec<String>,
     pub flat_max_loc: u32,
     pub dir_required_loc: u32,
     pub max_loc_per_unit: u32,
-    pub max_files_per_layer: u32,
     pub reject_empty_layers: bool,
     pub file_limits: FileLimitsConfig,
     pub naming: NamingConfig,
@@ -406,19 +388,10 @@ pub struct ReportingConfig {
     pub state_footer: StateFooterSink,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum PhaseParityMode {
-    Sliceable = 0,
-    Hybrid = 1,
-    FullDomain = 2,
-}
-
 pub struct LifecycleConfig {
     pub plugin: String,
     pub preset: String,
     pub enforce_monotonic_tightening: bool,
-    pub phase_parity: PhaseParityMode,
-    pub hybrid_locked_layers: Vec<LayerKind>,
     pub promote_requires_full_completion: bool,
     pub inherit_lower_phase_rules: bool,
     pub phase_overrides: BTreeMap<PhaseId, PhaseSpecDelta>,
@@ -443,13 +416,9 @@ pub enum StateFooterSink { Auto, Stdout, Stderr }
 pub struct AstRulesConfig {
     pub rule_of_three: RuleOfThreeConfig,
     pub flow_constraints: FlowConstraintsConfig,
-    pub core_constraints: CoreConstraintsConfig,
-    pub env_quarantine: EnvQuarantineConfig,
     pub anti_slop: AntiSlopConfig,
     pub semantic_drift: SemanticDriftConfig,
-    pub io_constraints: IoConstraintsConfig,
     pub speculative_abstractions: SpeculativeAbstractionsConfig,
-    pub aliasing_constraints: AliasingConstraintsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -464,28 +433,8 @@ pub struct RuleOfThreeConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct IoConstraintsConfig {
-    pub require_bounded_io: bool,
-    pub require_idempotency_keys: bool,
-    pub forbid_unbounded_queries: bool,
-    pub forbid_high_cardinality_labels: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SpeculativeAbstractionsConfig {
     pub min_adapter_implementations: u8,
-    pub forbid_pre_ship_compat_shims: bool,
-    pub forbid_stale_feature_flags: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AliasingConstraintsConfig {
-    pub forbid_import_alias: bool,
-    pub forbid_export_alias: bool,
-    pub forbid_wire_aliases: bool,
-    pub forbid_sql_alias_masking: bool,
 }
 
 // Canonical Pure Lifecycle & Capability IR (Moved to kernel-ir to prevent crate dependency cycle)
@@ -588,7 +537,7 @@ pub struct ExportedSymbol {
     pub name: String,
     pub kind: SymbolKind,             // Type | Interface | Function | Event | ErrorUnion
     pub signature_span: ByteSpan,     // Retained by `ctx` dependency stripper
-    pub body_span: Option<ByteSpan>,  // Stripped by `ctx`; inspected by `contract-diff`
+    pub body_span: Option<ByteSpan>,  // Stripped by `ctx`; inspected by `contract diff`
     pub normalized_sig_hash: u64,     // Local structural AST hash
     pub transitive_type_hash: u64,    // Closure hash including referenced upstream contract types
 }
@@ -599,7 +548,7 @@ Constructed in `plugins/rule-dag-purity` via `petgraph`:
 * **`DomainGraph`:** `DiGraph<DomainId, Vec<PathBuf>>` — nodes are domains; edges represent contract bindings.
 * **`ModuleReachability`:** `DiGraph<PathBuf, ()>` — import graph seeded from `apps/*`, `contracts/*`, and `domains/*/tests/*` to detect zombie files.
 
-### 3.4 `Diagnostic`, `AuditEvent`, `AttestationBundle` & State Footer Schema
+### 3.4 `Diagnostic`, `AuditEvent` & State Footer Schema
 Every violation emits a machine-actionable `Diagnostic`. `lasagna check` (in both TTY and `--format agent-json`) appends a **State Footer (`< 250` tokens)** replacing standalone handoff commands:
 
 ```rust
@@ -649,7 +598,6 @@ pub enum ExecutionScope {
     Wave(PhaseId),
     Domain(DomainId),
     App(String),
-    Slice { domain: DomainId, slice: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,9 +607,7 @@ pub enum LayerStatus { Pass, Warn, Fail, Skip }
 pub struct UnitPhaseStatus {
     pub unit: UnitId,
     pub kind: UnitKind,
-    pub phase_parity: PhaseParityMode,
     pub current_phase: PhaseId,
-    pub slice: Option<String>,
     pub phase_status: PhaseStatus,
     pub layer_health: BTreeMap<LayerKind, LayerHealth>,
     pub boundary_locks: Vec<String>,
@@ -711,7 +657,6 @@ pub struct HygieneReport {
 
 pub struct ActorIdentity {
     pub key_fingerprint: Option<String>,
-    pub oidc_subject: Option<String>,
 }
 
 pub struct AuditEvent {
@@ -722,7 +667,6 @@ pub struct AuditEvent {
     pub actor: ActorIdentity,
     pub repo_state: RepoContext,      // { repo_id, branch, head_sha, worktree, lock_hash }
     pub category: AuditCategory,      // PipelineCheck | ContainmentViolation | LifecycleTransition(TransitionKind) | SupplyChainChange | ContractOverride | ToolingMutation | PluginSandbox | PragmaOverride
-    pub ocsf_class_uid: u32,          // 2004 (Detection Finding) | 1001 (File Activity) | 3002 (Authentication/Approval)
     pub outcome: AuditOutcome,        // Allow | Deny | Revert | Fault
     pub exit_code: u8,
     pub forced: bool,                 // True when --force bypasses a safety precondition
@@ -731,13 +675,9 @@ pub struct AuditEvent {
     pub transition: Option<TransitionAuditDetail>, // { from_phase, to_phase, cascaded_domains, quarantined_paths, restored_from_sha, pre_restore_diff_hash }
     pub supply_chain: Option<SupplyChainAuditDetail>,
     pub artifacts: Vec<ArtifactRef>,  // { path, pre_blake3, post_blake3 }
-    pub control_mappings: Vec<String>,// e.g. ["SOC2:CC8.1", "ISO27001:A.8.9", "CWE-798"]
-    pub prev_event_hash: [u8; 32],    // BLAKE3 chain link
-    pub event_hash: [u8; 32],         // blake3(canonical_json(self without event_hash))
 }
 
 pub struct TransitionAuditDetail {
-    pub slice: Option<String>,
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
     pub cascaded_domains: Vec<DomainId>,
@@ -767,20 +707,6 @@ pub struct TraceSpan {
     pub attributes: BTreeMap<String, TelemetryValue>,
 }
 
-pub struct AttestationBundle {
-    pub schema_version: &'static str, // "https://in-toto.io/Statement/v1"
-    pub predicate_type: &'static str, // "https://slsa.dev/provenance/v1"
-    pub domain: DomainId,
-    pub slice: Option<String>,
-    pub from_phase: PhaseId,
-    pub to_phase: PhaseId,
-    pub git_head_sha: String,
-    pub lockfile_sha256: [u8; 32],
-    pub checks_passed: Vec<u8>,       // Executed layers [1..6]
-    pub signer_identity: String,
-    pub signature_b64: String,
-}
-
 /// Implemented by `platform/telemetry`; injected into `domains/*` by `apps/*` to preserve `§2.2` DAG isolation.
 pub trait TelemetrySink: Send + Sync {
     fn record_span(&self, span: TraceSpan);
@@ -797,12 +723,12 @@ cross-phase fake status, paginated diagnostics sorted by exit precedence, and ac
 ## 4.0 Scope Resolution & Pagination Invariants
 
 ### 4.0.1 Global Scope Default
-Validation and containment commands (`check`, `ci`, `bloat`, `sweep`) that omit `--scope` **MUST** execute against the global workspace.
+Validation and containment commands (`check`, `sweep`) that omit `--scope` **MUST** execute against the global workspace.
 Commands mutating lifecycle phase (`promote`, `demote`) or reading surgical implementation context (`ctx`) require an explicit target (`<unit>` or `--wave <phase>`). Omitting target arguments exits `1` immediately at parse time.
 
 `sweep` without `--scope` checks the entire active worktree against the base commit: untracked debris matching `auto_purge_patterns`, additions to `legacy_paths`, mutations to `hard_control_locks`, and files violating `PhaseSpec.write_rules` are quarantined to `.lasagna/quarantine/`. Under `--scope <unit>`, `sweep` additionally quarantines edits outside `{unit_root}/**`.
 
-Accepted `--scope` values: `global` | `<domain-id>` | `app:<id>` | `wave:<phase>` | `slice:<domain>.<slice-id>`.
+Accepted `--scope` values: `global` | `<domain-id>` | `app:<id>` | `wave:<phase>`.
 
 ### 4.0.2 Pagination Semantics
 `--page` (1-indexed, `≥1`) and `--limit` (`1..=reporting.pagination.max_page_size`) apply to **list/diagnostic-producing** commands only. `--limit 0` and `--page 0` are rejected at parse time (Exit 1).
@@ -836,26 +762,16 @@ Reserved kernel verbs cannot be overridden by plugins:
 
 | Command | Primary Flags | Orchestrated Domains | Action |
 |---|---|---|---|
-| `lasagna init` | `[--preset <uri>]`, `[--lang <id>]`, `[--unit-root <glob>]`, `[--aux <globs>]`, `[--legacy <globs>]`, `[--adopt <map>]`, `[--add-domain <ids>]`, `[--baseline]`, `[--sync]`, `[--yes]`, `--output <path>` | `cmd-scaffolder`, `telemetry` | Brownfield-by-default setup. Launches split-pane TTY wizard if terminal attached; non-interactive auto-sniffs roots, baselines pre-existing debt to `.lasagna/baseline.json`, whitelists `auxiliary_paths`, freezes `legacy_paths`, writes compact `lasagna.yaml`, and outputs Day-1 green HUD. `--output` captures summary log (files written, lockfile hash); **does not** redirect generated source. |
-| `lasagna fetch` | `--frozen`, `--timeout <ms>`, `--output <path>` | `plugin-registry`, `cmd-scaffolder` | Pre-downloads all locked remote assets. `--output` writes the download/verify manifest (id, URI, SHA-256) — CI provenance artifact. |
+| `lasagna init` | `[--preset <uri>]`, `[--lang <id>]`, `[--unit-root <glob>]`, `[--allow <globs>]`, `[--legacy <globs>]`, `[--adopt <map>]`, `[--domain <ids>]`, `[--yes]`, `--output <path>` | `cmd-scaffolder`, `telemetry` | Brownfield-by-default setup. Launches split-pane TTY wizard if terminal attached; non-interactive auto-sniffs roots, snapshots pre-existing debt to `.lasagna/baseline.json`, whitelists `root_allowlist`, freezes `legacy_paths`, syncs `AGENTS.md`, writes compact `lasagna.yaml`, and outputs Day-1 green HUD. `--output` captures summary log; **does not** redirect generated source. |
+| `lasagna domain add <ids>...` | `--layout <flat\|dir>`, `--lang <id>`, `--output <path>` | `cmd-scaffolder`, `rule-topology` | Batch-scaffolds 1..N domains atomically (`P0` stubs), syncs `AGENTS.md`, and updates `REPO_MAP.md`. Aborts with Exit 1 and zero disk writes on collision or banned stem. |
+| `lasagna contract <add\|extract\|diff\|codegen\|pin>` | `add <ids>... --idl <t>`; `extract --from <dom> --out <id>`; `diff --base <ref>`; `codegen <id> [--strict]`; `pin <id> --scope <dom>\|--all --reason <txt>`; `--output`, `--page`, `--limit` | `cmd-scaffolder`, `rule-dag-purity`, `sandbox`, `containment` | Unified contract lifecycle: batch-scaffold IDLs, extract `P1` contracts, run semantic AST diff, run strict IDL codegen (`contracts/*/gen/`), and update consumer `pinned_abi_hash`. |
+| `lasagna check` | `[--scope <target>]`, `--strict`, `--base <ref>`, `--tokens`, `--prune-baseline --reason <txt>`, `--no-sync`, `--format <tty\|agent-json\|sarif>`, `--output <path>`, `--page <N>`, `--limit <K>`, `--allow-out-of-scope-write`, `--offline`, `--frozen` | `pipeline`, `containment`, `sync-harnesses`, active plugins | Single source of truth for local and CI verification. Executes 7-stage pipeline validating current-phase completion, auto-syncs harnesses on pass unless `--no-sync`, evaluates `--tokens` BPE budget breakdown, or prunes baseline debt. Scope defaults to global (`§4.0.1`). |
+| `lasagna ctx <dom> \| --contracts-all` | `--app <id>`, `--layer <L>`, `--tier <auto\|full\|sigs\|used>`, `--budget`, `--cursor <token>`, `--output <path>`, `--allow-out-of-scope-write` | `ctx-bpe`, `ctx-*` | Packs targeted context slice or prints ranked BPE token footprint (`--budget`). Unit or `--contracts-all` is mandatory; omitting exits 1. `--cursor` is the pagination primitive. |
+| `lasagna promote <dom> <phase> \| --wave <phase>` | `--dry-run`, `--walk`, `--approve`, `--sign`, `--sig <path>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `lifecycle-*`, `sync-harnesses`, `telemetry` | Evaluates target-phase entry gates, advances phase, regenerates `REPO_MAP.md`, and syncs harnesses. Omitting target exits 1. |
+| `lasagna demote <dom> <phase>` | `--reason <text>`, `--soft [--cascade]` \| `--restore [--force]`, `--sign`, `--sig <path>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `lifecycle-*`, `sync-harnesses`, `telemetry` | Enforces `max(current, target)` approval and syncs harnesses. `--output` writes `DemotionPlan` + `ArtifactRef` hashes. |
+| `lasagna sweep` | `[--restore <quarantine-id>]`, `--force --reason <text>`, `[--scope <dom>]`, `--output <path>` | `containment` | Non-destructive quarantine moves out-of-scope diffs, boundary violations, and untracked debris to `.lasagna/quarantine/` (`§8.3`). `--output` writes reverted paths + `ArtifactRef` hashes. |
 | `lasagna preset` | `add <uri> \| update <id> \| list \| validate`; `--output <path>`, `--page <N>`, `--limit <K>` on `list`/`validate` | `cmd-scaffolder`, `lifecycle-*` | Installs, updates, and validates preset bundles. `list`/`validate` emit paged diagnostics. `add`/`update` emit summary logs. |
-| `lasagna add domain <ids>...` | `--layout <flat\|dir>`, `--lang <id>`, `--output <path>` | `cmd-scaffolder`, `rule-topology` | Batch-scaffolds 1..N domains atomically (`P0` stubs). Aborts with Exit 1 and zero disk writes if any ID collides or hits banned stem. Updates `REPO_MAP.md` once. `--output` captures summary log only. |
-| `lasagna add contract <ids>...` | `--idl <proto\|openapi\|native>`, `--output <path>` | `cmd-scaffolder` | Batch-scaffolds 1..N contract crates atomically. `--output` captures summary log only. |
-| `lasagna contract extract` | `--from <domain>`, `--out <id>` | `cmd-scaffolder`, `rule-dag-purity` | Extracts public types and ports from a `P-Spike` prototype into a draft `P1` contract package. |
-| `lasagna codegen <id>` | `--strict`, `--output <path>`, `--page <N>`, `--limit <K>` | `plugin-registry`, `sandbox`, `codegen-*` | Compiles IDL → `contracts/<id>/gen/`. Diagnostics paginated; `--output` writes the delegate report. |
-| `lasagna sync` | `--dry-run`, `--output <path>` | `containment`, `sync-harnesses` | Detects harness files and updates fenced blocks. `--output` writes the rewrite list (`path`, `pre_blake3`, `post_blake3`) for PR review. |
-| `lasagna check` | `[--scope <target>]`, `--format <tty\|agent-json\|sarif>`, `--output <path>`, `--page <N>`, `--limit <K>`, `--allow-out-of-scope-write`, `--offline`, `--frozen` | `pipeline`, `containment`, active plugins | Executes 7-stage pipeline validating current-phase completion per unit. Scope defaults to global (§4.0.1). Report sink + pagination per §4.0.2–4.0.3. Footer→stderr on file sink. |
-| `lasagna ci` | `--strict`, `--offline`, `--frozen`, `--base <ref>`, `[--scope <target>]`, `--format`, `--output <path>`, `--page <N>`, `--limit <K>`, `--allow-out-of-scope-write` | `pipeline`, `lifecycle-*`, `rule-dag-purity` | Executes CI phase plan. `--base` narrows L4–L5 only (§6.4); scope defaults to global. Report sink identical to `check`. |
-| `lasagna promote <dom> <phase> \| --wave <phase>` | `--slice <id>`, `--dry-run`, `--walk`, `--approve`, `--sign`, `--sig <path>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `lifecycle-*`, `telemetry` | Evaluates target-phase entry gates and advances phase. Omitting target exits 1. Target requires current phase COMPLETE. |
-| `lasagna demote <dom> <phase>` | `--slice <id>`, `--reason <text>`, `--soft [--cascade]` \| `--restore [--force]`, `--sign`, `--sig <path>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `lifecycle-*`, `telemetry` | Enforces `max(current, target)` approval. `--output` writes `DemotionPlan` + `ArtifactRef` hashes. |
-| `lasagna pin <contract_id>` | `--scope <dom>`, `--all`, `--reason <text>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `rule-dag-purity`, `telemetry` | Updates `pinned_abi_hash`. `--output` writes per-consumer diamond-parity diagnostics. |
-| `lasagna contract-diff` | `--base <git-ref>`, `--output <path>`, `--page <N>`, `--limit <K>` | `pipeline`, `rule-dag-purity`, `lifecycle-*` | Semantic AST diff. `--output` writes the breaking-change report. |
-| `lasagna ctx <dom> \| --contracts-all` | `--app <id>`, `--slice <id>`, `--layer <L>`, `--tier <auto\|full\|sigs\|used>`, `--cursor <token>`, `--output <path>`, `--allow-out-of-scope-write` | `ctx-bpe`, `ctx-*` | Packs targeted context slice. Unit or --contracts-all is mandatory; omitting exits 1. `--cursor` is the pagination primitive. |
-| `lasagna bloat` | `--top <N>`, `[--scope <target>]`, `--format`, `--output <path>`, `--page <N>`, `--limit <K>`, `--allow-out-of-scope-write` | `ctx-bpe` | Ranks domains/files by BPE cost. Scope defaults to global. `--top` caps the ranked list; pagination windows it. |
-| `lasagna sweep` | `[--restore <quarantine-id>]`, `--force --reason <text>`, `[--scope <dom>]`, `--output <path>` | `containment` | Non-destructive quarantine moves out-of-scope diffs, boundary violations, and untracked debris to `.lasagna/quarantine/` (§8.3). `--output` writes reverted paths + `ArtifactRef` hashes. |
-| `lasagna baseline` | `init \| prune --reason <text>`; `--output <path>`, `--page <N>`, `--limit <K>` | `pipeline`, `telemetry` | Initializes/trims `.lasagna/baseline.json`. `--output` writes the entries touched. |
-| `lasagna audit` | `verify [--attestations] \| export --format <ocsf\|sarif\|slsa> --since <ref>`; `--output <path>`, `--page <N>`, `--limit <K>` | `platform/telemetry` | Verifies BLAKE3 chain + head sig + rotation bridges, or exports redacted bundles. `audit export` is the canonical paged event stream. |
-| `lasagna plugin` | `add \| list \| update \| remove \| doctor`; `--output <path>`, `--page <N>`, `--limit <K>` on `list`/`doctor` | `plugin-registry`, `sandbox`, `telemetry` | Manages lockfile, ABI health, cache. `list`/`doctor` paged; mutating verbs emit summary logs. |
+| `lasagna plugin` | `add \| list \| update \| remove \| doctor \| fetch [--frozen]`; `--output <path>`, `--page <N>`, `--limit <K>` on `list`/`doctor` | `plugin-registry`, `sandbox`, `telemetry` | Manages lockfile, preset/plugin pre-fetching, ABI health, cache. `list`/`doctor` paged; mutating verbs emit summary logs. |
 | `lasagna mcp` | `--stdio` \| `--sse <addr>` | `apps/mcp-server` | Launches native MCP server harness. JSON-RPC is the sink; report flags are **rejected** (Exit 1). |
 
 ### 4.2 Dynamic Plugin Command Routing (`cmd-*`)
@@ -886,7 +802,7 @@ pub struct ReportArgs {
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct ScopeArgs {
-    /// Scope: global | <domain> | app:<id> | wave:<phase> | slice:<dom>.<id>
+    /// Scope: global | <domain> | app:<id> | wave:<phase>
     /// Defaults to `global` when omitted (Invariant §4.0.1).
     #[arg(long, value_name = "TARGET")]
     pub scope: Option<Scope>,
@@ -907,10 +823,12 @@ pub struct ScopeArgs {
 
 ### 4.3 Native MCP Server (`apps/mcp-server`)
 Exposes all registered CLI commands dynamically through JSON-RPC tool definitions:
-* `lasagna_ctx`: Accepts `domain`, optional `slice`, `layer`, `tier`; returns packed context with write locks and token budget counts.
+* `lasagna_ctx`: Accepts `domain`, optional `layer`, `tier`, `budget`; returns packed context with write locks and token budget counts.
 * `lasagna_check`: Returns structured diagnostics and State Footer.
 * `lasagna_promote`: Executes gate check and updates manifest.
 * `lasagna_sweep`: Cleans out-of-scope debris within the active worktree.
+* `lasagna_contract_diff`: Returns semantic AST drift and consumer blast radius.
+* `lasagna_contract_pin`: Updates consumer `pinned_abi_hash` and checks diamond parity.
 
 ---
 
@@ -919,19 +837,15 @@ Exposes all registered CLI commands dynamically through JSON-RPC tool definition
 All functions inside `domains/*/core/` and `plugins/*/core/` accept immutable `contracts/kernel-ir` structs and return `Result<T, E>` or `Vec<Diagnostic>` with **zero filesystem or subprocess side effects** (`[WP §4.2]`).
 
 ### 5.1 Topology & Whitelist Engine (`plugins/rule-topology/core`)
-* **Auxiliary & Legacy Whitelisting:** Paths matching `topology.auxiliary_paths` (`docs/**`, `.github/**`, `scripts/**`) bypass `unmapped_files` checks entirely. Paths matching `topology.legacy_paths` permit edits to existing files but unconditionally reject new untracked file additions (`LEGACY_EXPANSION_FORBIDDEN`, Exit 1).
+* **Allowlist & Legacy Whitelisting:** `topology.root_allowlist` supports recursive globs (`docs/**`, `.github/**`, `scripts/**`, `examples/**`) and bypasses `unmapped_files` checks cleanly. Paths matching `topology.legacy_paths` permit edits to existing files but unconditionally reject new untracked file additions (`LEGACY_EXPANSION_FORBIDDEN`, Exit 1).
 * **Workspace Unit Discovery (`unit_roots`):** Globs mapped in `topology.unit_roots` (e.g. `crates/*`, `packages/*`) register units either via static `kind` or dynamically via co-located `manifest.yaml#kind`, preserving macro-unit boundary constraints regardless of physical folder root.
 * **Granular Layout Resolver:** Evaluates configured `layout` per layer (`flat` vs `dir`). Rejects mixed conventions within the same layer directory.
 * **Macro-Unit & Naming Resolver:** Enforces configured `topology.defaults` across all macro units (`domain`, `kernel`, `plugin`, `contract`, `app`, `platform`, `package`, `infra`), `naming.flat_pattern` (skipped when `enforce_flat_pattern: false`), `naming.fakes_dir` (populating `ParsedModule.is_fake_adapter`), `naming.test_tiers`, and `barrel_policy`.
 * **Zero-LOC & Empty Shell Guillotine:** Scans tracked/staged files. Any source file with 0 LOC, any file matching `topology.banned_filenames` (`.gitkeep`), or any empty layer directory emits `ZERO_LOC_FILE_FORBIDDEN` or `TOPOLOGY_EMPTY_LAYER` (Exit 1). Directory creation occurs strictly at `P2` populated with compilable loud stubs.
 * **Unit-Root Whitelist & Root Allowlist:** Unit roots whitelist control metadata, entrypoints, and package manifests. The repository root matches against `topology.root_allowlist` (`.github/**`, `README*`, `LICENSE*`, `docs/**`, `.*ignore*`, `.tool-versions*`), eliminating unmapped file failures for standard dev infra.
-* **Auto-Mass Resolution:** When `manifest.layout` is omitted and unit LOC $< \texttt{min\_viable\_mass\_loc}$, resolves to `flat` without `ports/` prior to falling back to `topology.defaults`.
-* **Granular Parity & Slice Layout Constraint:**
-  * `FullDomain`: `manifest.slices` MUST be empty (`SLICE_FORBIDDEN_IN_FULL_DOMAIN`, Exit `1`).
-  * `Hybrid`: Slices MUST NOT target `lifecycle.hybrid_locked_layers` (`SLICE_IN_LOCKED_LAYER`, Exit `1`).
-  * `Sliceable` / `Hybrid`: Any layer targeted by `manifest.slices.<id>.paths` MUST use `dir` layout (`SLICE_REQUIRES_DIR_LAYOUT`, Exit `1`); `flat` layers always inherit `manifest.phase`.
+* **Auto-Mass Resolution:** When `manifest.layout` is omitted and unit LOC $< \texttt{flat\_max\_loc}$ (`500`), resolves to `flat` without `ports/` prior to falling back to `topology.defaults`.
 * **Extension & Layer Whitelist Resolver:** Enforces configured `topology.units` (enabling `plugins/*` only when declared) and per-unit `allowed_layers` (`[flow, core, ports, adapters, tests]` default; custom subsets such as `[core, assets, tests]` when configured).
-* **Unit Mass & Ceiling Guard:** Enforces `min_viable_mass_loc` (flat floor), `max_loc_per_unit`, and `max_files_per_layer`.
+* **Unit Mass & Ceiling Guard:** Enforces `flat_max_loc`, `dir_required_loc`, `max_loc_per_unit`, and `file_limits`.
 * **Banned Stem Matcher:** Rejects file stems matching `utils`, `helpers`, `common`, `misc`, `shared`, `temp`, `scratch`, `debug`, or regex `.*(_v\d+|_old|_copy|\.bak)$`.
 * **Structural File Limits:** Evaluates `topology.file_limits` on populated layers: `0` files in `dir` mode emits `TOPOLOGY_EMPTY_LAYER`; `1` file in non-exempt `dir` layers (`min_exempt_layers: [ports, assets, tests]`) emits `TOPOLOGY_SINGLE_FILE_DIR` (warn until escalated to error via `AstRuleKind::StrictSingleFileDir` or `--strict`, recommending `flat`); exceeding `dir_layer.max` (`8`), `unit_impl_max` (`16`), `contract_max` (`6`), or `tests_max` (`20`) fails L1.
 * **Layout Hysteresis & Filesystem Hygiene:** Domains `< 500` LOC enforce `flat`; `500–800` LOC warn (`RECOMMEND_DIR_LAYOUT`); `> 800` LOC require `dir`. Maximum depth is enforced at $\le 3$ from unit root (allowing unit-level config overrides like `apps: max_depth: 5`). Rejects git-tracked symlinks, hardlinks, and case-colliding filenames. Untracked symlinks within gitignored directories (`node_modules`) are exempt.
@@ -949,8 +863,7 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 * **Phantom Ownership Rejection:** AST inspection cross-references `manifest.yaml` `owns_*` against verified sink literals in `adapters/` and `contracts/`. Declared resources lacking AST consumers or emitters emit `PHANTOM_OWNERSHIP_CLAIM` (Exit 1) when active `PhaseSpec` schedules `AstRuleKind::ZeroPhantomOwnership`.
 * **Structural Dependency Pinning:** Package manifests (`Cargo.toml`, `package.json`, `go.mod`) are checked for SemVer wildcards (`*`, `^`, `~`, `latest`). Non-exact version specifications emit `UNPINNED_DEPENDENCY_ERROR` (Exit 1) when active `PhaseSpec` schedules `AstRuleKind::RequirePinnedDependencies`.
 * **`phase_overrides` Merge Semantics:** Merges by `PhaseId`: `approval` and `quarantine.min_upstream_phase` take `max`; `write_rules` takes stricter `WriteAccess`; `ast_rules`, `lexical_bans`, and `escalate_signed_if` take set union.
-* **Monotonic Tightening Law:** When `lifecycle.enforce_monotonic_tightening: true`, `lasagna.yaml#lifecycle.phase_overrides` and `manifest.yaml` overrides may only add restrictions, raise `min_phase`/`approval`, set `slice.phase <= manifest.phase` (with disjoint `paths`), or lower effective post-multiplier budgets (`manifest.token_budget.per_file <= base_cap * profile.token_multiplier`); relaxing invariants emits `CONFIG_RELAXATION_DENIED` (Exit `1`).
-* **Parity Tightening:** Under `enforce_monotonic_tightening`, `manifest.phase_parity` may only tighten (`Sliceable -> Hybrid -> FullDomain`), never relax; relaxing emits `CONFIG_RELAXATION_DENIED` (Exit `1`).
+* **Monotonic Tightening Law:** When `lifecycle.enforce_monotonic_tightening: true`, `lasagna.yaml#lifecycle.phase_overrides` and `manifest.yaml` overrides may only add restrictions, raise `min_phase`/`approval`, or lower effective post-multiplier budgets (`manifest.token_budget.per_file <= base_cap * profile.token_multiplier`); relaxing invariants emits `CONFIG_RELAXATION_DENIED` (Exit `1`).
 * **Mandatory Pragma Reason, Horizon & Expiry:** Inline suppressions (`// lasagna-ignore: <rule_id> (reason: <text>, until: P<n>)`) missing a non-empty `reason:`, targeting `non_suppressible_rules`, exceeding `max_pragma_horizon_phases` (`current + 1`), or with `current_phase >= until` (exclusive bound) are rejected as `INVALID_PRAGMA` and do not suppress diagnostics. `check` evaluates expiry against `current_phase`; `promote` evaluates `target_phase >= until`.
 
 ### 5.3 DAG & Zombie Guillotine (`plugins/rule-dag-purity/core`)
@@ -966,7 +879,7 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 * **SQL Alias Resolution:** SQL AST visitors resolve all query table aliases to canonical table names prior to evaluating `owns_tables` / `reads_tables` ownership gates.
 * **Anti-N+1 Loop Guard:** AST visitors reject unbounded invocations of `ports/` traits within loop AST nodes (`ForStatement`, `WhileStatement`, `.iter().map()`, `forEach`) inside `flow/` and `adapters/` (`IO_IN_LOOP_DETECTED`, Exit 3). Controlled batching, cursor pagination, and retries are permitted via explicit bounded iteration or pragma annotations.
 * **Contract Blast-Radius & Topology Check:** Evaluates global `depends_on` counts against `contract.max_dependents`. If dependents exceed limit and `topology_mode` != `HubAndSpoke`, emits `CONTRACT_BLAST_RADIUS_EXCEEDED` (Exit 2).
-* **Speculative Indirection Guillotine:** Ports defined in `ports/` lacking at least 2 distinct concrete implementations across `adapters/*` (excluding `adapters/fakes/*`) emit `SPECULATIVE_ABSTRACTION` (Exit 3) when active `PhaseSpec` schedules `AstRuleKind::RequireMinPortImplementations` (active at P5+).
+* **Speculative Indirection Guillotine:** Ports defined in `ports/` lacking at least 2 distinct concrete implementations across `adapters/*` (excluding `adapters/fakes/*`) emit `SPECULATIVE_ABSTRACTION` (Exit 3) when active `PhaseSpec` schedules `AstRuleKind::RequireMinPortImplementations` (active at P3+).
 * **Telemetry Cardinality Guard:** Metric label assignments and trace span attribute calls in `adapters/` and `apps/` are validated against dynamic identifier regexes. Injection of unhashed IDs or variable URL paths emits `HIGH_CARDINALITY_TELEMETRY` (Exit 3) when active `PhaseSpec` schedules `AstRuleKind::NoHighCardinalityLabels`.
 * **Idempotency Guard:** Mutating adapter entrypoints (`POST`/`PUT` handlers, queue workers, payment gateways) lacking explicit idempotency token parameters or row version fields emit `NON_IDEMPOTENT_MUTATION` (Exit 3) when active `PhaseSpec` schedules `AstRuleKind::RequireIdempotentMutations`.
 * **Sink-Scoped Namespace & Semantic Drift Check:** Extracts string literals strictly at SQL/cache/HTTP/env sink call-sites in `adapters/` (banning dynamic string concatenation/formatting at those sinks) and validates against `owns_*`, emitting `NAMESPACE_COLLISION` with edit-distance hints. Runs `semantic_drift` (Levenshtein `<= 2`, `min_word_length: 5`, configured `synonyms`) across `contracts/*/exports` and `manifest.yaml` `owns*` declarations.
@@ -977,25 +890,24 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 * **Production vs. Test Reachability & Gate Honesty:** When `RequireReachabilityBfs` is active, BFS seeds its queue from: (1) the entrypoints/roots of all resolved units where `unit.kind` matches `reachability.production_unit_kinds` (e.g. `crates/api-gateway`, `packages/contracts-billing`); (2) physical file matches from `reachability.extra_production_roots` (`legacy/**`); (3) explicit `manifest.reachability.entrypoint` on dynamic/hybrid units — separately from `test_roots` (`*/tests/**`). Implementation files reachable only from `tests/` emit `RESIDUAL_ZOMBIE_FILE`. Test-skip attributes (`#[ignore]`, `test.skip`, `t.Skip`, `@pytest.mark.skip`) and `adapters/fakes/*` imports are forbidden in `*.integration.*` and `contracts/*/tests/**`.
 * **Contract Mode Verification:** Evaluates `contract_mode: owned` (`contracts/<id>` coverage) vs `contract_mode: consumer` (signature parity against `implements: contracts/<abi>`).
 
-### 5.4 Lifecycle Schema Evaluator & Transitive `contract-diff` (`domains/pipeline/core` & `plugins/rule-dag-purity/core`)
-* **Schema-Driven Phase & Parity Evaluation:** Resolves effective `PhaseId` per file via `phase_parity`: `FullDomain` binds all files to `manifest.phase`; `Sliceable`/`Hybrid` resolve `manifest.slices` (falling back to `manifest.phase`). Looks up merged `LifecycleSchema` (including inherited lower-phase rules when `inherit_lower_phase_rules: true`), and evaluates strictly against that active `PhaseSpec`—zero next-phase lookahead in `check`. Target-phase gates run strictly in `promote`. Rejects overlapping slice paths (`SLICE_PATH_CONFLICT`, Exit `1`).
-* **Cumulative Rule Inheritance:** When `inherit_lower_phase_rules: true`, the AST checker for phase $P_k$ computes $\bigcup_{i=0}^{k} \text{ast\_rules}(P_i)$. A rule activated in $P_3$ (`ZeroStubs` on `flow/**`) remains active and enforced across $P_4, P_5, P_6, P_7$.
-* **Sequential Promotion Invariant:** `plan_promote` strictly verifies three gates in order:
-  1. **Current Phase Complete:** Target unit/slice must have 0 errors and 0 unsuppressed warnings under its current phase (`PROMOTE_REQUIRES_CURRENT_COMPLETE`, Exit `2`).
-  2. **Domain Slice Convergence:** For domain promotions under `Sliceable` or `Hybrid`, all declared `manifest.slices` must have `phase == manifest.phase` and be `Complete` (`PROMOTE_BLOCKED_BY_TRAILING_SLICE`, Exit `2`). Trailing slices must be promoted first or pruned.
-  3. **Target Phase Gate:** Evaluates target phase entry rules (AST rules of $P_{k+1}$, test globs, upstream quarantine floors, and pragmas with `until <= target_phase`).
-* **Transitive `contract-diff`:** Given `base_exports` and `head_exports` from `contracts/<id>`:
+### 5.4 Lifecycle Schema Evaluator & Transitive `contract diff` (`domains/pipeline/core` & `plugins/rule-dag-purity/core`)
+* **Schema-Driven Phase Evaluation:** Resolves `manifest.phase`, looks up merged `LifecycleSchema` (including inherited lower-phase rules when `inherit_lower_phase_rules: true`), and evaluates strictly against that active `PhaseSpec`—zero next-phase lookahead in `check`. Target-phase gates run strictly in `promote`.
+* **Cumulative Rule Inheritance:** When `inherit_lower_phase_rules: true`, the AST checker for phase $P_k$ computes $\bigcup_{i=0}^{k} \text{ast\_rules}(P_i)$. A rule activated in $P_2$ (`ZeroStubs` on `flow/**`) remains active and enforced across $P_3, P_4$.
+* **Sequential Promotion Invariant:** `plan_promote` strictly verifies two gates in order:
+  1. **Current Phase Complete:** Target unit must have 0 errors and 0 unsuppressed warnings under its current phase (`PROMOTE_REQUIRES_CURRENT_COMPLETE`, Exit `2`).
+  2. **Target Phase Gate:** Evaluates target phase entry rules (AST rules of $P_{k+1}$, test globs, upstream quarantine floors, and pragmas with `until <= target_phase`).
+* **Transitive `contract diff`:** Given `base_exports` and `head_exports` from `contracts/<id>`:
   * Removed `ExportedSymbol` → **Breaking**.
   * Changed `normalized_sig_hash` or `transitive_type_hash` (upstream type mutation affecting signature ABI) when active `PhaseSpec` enforces `Locked` or `AdditiveContractOnly` → **Breaking** (`CONTRACT_DRIFT_DETECTED`).
   * Newly added export → **Non-Breaking** (permitted under `AdditiveContractOnly` with `--allow-contract-change`).
   * **P3+ Contract Mutation Protocol:** Direct edits to `contracts/*` at P3+ fail Layer 6 (`BOUNDARY_LOCK_VIOLATION`, Exit 6). To evolve contracts post-P2, agents MUST either:
-    1. Publish a new major version package: `lasagna add contract <id>-v2 --idl <type>`.
+    1. Publish a new major version package: `lasagna contract add <id>-v2 --idl <type>`.
     2. Execute cascading demotion: `lasagna demote <domain> P1 --soft --cascade --reason <text> --sign`.
 
 ### 5.5 Context & Token Engine (`plugins/ctx-bpe/core`)
 * **Normalized Token Cap & Early Warning:** Computes `effective_cap = base_cap * profile.token_multiplier` (`[WP §7.1]`). Emits a Layer 2 warning at `token_budget.warn_threshold` (`0.8`) and fails at `1.0` (`per_file` or `AGENT.md > 600` BPE tokens).
 * **Target & Dependency Assembly (`ctx`):**
-  1. **Target Domain / Wave Scope:** Reads target layer files (or `--slice <id>` / `--layer <L>` scope). Global mode (`--contracts-all`) collects all `contracts/*` signatures and unit `manifest.yaml` definitions.
+  1. **Target Domain / Wave Scope:** Reads target layer files (or `--layer <L>` scope). Global mode (`--contracts-all`) collects all `contracts/*` signatures and unit `manifest.yaml` definitions.
   2. **Contract Ingestion:** Ingests types and signatures from `contracts/<dep>/*` (and declared `reachability.external_roots` aliases) per `manifest.yaml` `depends_on`. Foreign domain implementation files are never read.
   3. **Tier Fallbacks & Pagination:** Strips unreferenced exported symbols (Tier B), then strips private implementations (Tier C). When output exceeds `12,000` tokens, emits deterministic pagination cursor.
 * **Syntax-Preserving Stripping & Context Self-Validation:** Tier C replaces function bodies with AST-valid no-op sentinels per language. Before returning context to the agent, the packer compiles the stripped slice in-memory. If stripping unreferenced symbols induces syntax or type errors in the target slice, it automatically rolls back to Tier B to guarantee semantic integrity.
@@ -1006,9 +918,8 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 ### 6.1 The 7-Stage Fail-Fast Pipeline (`apps/cli`)
 Implements `[WP §8.3]`. Execution short-circuits immediately after the first stage producing `Severity::Error` (bypassed only via `--no-fail-fast`). **Regardless of early exit, `apps/cli` MUST emit the `CheckStateFooter` (`§3.4`) and flush `TraceSpan`/`AuditEvent` telemetry (`§6.5`) before terminating.**
 When `--scope` is omitted, validation runs globally across all workspace units, verifying each file strictly against its unit's declared current phase and formatting output as a paginated Phase HUD.
-On a passing run (`Exit 0`), local `lasagna check` atomically refreshes `REPO_MAP.md` if the snapshot hash changed (kernel-exempt from `--scope` containment); `lasagna ci` / `--strict` asserts `REPO_MAP.md` byte-parity and fails (`Exit 1`) on drift without writing to disk.
-Pre-pipeline **Layer 0 (`<2ms`)** verifies `.lasagna/**`, `lasagna.yaml`, and `lasagna.lock` git/checksum integrity before reading `.lasagna/plugins.idx` or `.lasagna/cache/*`, and enforces strict allocation bounds on `bincode` deserialization.
-Pre-pipeline **Layer 0 (`<2ms`)** asserts zero uncommitted or unauthorized modifications exist across containment.hard_control_locks (including .lasagna/**, lasagna.yaml, lasagna.lock, REPO_MAP.md, AGENTS.md, **/AGENT.md, and all **/manifest.yaml files) against the immutable branch head anchor. Any violation immediately aborts with Exit 6 (HARD_LOCK_TAMPER).
+On a passing run (`Exit 0`), local `lasagna check` atomically refreshes `REPO_MAP.md` and syncs harnesses (unless `--no-sync`) if the snapshot hash changed; `lasagna check --strict` asserts `REPO_MAP.md` byte-parity and fails (`Exit 1`) on drift without writing to disk.
+Pre-pipeline **Layer 0 (`<2ms`)** verifies `.lasagna/**` and `containment.hard_control_locks` (`lasagna.yaml`, `lasagna.lock`, `REPO_MAP.md`, `AGENTS.md`, `**/AGENT.md`, `**/manifest.yaml`) against the branch head anchor (aborting with Exit 6 `HARD_LOCK_TAMPER` on tamper) before reading `.lasagna/plugins.idx` or `.lasagna/cache/*`, and enforces strict allocation bounds on `bincode` deserialization.
 
 **Report sink write** occurs after the highest-priority exit code is finalized (`§9.3`) and before process termination. Serialization follows `--format`; destination follows `--output`; both are orthogonal. Writes are atomic (`tmp → fsync → rename`) unless `reporting.atomic_write: false`. Pagination is bypassed for file sinks and `sarif` per `§4.0.2`. The `CheckStateFooter` is emitted on **every** exit path (`§6.1` invariant) — to stderr when a file sink is active.
 
@@ -1053,34 +964,29 @@ When `--scope` is omitted, validation runs globally across all workspace units (
 * **Incremental Cache Key Invalidation:** The cache key formula incorporates `blake3(.lasagna/baseline.json)`. Modifying, ratcheting, or clearing baselined debt immediately invalidates cached verification states for affected units.
 * **Compiled Lifecycle Schema (`.lasagna/cache/lifecycle/<blake3(preset_or_plugin_hash || phase_overrides)>.bin`):** Caches merged `LifecycleSchema` (`preset` + `phase_overrides`) so L1–L3 and L6 read boundary locks, `approval` parity, and AST rules in `<1ms` without spawning plugins.
 * **Worktree Head Anchor:** Evaluates dirty paths strictly against the worktree start commit SHA.
-* **Legacy Baseline Ratchet (`.lasagna/baseline.json`):** Keyed by `(rule_id, file, normalized_ast_hash)`; `baseline init` requires `Signed` approval. `lasagna check` passes baselined errors as debt, failing immediately on net-new violations.
+* **Legacy Baseline Ratchet (`.lasagna/baseline.json`):** Keyed by `(rule_id, file, normalized_ast_hash)`; frozen at `P3+`. `lasagna check` passes baselined errors as debt, failing immediately on net-new violations.
 * **Plugin Command Index (`.lasagna/plugins.idx`):** Pre-parsed registry of external `cmd-*` `CommandSpec` definitions (`§4.2`), keeping core startup under `3ms`.
 * **Map Fingerprint Cache (`.lasagna/cache/repo_map.blake3`):** Avoids rewriting unchanged `REPO_MAP.md` on warm `check` passes.
-* **Audit Ledger, Anchor & Attestations:** `.lasagna/audit/events.jsonl` (append-only BLAKE3 hash-chained store with rotation bridge headers), `.lasagna/audit/head.sig` (OS-keyring or CI-HMAC tip anchor for local corruption detection; out-of-band SIEM stream provides tamper boundary), and `.lasagna/attestations/<domain>[.<slice>]-<phase>.intoto.jsonl` (git-tracked signed SLSA v1.0 provenance bundles protected by Layer 6 `hard_control_locks`).
+* **Audit Log:** `.lasagna/audit/events.jsonl` records lifecycle transitions and pre-sweep diff hashes.
 
 ### 6.4 Affected-Only Graph Pruning
-When `--base <git-ref>` or `--affected` is supplied (default in `lasagna ci` PR mode):
+When `--base <git-ref>` or `--affected` is supplied:
 1. Collect modified paths via `git diff --name-only <base>...HEAD`.
 2. Map paths to seed domains $D_{\text{dirty}}$.
 3. Compute reverse topological closure $D_{\text{affected}}$ across `DomainGraph` (`§3.3`).
 4. Execute L4 compilers and L5 test suites **strictly on $D_{\text{affected}}$**; L1–L3 static invariants and full-workspace `PhaseSpec.quarantine` parity still execute globally (`<50ms` warm).
 
-### 6.5 Granular Observability, Redaction & SIEM Export (`platform/telemetry`)
-Every CLI and MCP invocation emits deterministic `TraceSpan`s and `AuditEvent`s strictly within the governance kernel (preserving zero-runtime production purity):
-
-1. **DAG-Isolated Instrumentation & Verified Actor Binding:** `apps/cli` and `apps/mcp-server` bootstrap `platform/telemetry` (resolving `LASAGNA_OTLP_ENDPOINT` / `LASAGNA_SIEM_SINK`), bind `ActorIdentity` (`key_fingerprint` or `oidc_subject` provenance), and inject `Arc<dyn TelemetrySink>` into `domains/*`. Root invocations inject W3C `traceparent` headers into `stdio` plugin JSON-RPC envelopes and compiler/test subprocess environments, capturing per-layer latency, cache hit/miss ratios, BPE pack tier degradations, `wasmtime` fuel consumption, and peak RSS.
-2. **Mandatory Pre-Export Redaction:** `platform/telemetry` executes a pure `Redactor` over all exported `Diagnostic` messages, CLI arguments, and code snippets—scrubbing values matching *all* workspace `owns_env` keys, deterministic secret patterns (DSNs, private keys, AWS/GitHub/JWT/Bearer tokens), and non-exempt string literals/headers exceeding `telemetry.redaction.entropy_threshold` (never scrubbing `symbol_ident`, `rule_id`, `trace_id`, or `pinned_abi_hash`) prior to disk write or network flush.
-3. **Enterprise Standard Mapping:**
-   * **OCSF (`ocsf-jsonl`) / CEF / RFC 5424 Syslog:** Maps findings to OCSF `2004`, containment sweeps to `1001`, and phase promotions to `3002`. Active inline pragmas (`// lasagna-ignore`) emit explicit `PragmaOverride` risk-acceptance events.
-   * **SARIF 2.1.0:** Populates `tool.driver.taxa` with `CWE`, `SOC2`, and `ISO27001` rule mappings for compliance dashboards.
-4. **Phase-Bound Fail-Closed Audit Escalation:** Standard runs buffer audit events locally (`fail_closed: false`) during local development phases (`P0–P4`). From phase `P5` through `P7`, audit delivery to configured sinks becomes strictly fail-closed (`fail_closed: true`), unless `--offline` is passed, terminating the CLI immediately with Exit 7 if SIEM/OTLP delivery fails while online.
+### 6.5 Local Observability, SARIF & Audit Hook (`platform/telemetry`)
+1. **Span Timing & Trace Injection:** `apps/cli` and `apps/mcp-server` inject `Arc<dyn TelemetrySink>` into `domains/*`, recording per-layer latency, cache hit ratios, and BPE pack degradations.
+2. **SARIF 2.1.0:** Populates `tool.driver.taxa` with `CWE`, `SOC2`, and `ISO27001` rule mappings.
+3. **Local Audit Append & Plugin Hooks:** Appends transition and sweep `AuditEvent` records to `.lasagna/audit/events.jsonl`; external SIEM/OTLP pipelines attach through `cmd-*` or lifecycle plugins.
 
 ---
 
-## 7. Plugin-First Architecture, Lifecycle & Dual ABI
+## 7. Plugin-First Architecture, Lifecycle & Stdio ABI
 
 ### 7.1 Microkernel Rule
-The kernel (`domains/pipeline`, `domains/plugin-registry`, `domains/sandbox`, `domains/containment`) contains **zero hardcoded language syntax, lifecycle phase names, or domain rules**. Built-in stacks (`plugins/lang-*`, `plugins/lifecycle-sdd`, `plugins/rule-*`, `plugins/ctx-bpe`, `plugins/sync-harnesses`, `plugins/cmd-scaffolder`) compile statically into `apps/cli` using the **exact same `contracts/plugin-abi` traits** exposed to external WASM and stdio plugins.
+The kernel (`domains/pipeline`, `domains/plugin-registry`, `domains/sandbox`, `domains/containment`) contains **zero hardcoded language syntax, lifecycle phase names, or domain rules**. Built-in stacks (`plugins/lang-*`, `plugins/lifecycle-sdd`, `plugins/rule-*`, `plugins/ctx-bpe`, `plugins/sync-harnesses`, `plugins/cmd-scaffolder`) compile statically into `apps/cli` using the **exact same `contracts/plugin-abi` traits** exposed to external stdio plugins.
 
 ### 7.2 The Six Extension Hooks (`contracts/plugin-abi`)
 
@@ -1096,7 +1002,6 @@ pub struct LanguageGrammar {
 pub enum GrammarSource {
     BuiltIn,                           // Statically linked into lasagna binary
     DynamicLibrary(PathBuf),           // Path to native compiled tree-sitter .so / .dylib
-    WasmBytes(Vec<u8>),                // Compiled tree-sitter .wasm grammar for sandbox runtime
 }
 
 pub trait LanguagePlugin {
@@ -1121,8 +1026,8 @@ pub trait LifecyclePlugin {
     ) -> Result<DemotionPlan, Vec<Diagnostic>>;
     fn on_transitioned(&self, event: TransitionEvent) -> Result<(), PluginErr>;
 }
-pub struct PromoteOpts { pub slice: Option<String>, pub walk: bool, pub approve: bool, pub wave: Option<PhaseId> }
-pub struct DemoteOpts { pub slice: Option<String>, pub mode: DemoteMode, pub reason: String, pub forced: bool }
+pub struct PromoteOpts { pub walk: bool, pub approve: bool, pub wave: Option<PhaseId> }
+pub struct DemoteOpts { pub mode: DemoteMode, pub reason: String, pub forced: bool }
 pub trait ContextPlugin {
     fn serialize(&self, slice: &ContextSlice) -> Result<String, PluginErr>;
 }
@@ -1229,7 +1134,7 @@ All external resources (presets and plugins) resolve via unambiguous, content-ad
 Floating references (`HEAD`, branch names, naked semver tags) are rejected at resolution time (`Exit 7`).
 
 #### Binary Platform Portability Constraint
-Remote stdio plugins (`runtime: stdio`) MUST NOT point to raw Git sources unless pre-built platform binaries are declared via `targets.<os-arch>` with explicit SHA-256 digests. Raw Git URIs without pre-compiled target maps are strictly limited to `runtime: wasm`.
+Remote stdio plugins MUST declare pre-built platform binaries via `targets.<os-arch>` with explicit SHA-256 digests.
 
 #### Cold-Start Preset Scaffolding (`lasagna init`)
 When `--preset <uri>` is supplied to `init`:
@@ -1240,17 +1145,18 @@ When `--preset <uri>` is supplied to `init`:
 #### A. Management Lifecycle (`lasagna plugin`)
 * `add <uri>`: Fetches artifact into `.lasagna/cache/sources/` using git clone (sparse, depth=1) or HTTPS GET → asserts `40-char-sha` and `sha256` payload digest → parses plugin manifest & requested capabilities → prompts capability grant (or flags `--trust`) → updates `lasagna.lock` → refreshes `.lasagna/plugins.idx`.
 * `list` / `update` / `remove`: Inspects lockfile pins, updates checksums, and purges stale `.lasagna/cache/` entries.
+* `fetch [--frozen]`: Pre-downloads and verifies all locked presets and plugins into `.lasagna/cache/sources/`.
 * `doctor`: Verifies lockfile checksums, probes external binaries (`tsc`, `cargo`, etc.) on `$PATH`, and reports ABI mismatches.
-* **Offline Runtime Mandate:** CLI verification pipelines (`check`, `ci`, `promote`, `demote`, `ctx`) forbid all socket syscalls (`net: false`). All remote assets MUST exist in local cache with verified checksums.
+* **Offline Runtime Mandate:** CLI verification pipelines (`check`, `promote`, `demote`, `ctx`) forbid all socket syscalls (`net: false`). All remote assets MUST exist in local cache with verified checksums.
 
 #### B. Runtime Execution Lifecycle (6-State Machine)
 Every active plugin traverses six deterministic states per invocation:
 1. **`DISCOVER`:** Resolve enabled plugins from `lasagna.yaml` + `.lasagna/plugins.idx`.
-2. **`VERIFY`:** Assert binary/WASM SHA-256 against `lasagna.lock` and check `abi_version` SemVer major equality. Mismatch aborts immediately (Exit `7`).
+2. **`VERIFY`:** Assert binary SHA-256 against `lasagna.lock` and check `abi_version` SemVer major equality. Mismatch aborts immediately (Exit `7`).
 3. **`HANDSHAKE`:** Send `InitRequest { repo_root, resolved_config, active_domains }` → receive `PluginManifest { hooks, commands, requested_caps }`.
 4. **`CAPABILITY_SANDBOX`:** Enforce `§7.4` permissions; terminate plugins requesting undeclared or forbidden capabilities.
 5. **`EXECUTE`:** Dispatch batch IR payload (`rule-*`, `lifecycle-*`, `lang-*`) or hand over stdio (`cmd-*`) with W3C `traceparent` under strict execution bounds.
-6. **`TEARDOWN`:** Issue `shutdown` signal / drop `wasmtime::Store`, emit `sandbox.plugin_exec` telemetry (`wasm_fuel_used`, `mem_mb`, `cap_denied`), and `SIGKILL` lingering child processes after `10s` default timeout.
+6. **`TEARDOWN`:** Issue `shutdown` signal, record execution duration, and `SIGKILL` lingering child processes after `10s` default timeout.
 
 ### 7.4 Default-Deny Capability Model
 Plugins carry zero implicit OS privileges. Permissions are granted strictly per hook class in `lasagna.lock`:
@@ -1263,9 +1169,8 @@ Plugins carry zero implicit OS privileges. Permissions are granted strictly per 
 | `lifecycle-*` | Workspace + Git RO | **Denied** | Test/bench tools (declared) | **Denied** |
 | `sync-*`, `cmd-*` | Workspace only | Declared target paths only | Declared only | Explicit opt-in |
 
-### 7.5 Dual Execution Protocol
-* **Fast Path — WASM / WASI (`wasmtime`):** Used by `rule-*`, `ctx-*`, `lifecycle-*` (`describe` / `evaluate_domain`), and custom AST queries. Plugins receive linear-memory `bincode`/JSON `ParsedModule[]` batches under a deterministic fuel limit (default `10_000_000` instructions) to prevent infinite loops.
-* **Heavy Path — Batch JSON-RPC over Stdio:** External executables (`lasagna-plugin-<name>`) for `lang-*`, `lifecycle-*` (external test/bench gates), `sync-*`, and `cmd-*` communicate via newline-delimited JSON-RPC 2.0 on `stdin`/`stdout`. **Single-spawn batching:** CLI sends all target modules in **one batch request** per invocation—spawning one process per file is forbidden.
+### 7.5 Batch Execution Protocol
+* **Batch JSON-RPC over Stdio:** External executables (`lasagna-plugin-<name>`) communicate via newline-delimited JSON-RPC 2.0 on `stdin`/`stdout`. **Single-spawn batching:** CLI sends all target modules in **one batch request** per invocation—spawning one process per file is forbidden.
 
 ---
 
@@ -1281,12 +1186,12 @@ Enforces scope bounds across all workspace mutations regardless of mutation sour
 3. Asserts zero untracked or newly added files exist under any glob registered in `topology.legacy_paths`. Any additions trigger `LEGACY_EXPANSION_FORBIDDEN` (Exit 1).
 4. Validates every dirty file against the active `PhaseSpec.write_rules` for that file's owning unit.
    - **Kernel Stamp Exemption:** `REPO_MAP.md` is exempt from `--scope` rejection if its working-tree BLAKE3 digest matches `.lasagna/cache/repo_map.blake3` produced during the active execution.
-5. Fails immediately if any file in `containment.hard_control_locks` (`lasagna.yaml`, `lasagna.lock`, `**/manifest.yaml`, build manifests, non-fenced `AGENTS.md`/`AGENT.md`) is modified outside kernel transactions (`promote`, `demote`, `pin`, `plugin`, `sync`). Checked at Layer 0.
+5. Fails immediately if any file in `containment.hard_control_locks` (`lasagna.yaml`, `lasagna.lock`, `**/manifest.yaml`, build manifests, non-fenced `AGENTS.md`/`AGENT.md`) is modified outside kernel transactions (`promote`, `demote`, `contract pin`, `plugin`, `check`). Checked at Layer 0.
 6. Scrubs `env_scrub` variables and resolves `exec` paths strictly to absolute binaries.
 7. Any mutation violating scope or boundary locks triggers Layer 6 exit code `6`; `lasagna sweep` reverts violating paths.
 
-### 8.2 Smart Harness Detector & Fenced Injector (`sync`)
-Implements harness-agnostic sync via `plugins/sync-harnesses` (`[WP §6.5]`):
+### 8.2 Smart Harness Detector & Fenced Injector
+Automatically invoked by `init`, `domain add`, `promote`, `demote`, and `check` via `plugins/sync-harnesses` (`[WP §6.5]`):
 1. Scans repo root for known harness files: `AGENTS.md`, plus `sync-*` plugin targets (`§7.2`).
 2. Renders a compact `<400`-token summary of `REPO_MAP.md`, active phase matrix, and mandatory `lasagna check` protocol.
 3. Replaces text **strictly inside** `<!-- lasagna:begin -->` ... `<!-- lasagna:end -->` markers. If a detected file lacks markers, appends the fenced block at EOF. **Never overwrites user-authored instructions outside the fence.**
@@ -1295,16 +1200,16 @@ Implements harness-agnostic sync via `plugins/sync-harnesses` (`[WP §6.5]`):
 * **Branch-Safe Phase Anchors:** `promote` records `phase_anchors.<PhaseId>: <git_HEAD_sha>` directly inside `domains/<dom>/manifest.yaml` before bumping `phase`, eliminating cross-branch global tag collisions.
 * **Demotion Mechanics:**
   * `demote <dom> <target> --reason <text> --soft [--cascade]`: Enforces `max(current_phase.approval, target_phase.approval)`, propagates transitive revocation approvals when `--cascade` affects downstream `Signed` domains, sets domain phase to target, revokes downstream cutover readiness and `apps/*` production mount eligibility, leaving intra-domain implementations intact for continuous iteration.
-  * `demote <dom> <target> --reason <text> --restore [--force]`: Enforces `max(current_phase.approval, target_phase.approval)`, verifies clean working tree under `domains/<dom>/` (unless `--force`), snapshots `pre_restore_diff_hash` + `ArtifactRef` hashes into `AuditEvent` (`ocsf_class_uid: 1001` + `3002`), reads `phase_anchors.<target>` SHA from `manifest.yaml`, executes `git checkout <sha> -- domains/<dom>/` excluding `manifest.yaml` while restoring/quarantining linked `contracts/<dom>/` and `apps/*` mounts per `DemotionPlan`, and writes the updated `manifest.yaml` post-checkout.
+  * `demote <dom> <target> --reason <text> --restore [--force]`: Enforces `max(current_phase.approval, target_phase.approval)`, verifies clean working tree under `domains/<dom>/` (unless `--force`), snapshots `pre_restore_diff_hash` + `ArtifactRef` hashes into `AuditEvent`, reads `phase_anchors.<target>` SHA from `manifest.yaml`, executes `git checkout <sha> -- domains/<dom>/` excluding `manifest.yaml` while restoring/quarantining linked `contracts/<dom>/` and `apps/*` mounts per `DemotionPlan`, and writes the updated `manifest.yaml` post-checkout.
 * **Non-Destructive Quarantine Sweeper (`sweep`):** Inspects working tree diffs against the base commit SHA. Captures `pre_blake3` hashes and moves violating, untracked, or out-of-scope files atomically into `.lasagna/quarantine/<timestamp>/` rather than deleting or hard-reverting them. Emits an audit event containing the quarantine manifest; files can be inspected or restored via `lasagna sweep --restore <quarantine-id>`.
 * **Legacy Freeze Enforcement:** `sweep` unconditionally purges from the working tree (quarantining per the non-destructive policy above) any untracked or newly staged files located inside `topology.legacy_paths`.
 
 ### 8.4 Tree-Sitter Pool & Compiler Delegate Adapters
-* **Native Grammar & Query Pool:** `domains/pipeline` compiles `tree-sitter` natively and executes `LanguageGrammar` (`.wasm` grammars + `.scm` S-expression queries) across Rayon thread-local parsers; `LanguagePlugin::resolve_imports` maps `RawImport`s post-cache.
+* **Native Grammar & Query Pool:** `domains/pipeline` compiles `tree-sitter` natively and executes `LanguageGrammar` (native grammars + `.scm` S-expression queries) across Rayon thread-local parsers; `LanguagePlugin::resolve_imports` maps `RawImport`s post-cache.
 * **Normalized Compiler Parsers:** Thin adapters execute `CompilerSpec` directly via OS `Command::new(&spec.program).args(&spec.args)` with injected `spec.env` (`isolation_env`). Shell invocation (`sh -c`, `bash -c`) is strictly forbidden.
 
 ### 8.5 Scaffolder Template Engine (`plugins/cmd-scaffolder`)
-Embeds `minijinja` blueprints via `include_dir!` (`ts-api`, `rust-workspace`, `go-service`, `python-worker`) plus built-in lifecycle presets (`sdd-8`, `lean-4`, `lib-3`) and supports `lasagna preset create|list|validate` for custom org topology/lifecycle packs. Scaffolded `AGENTS.md` and `AGENT.md` templates emit the mandatory `## Negative Invariants` heading. Generated output contains **zero references or dependencies** on `lasagna` (`[WP §8.1]`).
+Embeds `minijinja` blueprints via `include_dir!` (`ts-api`, `rust-workspace`, `go-service`, `python-worker`) plus built-in lifecycle presets (`sdd-5`, `lean-4`, `lib-3`) and supports `lasagna preset list|validate|add|update` for custom org topology/lifecycle packs. Scaffolded `AGENTS.md` and `AGENT.md` templates emit the mandatory `## Negative Invariants` heading. Generated output contains **zero references or dependencies** on `lasagna` (`[WP §8.1]`).
 
 ### 8.6 Brownfield Onboarding & TTY Protocol (`apps/cli` & `plugins/cmd-scaffolder`)
 * **Interactive Terminal Split-Pane (`apps/cli`):** On bare `lasagna init` with TTY, launches `crossterm`/`ratatui` UI displaying live repo tree preview, detected workspace crates, and preset selection. Non-TTY or `--yes` executes headless.
@@ -1316,7 +1221,7 @@ The `init` backend operates as an atomic two-phase commit (2PC) pipeline inside 
 1. **Workspace Inspection & Auto-Sniff (<15 ms):**
    - Traverses workspace roots using parallel `ignore::WalkBuilder`.
    - Inspects existing manifests (`Cargo.toml#workspace.members`, `pnpm-workspace.yaml`, `package.json#workspaces`, `go.work`).
-   - Classifies existing directories into `auxiliary_paths` (`docs/`, `.github/`, `scripts/`, `examples/`), `legacy_paths` (`src/`, `legacy/`), and `unit_roots` (`crates/*`, `packages/*`, `domains/*`).
+   - Classifies existing directories into `root_allowlist` (`docs/**`, `.github/**`, `scripts/**`, `examples/**`), `legacy_paths` (`src/`, `legacy/`), and `unit_roots` (`crates/*`, `packages/*`, `domains/*`).
    - Sniffs existing AI harnesses (`AGENTS.md`).
 
 2. **Preset Fetch & Lock Pinning:**
@@ -1325,9 +1230,9 @@ The `init` backend operates as an atomic two-phase commit (2PC) pipeline inside 
    - Staged write: Prepares `lasagna.lock` pinning resolved preset digest and builtin plugin capabilities.
 
 3. **Manifest & Topology Synthesis:**
-   - Synthesizes `lasagna.yaml` containing resolved `unit_roots`, `auxiliary_paths`, `legacy_paths`, and `production_unit_kinds: [app, contract]`.
-   - **Adopted Units:** Synthesizes `manifest.yaml` inside existing unit folders, stamped at `phase: P6` (if wired in app/entrypoint) or `P5` (if standalone domain), populating `phase_anchors.<phase>: <git_HEAD_sha>`.
-   - **New Batch Units:** If `--add-domain <ids>...` is passed, scaffolds initial `P0` skeletons (`manifest.yaml`, `AGENT.md` with `## Negative Invariants`) atomically.
+   - Synthesizes `lasagna.yaml` containing resolved `unit_roots`, `root_allowlist`, `legacy_paths`, and `production_unit_kinds: [app, contract]`.
+   - **Adopted Units:** Synthesizes `manifest.yaml` inside existing unit folders, stamped at `phase: P4` (if wired in app/entrypoint) or `P3` (if standalone domain), populating `phase_anchors.<phase>: <git_HEAD_sha>`.
+   - **New Batch Units:** If `--domain <ids>...` is passed, scaffolds initial `P0` skeletons (`manifest.yaml`, `AGENT.md` with `## Negative Invariants`) atomically.
 
 4. **Day-1 Baseline Ratchet Generation:**
    - Invokes Layer 1–Layer 3 AST static passes in-memory across all adopted units.
@@ -1346,7 +1251,7 @@ The `init` backend operates as an atomic two-phase commit (2PC) pipeline inside 
    - On any I/O or validation failure, purges `.lasagna/tmp/init/`, restores git status to pre-init state, and exits with code `1`.
 
 7. **Ledger Audit & Smoke Verification:**
-   - Appends `AuditEvent { category: ToolingMutation, action: "init", forced: false }` to `.lasagna/audit/events.jsonl` and updates `.lasagna/audit/head.sig`.
+   - Appends `AuditEvent { category: ToolingMutation, forced: false }` to `.lasagna/audit/events.jsonl`.
    - Immediately invokes `domains/pipeline::run_check(Scope::Global)`.
    - Emits passing Day-1 Check HUD with zero errors, baselined debt summary, and terminates with Exit `0`.
 
@@ -1355,28 +1260,24 @@ The `init` backend operates as an atomic two-phase commit (2PC) pipeline inside 
 ## 9. Lifecycle Orchestration (`plugins/lifecycle-sdd`), CI & Exit Contract
 
 ### 9.1 Built-in Top-Down Progressive Stubbing (`plugins/lifecycle-sdd`)
-Emits canonical `P0–P7` bounds enforcing spatial call sequence (`contracts` → `flow` → `core` → `adapters` → `apps`):
+Emits canonical `P0–P4` bounds enforcing spatial call sequence (`contracts` → `flow` → `core` → `adapters` → `apps`):
 
 | Phase | Approval | Boundary Locks & Domain Mutability | Enforced `AstRuleKind` & Lexical Rules | Quarantine / `apps/*` | L4 Compiler & L5 Test Gates |
 |---|---|---|---|---|---|
-| **`P-Spike`** | `Auto` | Boundaries unlocked; domain internal writable | Zero AST rules; rapid exploratory discovery | Upstream N/A; `apps/*` `Forbidden` | L1–L2 only |
 | **`P0`** | `Auto` | `contracts/*` locked; domain internal locked (metadata only) | Acyclic `depends_on`; unique namespace declarations; zero code; no compat shims | Upstream N/A; `apps/*` `Forbidden` | L1–L2 only |
 | **`P1`** | `Signed` | `contracts/<dom>/*` writable; domain internal locked | `NoFunctionBodies`, `NoBranchingOrDefaults`, `NoUntypedEscapeHatches`, `NoLossyPrimitives` | Upstream $\ge P1$; `apps/*` `Forbidden` | L4 typechecks `contracts/` |
-| **`P2`** | `Auto` | `contracts/*` additive; domain internal writable | `StubOnlyWithSentinel`, `MaxStubsPerFile(5)`, `NoSilentSlop`, `RequireDeterministicTests` | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.smoke.*` |
-| **`P3`** | `Auto` | `contracts/*` locked; domain internal writable | `flow/`: `ZeroStubs`, purity checks, `NoErrorErasure`, `NoIoInLoops`; `core/`: frozen stubs | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.flow.*` on fakes |
-| **`P4`** | `Auto` | `contracts/*` locked; domain internal writable | `core/`: `ZeroStubs`, `RequirePureValueSignatures`, `PureOnly`, `NoPrematureCaching`, `NoLossyPrimitives`; freeze baseline | Upstream $\ge P1$; `apps/*` `Dev/Flagged` | L4 full build; L5 runs `*.unit.*` + `*.prop.*` |
-| **`P5`** | `Auto` | `contracts/*` locked; domain internal writable | `ports/`: `RequireMinPortImplementations(2)`; `adapters/`: `EnforceNamespaceOwnership`, bounded I/O, idempotent mutations | Upstream $\ge P4$; `apps/*` `Staging` | L4 full build; L5 behavioral suites |
-| **`P6`** | `Signed` | `contracts/*` locked; domain internal writable; `apps/*` prod mount | `apps/*`: composition wiring only; domain: `RequireReachabilityBfs`, `RequirePinnedDependencies`, expand/contract DDL | Upstream $\ge P5$; `apps/*` `Production` | L4 full build; L5 full E2E suite |
-| **`P7`** | `Signed` | `contracts/*` & release lockfiles locked; domain internal writable | `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `ZeroPragmas`, `ZeroPhantomOwnership`, `StrictSingleFileDir` | Upstream $\ge P6$; `apps/*` `Production` | L4 `--strict`; L5 bench + SLSA |
+| **`P2`** | `Auto` | `contracts/*` additive; domain internal writable | `flow/`: `ZeroStubs`, `MaxCognitiveComplexity(8)`, `NoErrorErasure`, `NoIoInLoops`; `core/`: `StubOnlyWithSentinel`, `MaxStubsPerFile(5)`, `NoSilentSlop`, `RequireDeterministicTests` | Upstream $\ge P1$; `apps/*` `DevFlagged` | L4 full build; L5 runs `*.smoke.*`, `*.flow.*` |
+| **`P3`** | `Auto` | `contracts/*` locked; domain internal writable | `flow/**\|core/**\|adapters/**`: `ZeroStubs`; `core/`: `PureOnly`, `RequirePureValueSignatures`, `NoPrematureCaching`, `NoLossyPrimitives`; `ports/`: `RequireMinPortImplementations(2)`; `adapters/`: `EnforceNamespaceOwnership`, bounded I/O, idempotent mutations; `FreezeBaseline` | Upstream $\ge P3$; `apps/*` `Staging` | L4 full build; L5 runs `*.unit.*`, `*.prop.*`, `*.integration.*` |
+| **`P4`** | `Signed` | `contracts/*` & lockfiles locked; `apps/*` prod mount | `RequireReachabilityBfs`, `RequirePinnedDependencies`, `EnforceExpandAndContractDdl`, `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `ZeroPragmas`, `ZeroPhantomOwnership`, `StrictSingleFileDir` | Upstream $\ge P4$; `apps/*` `Production` | L4 `--strict`; L5 runs `["*"]` |
 
 ### 9.2 Transactional `promote` / `demote` Flow
 1. Acquire OS-kernel `flock` / `LockFileEx` on `.lasagna/.lock` (auto-releases on `SIGKILL`).
-2. Load active `LifecyclePlugin`; invoke `plan_promote` (enforces `PhaseSpec.allowed_next`, `approval` policy, and `slice_target <= manifest.phase`, else `SLICE_EXCEEDS_DOMAIN_PHASE` Exit `2`) or `plan_demote` (clamping/quarantining any `slices` above `target` on domain-wide demotion).
+2. Load active `LifecyclePlugin`; invoke `plan_promote` (enforces `PhaseSpec.allowed_next` and `approval` policy) or `plan_demote`.
 3. Execute all target-phase verification layers, `target_phase >= until` pragma expiries, target quarantine floors, and test globs returned in `TransitionPlan` / `DemotionPlan`. Abort on any diagnostic.
-4. For `ApprovalPolicy::Signed` promotions, assert `--sign` or detached `--sig <path>`. Verify signature against `.lasagna/allowed_signers` via `ssh-keygen -Y verify` or CI OIDC token. Stage `AttestationBundle` in `.lasagna/tmp/`.
-5. For `demote --restore`, compute `pre_restore_diff_hash` and pre-checkout `ArtifactRef`s before running `git checkout` (scoped to `slices.<id>.paths` when `--slice` is active). Record `phase_anchors.<current_phase>: <HEAD_sha>` (or `slices.<id>.phase_anchors.<current_phase>`) inside `manifest.yaml` and update target `phase`.
-6. Atomically write updated `domains/<dom>/manifest.yaml` (`write temp -> fsync -> rename`), emit `LifecycleTransition` (`Promote | DemoteSoft | DemoteRestore`) `AuditEvent`, and synchronously flush remote SIEM/OTLP.
-7. Regenerate `REPO_MAP.md` atomically, run `lasagna sync`, invoke `LifecyclePlugin::on_transitioned`, and atomically promote staged attestations from `.lasagna/tmp/` to `.lasagna/attestations/<domain>-<phase>.intoto.jsonl`. Restore original `manifest.yaml` and purge `.lasagna/tmp/` on failure before releasing the OS lock.
+4. For `ApprovalPolicy::Signed` promotions, assert `--sign` or detached `--sig <path>`. Verify signature against `.lasagna/allowed_signers` via `ssh-keygen -Y verify`.
+5. For `demote --restore`, compute `pre_restore_diff_hash` and pre-checkout `ArtifactRef`s before running `git checkout`. Record `phase_anchors.<current_phase>: <HEAD_sha>` inside `manifest.yaml` and update target `phase`.
+6. Atomically write updated `domains/<dom>/manifest.yaml` (`write temp -> fsync -> rename`) and append `LifecycleTransition` (`Promote | DemoteSoft | DemoteRestore`) `AuditEvent` to `.lasagna/audit/events.jsonl`.
+7. Regenerate `REPO_MAP.md` atomically, sync harnesses, and invoke `LifecyclePlugin::on_transitioned`. Restore original `manifest.yaml` and purge `.lasagna/tmp/` on failure before releasing the OS lock.
 
 ### 9.3 Deterministic Exit Codes (`0–7`)
 Agents and CI pipelines branch on exact exit codes without scraping prose.
@@ -1384,14 +1285,14 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 
 | Code | Meaning | Primary Subsystem | Priority |
 |---|---|---|---|
-| **`7`** | Plugin / Telemetry Sink / Internal Fault | `plugin-registry` / `sandbox` / `telemetry` | 1 (Highest) |
-| **`6`** | Scope / Git Containment Violation | `containment` / `telemetry` | 2 |
+| **`7`** | Plugin / Sandbox / Lockfile / Disk Fault | `plugin-registry` / `sandbox` / `platform` | 1 (Highest) |
+| **`6`** | Scope / Git Containment Violation | `containment` | 2 |
 | **`3`** | Dependency / Purity / Ast Violation | `rule-dag-purity` / `pipeline` | 3 |
 | | *(Fails: DAG cycles, cross-unit imports, `LEGACY_IMPORT_CONTAGION`, `NoIoInLoops`, `NoExportAliasing`, `NoLossyPrimitives`, `NoPrematureCaching`, `RequireBoundedIo`, `NoUnboundedQueries`, `RequireIdempotentMutations`, `RequireMinPortImplementations`, `NoHighCardinalityLabels`, `NoSqlAliasMasking`, `ABI_PIN_MISMATCH`)* | | |
 | **`2`** | Lifecycle / Contract / Approval Violation | `lifecycle-*` / `containment` | 4 |
-| | *(Fails: breaking contract drift, unverified cutover, missing cryptographic signature, `PROMOTE_REQUIRES_CURRENT_COMPLETE`, `PROMOTE_BLOCKED_BY_TRAILING_SLICE`, `NoPreShipCompatShims`, `NoWireAliases`, `FreezeBaseline`, `EnforceExpandAndContractDdl`)* | | |
+| | *(Fails: breaking contract drift, unverified cutover, missing cryptographic signature, `PROMOTE_REQUIRES_CURRENT_COMPLETE`, `NoPreShipCompatShims`, `NoWireAliases`, `FreezeBaseline`, `EnforceExpandAndContractDdl`)* | | |
 | **`1`** | Spatial Topology / Nominal Type / Manifest Violation | `rule-topology` | 5 |
-| | *(Fails: illegal depth, invalid YAML, `LEGACY_EXPANSION_FORBIDDEN`, `UNMAPPED_FILE_ERROR`, `SLICE_FORBIDDEN_IN_FULL_DOMAIN`, `SLICE_IN_LOCKED_LAYER`, `ZERO_LOC_FILE_FORBIDDEN`, `NoTransparentTypeAliases`, `RequirePinnedDependencies`, `ZeroPhantomOwnership`, `StrictSingleFileDir`)* | | |
+| | *(Fails: illegal depth, invalid YAML, `LEGACY_EXPANSION_FORBIDDEN`, `UNMAPPED_FILE_ERROR`, `ZERO_LOC_FILE_FORBIDDEN`, `NoTransparentTypeAliases`, `RequirePinnedDependencies`, `ZeroPhantomOwnership`, `StrictSingleFileDir`)* | | |
 | **`5`** | Compiler / Test / Zombie Failure | `lang-*` / `rule-dag-purity` | 6 |
 | | *(Fails: compiler delegate errors, red contract tests, `RequireDeterministicTests`, `NoSharedMutableTestState`, orphan zombie files)* | | |
 | **`4`** | Token Budget / Stub Ceiling / Slop / Debug Noise | `ctx-bpe` / `pipeline` | 7 |
@@ -1421,9 +1322,9 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 ## 10. Testing, Benchmarking & Self-Hosting Strategy
 
 ### 10.1 Test Pyramid
-* **Pure Unit & Property Tests (`domains/*/tests/`, `plugins/*/tests/`):** `proptest` fuzzing `rule-dag-purity` against randomized cyclic/acyclic graphs, `forbidden_targets` + `except:` overrides, `semantic_drift` fuzzy/synonym collisions, `rule-topology` path traversal, `file_limits`, `warn_threshold`, `LifecycleSchema` rule evaluation, and `plugins/lifecycle-sdd` `P0–P7` transition invariants without touching disk.
-* **Golden Snapshot Tests (`insta`):** Byte-exact snapshot assertions for `--format agent-json`, `CheckStateFooter` (`§3.4`), OCSF/SARIF 2.1.0 outputs, `Redactor` secret scrubbing, `ctx` stripped outputs, and fenced `sync` mutations.
-* **Ephemeral Git Harness:** Integration suite creating temporary Git repositories via `tempfile` to verify `check` auto-refresh/CI parity of `REPO_MAP.md`, `external_roots` sibling contract verification, `preset create|validate`, `promote`, `demote --cascade`, `demote --restore` pre-checkout diff hashing and `max(current, target)` approval gating, `contract-diff`, worktree `sweep` pre-revert hashing, BLAKE3 + `head.sig` audit chain tamper detection, `in-toto` signature rejection, behavioral contract test suites, and plugin timeout recovery end-to-end.
+* **Pure Unit & Property Tests (`domains/*/tests/`, `plugins/*/tests/`):** `proptest` fuzzing `rule-dag-purity` against randomized cyclic/acyclic graphs, `forbidden_targets` + `except:` overrides, `semantic_drift` fuzzy/synonym collisions, `rule-topology` path traversal, `file_limits`, `warn_threshold`, `LifecycleSchema` rule evaluation, and `plugins/lifecycle-sdd` `P0–P4` transition invariants without touching disk.
+* **Golden Snapshot Tests (`insta`):** Byte-exact snapshot assertions for `--format agent-json`, `CheckStateFooter` (`§3.4`), SARIF 2.1.0 outputs, `ctx` stripped outputs, and fenced `sync-harnesses` mutations.
+* **Ephemeral Git Harness:** Integration suite creating temporary Git repositories via `tempfile` to verify `check` auto-refresh/`--strict` parity of `REPO_MAP.md`, `external_roots` sibling contract verification, `preset list|validate`, `promote`, `demote --cascade`, `demote --restore` pre-checkout diff hashing and `max(current, target)` approval gating, `contract diff`, worktree `sweep` pre-revert hashing, `.lasagna/allowed_signers` verification, behavioral contract test suites, and plugin timeout recovery end-to-end.
 
 ### 10.2 Latency Benchmark Suite
 Automated `criterion` benchmarks run against synthetic `10k`, `50k`, and `100k` LOC polyglot workspaces in CI. Any regression violating `50k LOC AST pass < 250 ms` (`§0.2`) blocks release tagging.
@@ -1431,7 +1332,7 @@ Automated `criterion` benchmarks run against synthetic `10k`, `50k`, and `100k` 
 ### 10.3 Self-Hosting CI Gate
 `lasagna-cli` eats its own dogfood on every commit:
 1. Build `./target/release/lasagna` from workspace source.
-2. Execute `./target/release/lasagna check --strict` and `./target/release/lasagna ci --strict` against `lasagna-cli`'s own repository tree (`§2`).
+2. Execute `./target/release/lasagna check --strict` against `lasagna-cli`'s own repository tree (`§2`).
 3. Verify `cargo tree` across `apps/cli`, `domains/*`, and `plugins/*` confirms zero cross-domain and zero cross-plugin crate dependencies (`§2.2`).
 
 ---

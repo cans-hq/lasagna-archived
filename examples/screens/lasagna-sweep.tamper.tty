@@ -13,8 +13,8 @@
   OUT_OF_SCOPE (x3)    domains/billing/core/*.rs            (3 files)    stashed → restored HEAD
 
   ✔ Quarantined evidence → .lasagna/quarantine/q_20261123_9f2b/
-  ✔ Appended high-severity AuditEvent (ocsf:1001 · TamperRevert) → events.jsonl + head.sig
+  ✔ Appended high-severity AuditEvent (TamperRevert) → .lasagna/audit/events.jsonl
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 6 · Hard-Lock Tamper Reverted · Next: `lasagna audit verify` | `lasagna check`
+ EXIT 6 · Hard-Lock Tamper Reverted · Next: `lasagna check`
 ════════════════════════════════════════════════════════════════════════════════════════════

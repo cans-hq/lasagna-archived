@@ -13,7 +13,7 @@
 ### 0.1 Definition
 **LASAGNA** (*Layered Agentic System Architecture*) is a zero-runtime software architecture and development protocol designed natively for **multi-agent AI engineering**, **Contract-Driven Development**, and **monorepo-first** scalability. It unifies three orthogonal axes:
 1. **Spatial:** Vertical Domain Slicing × Horizontal Responsibility Layers.
-2. **Temporal:** Dual-Mode Progressive Stubbing & Cutover Gates (`P0–P7`): Global Scaffolding Waves (`P0–P2`), Independent Vertical Domain Convergence (`P3–P5`), and Production System Composition (`P6–P7`).
+2. **Temporal:** Dual-Mode Progressive Stubbing & Cutover Gates (`P0–P4`): Global Scaffolding Waves (`P0–P2`), Independent Vertical Domain Convergence (`P3`), and Production System Composition (`P4`).
 3. **Behavioral:** Functional Core, Imperative Shell, Worktree-Fenced Execution, and Phase-Aware Sweeping.
 
 ### 0.2 The Paradigm Shift
@@ -70,7 +70,7 @@ The key words **MUST**, **MUST NOT**, **REQUIRED**, and **SHOULD** in this speci
    Every scope-aware command MUST default to `global` scope when `--scope` is omitted (§4.0.1 of the CLI spec). Every report-emitting command MUST support `--output` for file-sink capture, atomically written under `reporting.output_dir` by default. Shell redirection MUST NOT be the only path to a machine-readable artifact — governance requires first-class sinks, not `> report.json` folklore.
 
 7. **Footer Invariant**  
-   `lasagna check` and `lasagna ci` MUST emit a `CheckStateFooter` on every exit path, regardless of `--output` or `--format`. Suppressing the footer is unrepresentable in the type system (`StateFooterSink` has no `None` variant) and rejected at config parse (L1) when expressed as YAML. This preserves the agent-facing contract even when the human-facing report lands in a file.
+   `lasagna check` MUST emit a `CheckStateFooter` on every exit path, regardless of `--output` or `--format`. Suppressing the footer is unrepresentable in the type system (`StateFooterSink` has no `None` variant) and rejected at config parse (L1) when expressed as YAML. This preserves the agent-facing contract even when the human-facing report lands in a file.
 
 8. **Orthogonal Axes**  
    Scope (what), pruning (which), format (how), sink (where), and pagination (window) are independent axes. No axis MAY imply another: `--base` MUST NOT narrow scope; `--format sarif` MUST NOT disable the footer; `--output <file>` MUST NOT change the exit-code precedence ladder.
@@ -104,7 +104,7 @@ To prevent architectural decay, the following patterns are unconditionally forbi
 * **NO SQL Table Alias Masking:** Persistence queries in `adapters/` **MUST NOT** use SQL table aliases to obscure, multiplex, or bypass declared `owns_tables` boundaries.
 * **NO Pre-Ship Compatibility Shims:** Code MUST NOT contain backward-compatibility layers, field alias adapters, deprecation annotations, or versioned path redirects (`_v1`/`_v2`) when scheduled by `NoPreShipCompatShims`.
 * **NO Premature Caching or Concurrency Optimization:** In-memory caches, background batch workers, and mutex locks MUST NOT exist while `NoPrematureCaching` is enforced.
-* **NO Speculative Port Interfaces:** Port interfaces in `ports/` MUST NOT exist without at least two concrete adapter implementations (fakes excluded) under `RequireMinPortImplementations` (enforced at P5+).
+* **NO Speculative Port Interfaces:** Port interfaces in `ports/` MUST NOT exist without at least two concrete adapter implementations (fakes excluded) under `RequireMinPortImplementations` (enforced at P3+).
 * **NO Error Type Erasure:** Domain workflows MUST NOT erase error types using generic strings, `anyhow::Error`, or untyped exceptions under `NoErrorErasure`.
 * **NO Unbounded I/O, Queries, or Payloads:** Adapters MUST NOT execute HTTP/RPC requests without hard timeouts, query SQL without `LIMIT` clauses, or accept unmetered payloads under `RequireBoundedIo` and `NoUnboundedQueries`.
 * **NO Lossy Domain Primitives:** Financial amounts, exchange rates, and quantities MUST NOT use floating-point types (`f32`/`f64`/`float`). Entity keys MUST NOT use primitive strings under `NoLossyPrimitives`.
@@ -116,13 +116,13 @@ To prevent architectural decay, the following patterns are unconditionally forbi
 * **NO Shared Mutable State in Tests:** Test suites MUST NOT share mutable static state, global singletons, or unisolated database records across test cases under `NoSharedMutableTestState`.
 * **NO Destructive Schema DDL Post-Cutover:** Database migrations MUST NOT execute destructive drops, renames, or narrowing type modifications in a single step when `EnforceExpandAndContractDdl` is active.
 * **NO Mutable Remote Dependencies:** Plugins and presets sourced from remote repositories MUST be pinned to immutable commit SHAs or cryptographic digests. Dynamic URLs (`latest`, `main`) are strictly banned.
-* **NO Verification-Time Network Operations:** Architectural validation (`check`, `ci`) MUST execute entirely offline. Network fetches are restricted strictly to explicit fetch/install commands (`lasagna fetch`, `lasagna plugin add`, `lasagna preset add`). CI environments MUST prime caches using `lasagna fetch` prior to running offline verification.
+* **NO Verification-Time Network Operations:** Architectural validation (`check`) MUST execute entirely offline. Network fetches are restricted strictly to explicit fetch/install commands (`lasagna plugin fetch`, `lasagna plugin add`, `lasagna preset add`). CI environments MUST prime caches using `lasagna plugin fetch --frozen` prior to running offline verification.
 * **NO Global Mutable State, `unsafe`, or Dynamic Eval in Core:** `core/` **MUST NOT** contain module-level mutable state (`static mut`, `OnceLock`, package `var`, module `let`), `unsafe`/FFI blocks, or dynamic evaluation (`eval`, `exec`, `importlib`).
 * **NO Impure Inversion in Core:** `core/` functions **MUST NOT** accept impure or state-capturing closures, mutable references to external state, or interface/trait-object ports. Pure iterator transforms (`map`, `filter`) with non-capturing closures are permitted. `core/` processes pure value data only.
 * **NO Expansion of Legacy Strangler Paths:** In brownfield repositories, directories declared under `legacy_paths` MUST NOT accept net-new files. All new functionality MUST be introduced inside governed units.
 * **NO Dumping-Ground Files:** Generic catch-all filenames (`utils.*`, `helpers.*`, `common.*`, `misc.*`, `shared.*`) **MUST NOT** exist inside domains, plugins, or packages.
 * **NO Barrel-File Masking:** Re-export index files (`index.ts`, `__init__.py` re-exports) **SHOULD NOT** obscure direct module paths from `rg`/grep traversal, except as explicit public domain entry points.
-* **NO Unmapped, Tracked-Symlinked, or Orphan Files:** Files outside declared units, declared `auxiliary_paths` (`docs/`, `.github/`), or `legacy_paths`, git-tracked symlinks/hardlinks, or implementations unreferenced by production roots at `P6+` **MUST NOT** persist in the repository. Untracked symlinks generated by package managers in `.gitignore` are excluded from topology enforcement.
+* **NO Unmapped, Tracked-Symlinked, or Orphan Files:** Files outside declared units, declared `root_allowlist` (`docs/**`, `.github/**`), or `legacy_paths`, git-tracked symlinks/hardlinks, or implementations unreferenced by production roots at `P4` **MUST NOT** persist in the repository. Untracked symlinks generated by package managers in `.gitignore` are excluded from topology enforcement.
 * **NO Skipped or Fake-Backed Integration Gates:** Integration and behavioral contract suites MUST NOT contain test-skip directives or import `adapters/fakes/*`.
 * **NO Unverified Cutover:** Units with active stubs, failing suites, or `adapters/fakes/*` bindings MUST NOT promote past readiness gates or mount into `apps/*` production entrypoints.
 * **NO Markdown-Only Governance:** Any architectural invariant that cannot be checked by static analysis, AST inspection, compiler checks, or git-diff rules **MUST NOT** be treated as an enforced constraint.
@@ -152,12 +152,12 @@ repo/
 └── packages/            # Technical Units (Zero-logic primitives & IDLs)
 ```
 
-In brownfield or ecosystem-native repositories (e.g., Cargo `crates/*`, pnpm `packages/*`), physical directory nesting is decoupled from unit classification via `topology.unit_roots`. The co-located `manifest.yaml#kind` tag dictates macro-unit behavioral and DAG rules regardless of folder parentage. Non-code roots (`docs/**`, `.github/**`, `scripts/**`) are declared as `auxiliary_paths` and exempt from Layer 1 unmapped-file violations.
+In brownfield or ecosystem-native repositories (e.g., Cargo `crates/*`, pnpm `packages/*`), physical directory nesting is decoupled from unit classification via `topology.unit_roots`. The co-located `manifest.yaml#kind` tag dictates macro-unit behavioral and DAG rules regardless of folder parentage. Non-code roots (`docs/**`, `.github/**`, `scripts/**`) are declared in `root_allowlist` and exempt from Layer 1 unmapped-file violations.
 
 | Path Category | Mechanical Rule | Write Permitted |
 |---|---|---|
 | **Governed Units** | Full LASAGNA L1–L6 checks per `manifest.yaml` phase schedule. | Controlled by phase schedule. |
-| **`auxiliary_paths`** | Layer 1 unmapped check bypassed; symlinks/hardlinks/secrets checked. | Yes. |
+| **`root_allowlist`** | Layer 1 unmapped check bypassed; symlinks/hardlinks/secrets checked. | Yes. |
 | **`legacy_paths`** | Existing files ratcheted via `baseline.json`; net-new files rejected. | Modifications only. |
 
 | Macro Unit | Ownership Scope | Build & Deploy Autonomy | Business Logic Permitted |
@@ -208,7 +208,7 @@ To enable stateless AI execution without conversational history, control metadat
   depends_on:
     - { contract_id: contracts.identity, pinned_abi_hash: "8f3c91a0..." }
     - { contract_id: contracts.billing, pinned_abi_hash: "2a71d0e8..." }
-  phase: P4
+  phase: P3
   quarantined_fakes: {}
   phase_anchors:
     P1: 9a4f1c2
@@ -216,7 +216,7 @@ To enable stateless AI execution without conversational history, control metadat
 
 ### 3.4 Topology Granularity (Flat vs. Directory)
 Structural topology is explicitly configurable per layer via the 3-tier cascade (`lasagna.yaml` → `manifest.yaml`):
-* **Mass Floors & Layer Ceilings:** Units `< 500` LOC MUST use `flat` layout without `ports/`; `500–800` LOC emit a split recommendation; `> 800` LOC MUST use `dir` layout; units exceeding `max_loc_per_unit` or `max_files_per_layer` trigger mandatory domain partitioning.
+* **Mass Floors & Layer Ceilings:** Units `< 500` LOC MUST use `flat` layout without `ports/`; `500–800` LOC emit a split recommendation; `> 800` LOC MUST use `dir` layout; units exceeding `max_loc_per_unit` or `file_limits` trigger mandatory domain partitioning.
 * **`flat`:** Suffix-scoped files at domain root (`<dom>.flow.ts`, `<dom>.core.ts`, `<dom>.adapter.ts`).
 * **`dir`:** Dedicated layer subdirectories (`flow/*.ts`, `core/*.ts`, `adapters/*.ts`).
 * **Naming, Test Tiers & Macro Defaults:** All macro units (`domain`, `kernel`, `plugin`, `contract`, `app`, `platform`, `package`, `infra`) declare explicit `allowed_layers`, `layout`, `naming` templates, and `test_tiers` globs in `lasagna.yaml`.
@@ -285,83 +285,74 @@ All internal imports MUST satisfy a strict acyclic dependency graph:
 
 ---
 
-## 5. Temporal Taxonomy: Top-Down Progressive Stubbing (`P0–P7`)
+## 5. Temporal Taxonomy: Top-Down Progressive Stubbing (`P0–P4`)
 
 Temporal development strictly follows spatial execution topology (`contracts` → `flow` → `core` → `adapters` → `apps`). Systems compile and link green from day one through explicit loud stubs. Silent fallbacks are mechanically prohibited.
 
 ### 5.0 Temporal Execution Modes
 Temporal development operates under two distinct execution dynamics:
-0. **Exploratory Spike (`P-Spike`):** Optional un-gated branch-scoped phase for rapid prototyping and boundary discovery prior to freezing contracts. Code can be promoted to `P0`/`P1` via `lasagna contract extract`.
-1. **Global Scaffolding Waves (`P0–P2`, `P6`):** Multi-unit or workspace-wide execution (`lasagna promote --wave <phase>`). Agents establish system boundaries, write public contracts (`contracts/*`), instantiate typed skeletons with loud stubs across all domains, and mount dev harnesses in `apps/*`. Individual domain slicing is prohibited during wave promotions.
-2. **Vertical Domain Sprints (`P3–P5`):** Isolated single-domain execution (`--scope <domain>`). Independent agents implement pure core invariants, orchestrate flows, and write concrete adapters without cross-domain interference.
+1. **Global Scaffolding Waves (`P0–P2`, `P4`):** Multi-unit or workspace-wide execution (`lasagna promote --wave <phase>`). Agents establish system boundaries, write public contracts (`contracts/*`), instantiate typed skeletons with `flow/` orchestration and loud stubs, and promote production mounts in `apps/*`.
+2. **Vertical Domain Sprints (`P3`):** Isolated single-domain execution (`--scope <domain>`). Independent agents implement pure core invariants and concrete adapters without cross-domain interference.
 
 ### 5.0.1 Brownfield Strangler Adoption
 Adopting existing codebases into LASAGNA executes under a **Day-1 Green Baseline** contract:
-* Mature working code is stamped directly at **`P5`** (active adapters) or **`P6`** (live production mounts) with commit anchors locked in `phase_anchors`.
+* Mature working code is stamped directly at **`P3`** (active adapters) or **`P4`** (live production mounts) with commit anchors locked in `phase_anchors`.
 * Pre-existing structural or AST violations are automatically snapshotted into `.lasagna/baseline.json` on initialization.
-* Net-new domains are introduced in batch via `lasagna add domain <ids>...`, initiating strictly at `P0`.
+* Net-new domains are introduced in batch via `lasagna domain add <ids>...`, initiating strictly at `P0`.
 
 ### 5.1 The Progressive Phase Engine
 
 | Phase | Name | Primary Deliverable | Exit Criterion |
 |---|---|---|---|
-| **P-Spike** | Spike / Exploration | Unconstrained prototype in branch/slice. | Working prototype ready for contract extraction. |
 | **P0** | Discovery | Boundaries, `AGENT.md`, `manifest.yaml` namespaces. | Acyclic `depends_on`, unique namespaces claimed, zero code. |
 | **P1** | Contract | Public `contracts/<domain>/*` (ADTs, ports, errors, constants). | 100% typed signatures, zero bodies, zero defaults, compiles clean. |
-| **P2** | System Skeleton | `flow/` + `core/` loud stubs, `adapters/fakes/*`, `apps/*` dev wiring. | Workspace compiles; `fakes/` cover 100% local ports; `apps/*` routes bind to dev harness. |
-| **P3** | Flow Orchestration | `flow/*` sequencing, port invocation, `core/` stub call-sites. | Zero stubs in `flow/`; `core/` signatures frozen; flow tests pass on `fakes/`. |
-| **P4** | Pure Core | `core/*` deterministic business logic (burns down `core/` stubs). | Zero stubs in `core/`; strict pure value signatures; unit/property tests green. |
-| **P5** | Adapters | `adapters/*` concrete persistence, transport, queues. | Real adapters pass behavioral suites in `contracts/<dom>/tests`; zero fake fallbacks on critical path. |
-| **P6** | Live Cutover | `apps/*` production mount promotion & end-to-end integration. | Zero zombie files via BFS; production mount verified; E2E green. |
-| **P7** | Hardening | Clone extraction, dead export elimination, strict budgets. | Zero AST clones $\ge 3$, zero dead exports, zero pragma bypasses. |
+| **P2** | Skeleton & Flow | `flow/*` orchestration complete, `core/` + `adapters/fakes/*` loud stubs, `apps/*` dev wiring. | Workspace compiles; zero stubs in `flow/`; `fakes/` cover 100% local ports; `smoke`/`flow` suites pass. |
+| **P3** | Core & Adapters | `core/*` pure deterministic logic + `adapters/*` concrete persistence/I/O. | Zero stubs in domain; strict pure core; behavioral suites pass on real adapters; baseline frozen. |
+| **P4** | Live Cutover & Hardening | `apps/*` production mount, clone extraction, dead export removal, strict budgets. | Zero zombie files via BFS; zero AST clones $\ge 3$; zero dead exports; zero pragmas; E2E green. |
 
 ### 5.2 Boundary Locks & Layer Readiness Gates
-Intra-domain layers (`ports/`, `flow/`, `core/`, `adapters/`, `tests/`) remain continuously writable across `P2–P7`. Purity and spatial invariants are enforced across all layers simultaneously. Phases govern external boundary locks and cutover readiness:
+Intra-domain layers (`ports/`, `flow/`, `core/`, `adapters/`, `tests/`) remain continuously writable across `P2–P4`. Purity and spatial invariants are enforced across all layers simultaneously. Phases govern external boundary locks and cutover readiness:
 
-| Boundary / Layer | `P1` Contract | `P2` Skeleton | `P3` Flow Complete | `P4` Core Complete | `P5` Adapters Complete | `P6–P7` Live/Harden |
-|---|---|---|---|---|---|---|
-| **`contracts/<id>/*`** | **Author** | Additive only | **Locked** | **Locked** | **Locked** | **Immutable** |
-| **`apps/*` (Delivery Units)** | Forbidden | **Dev Wiring** | Dev Wiring | Dev Wiring | Staging Wiring | **Production Mount** |
-| **Dependency Lockfiles** | Writable | Writable | Writable | Writable | Writable | **Locked (`P7`)** |
-| **`domains/<dom>/**` (Internal)** | Forbidden | **Loud Stubs** | **Writable** | **Writable** | **Writable** | **Writable** |
-| *Phase Completion Criteria (Cumulative)* | 100% typed sigs | Builds on fakes | `flow/` 0 stubs | P3 + `core/` pure & 0 stubs | P4 + Real I/O passes suites | P5 + BFS reachability, 0 clones |
+| Boundary / Layer | `P1` Contract | `P2` Skeleton & Flow | `P3` Core & Adapters | `P4` Live & Harden |
+|---|---|---|---|---|
+| **`contracts/<id>/*`** | **Author** | Additive only | **Locked** | **Immutable** |
+| **`apps/*` (Delivery Units)** | Forbidden | **Dev Wiring** | Staging Wiring | **Production Mount** |
+| **Dependency Lockfiles** | Writable | Writable | Writable | **Locked** |
+| **`domains/<dom>/**` (Internal)** | Forbidden | **Flow complete / Core stubs** | **Writable** | **Writable** |
+| *Phase Completion Criteria (Cumulative)* | 100% typed sigs | `flow/` 0 stubs + fakes build | P2 + `core/` pure + real I/O passes | P3 + BFS reachability, 0 clones, 0 pragmas |
 
-* **Cumulative Completion Law:** Phase completion is strictly monotonic and cumulative. Unit completion at phase $P_k$ requires satisfying all invariants and gates from $P_0$ through $P_k$ simultaneously. A domain at $P_4$ that re-introduces a stub in `flow/` fails $P_4$ immediately (`ZERO_STUBS_VIOLATED`).
+* **Cumulative Completion Law:** Phase completion is strictly monotonic and cumulative. Unit completion at phase $P_k$ requires satisfying all invariants and gates from $P_0$ through $P_k$ simultaneously. A domain at $P_3$ that re-introduces a stub in `flow/` fails $P_3$ immediately (`ZERO_STUBS_VIOLATED`).
 
 ### 5.3 Progressive Stubbing Laws
 1. **Loud Sentinels Mandatory:** Stubs MUST panic or return explicit typed sentinels (`todo!()`, `unimplemented!()`, `throw new NotImplementedError()`, `Err(NotImplemented)`).
 2. **Anti-Slop & Anti-Goodhart Guards:** Empty catch blocks, mock returns (`return true`), trivial wrapper hops created solely to cheat file/complexity limits (`PROXY_HOP_SLOP`), and dummy type coercions (`TYPE_COERCE_EVASION`) trigger immediate failure.
-3. **Phase-Bound Pragmas & Stub Caps:** Files MUST NOT exceed `max_stubs_per_file` (`5`). Transient loud stubs MUST declare `// stub-until: P<n>`, and inline suppressions MUST declare `// lasagna-ignore: <rule> (reason: <text>, until: P<n>)` targeting at most `current_phase + 1` and excluding non-suppressible safety rules. Reaching `current_phase >= until` or `P7` with any active pragma fails verification (`ZeroPragmas`).
+3. **Phase-Bound Pragmas & Stub Caps:** Files MUST NOT exceed `max_stubs_per_file` (`5`). Transient loud stubs MUST declare `// stub-until: P<n>`, and inline suppressions MUST declare `// lasagna-ignore: <rule> (reason: <text>, until: P<n>)` targeting at most `current_phase + 1` and excluding non-suppressible safety rules. Reaching `current_phase >= until` or `P4` with any active pragma fails verification (`ZeroPragmas`).
 
 ### 5.4 Demotion & Cutover Revocation
 Demoting a domain to $P_k$ revokes readiness certification and cutover mounts without hiding or quarantining internal layer files:
-* Revokes production mount eligibility in `apps/*` whenever target $P_k < P_6$.
-* Restores fake fallback allowances for upstream consumers if target $P_k < P_5$.
+* Revokes production mount eligibility in `apps/*` whenever target $P_k < P_4$.
+* Restores fake fallback allowances for upstream consumers if target $P_k < P_3$.
 * Internal layer implementations remain intact in the working tree; missing readiness criteria are flagged for re-evaluation.
-* Every demotion MUST declare an explicit `--reason`, enforce `max(current_phase.approval, target_phase.approval)` (including transitive revocation approval when `--cascade` impacts `Signed` dependents), preserve `manifest.yaml` while restoring linked `contracts/` and `apps/` mounts, capture pre-restore BLAKE3 diff hashes, and emit a tamper-chained `AuditEvent` (plus `Signed` revocation attestation when leaving `Signed` phases).
+* Every demotion MUST declare an explicit `--reason`, enforce `max(current_phase.approval, target_phase.approval)` (including transitive revocation approval when `--cascade` impacts `Signed` dependents), preserve `manifest.yaml` while restoring linked `contracts/` and `apps/` mounts, capture pre-restore BLAKE3 diff hashes, and log an `AuditEvent` (requiring `--sign` when leaving `Signed` phases).
 * Re-promotion requires re-verifying phase completion criteria from $P_k$ upward.
 
 ### 5.5 Progressive Green CI
 LASAGNA guarantees a **continuously green `main` branch** across incomplete features by scoping CI verification to each domain's declared `phase`:
-1. CI MUST NOT execute `P5` integration suites on a domain below `P5`.
+1. CI MUST NOT execute `P3` integration suites on a domain below `P3`.
 2. At `P2`, all stubs MUST return valid typed sentinel errors (`Err(NotImplemented)`) or bind to `InMemory` fake adapters so global typechecks and builds remain **100% green** from day one.
 
 ### 5.6 Mixed-Phase Quarantine
-In multi-agent monorepos, mature domains (`P5+`) coexist with nascent domains (`P1–P2`):
-* A domain at `P5+` MUST NOT execute runtime calls against unpromoted domains. Upstream floors resolve per dependency via `max(PhaseSpec.quarantine, depends_on[].min_phase)`; coupling below the floor MUST bind through `manifest.yaml` `quarantined_fakes` verified by behavioral contract tests in `contracts/<target>/tests/`.
-* **Granular Phase Parity (`full_domain` | `sliceable` | `hybrid`):** Configured via the 3-tier cascade (`lasagna.yaml` → `manifest.yaml`, monotonically tightenable `sliceable → hybrid → full_domain`):
-  * **`full_domain`:** Entire domain shares one `manifest.phase`; `slices` are forbidden.
-  * **`sliceable`:** Disjoint, path-scoped `slices` (`slice.phase <= manifest.phase`) may trail in `dir` layers.
-  * **`hybrid`:** `hybrid_locked_layers` (`core/`, `ports/`) and unsliced files MUST hold `manifest.phase` parity; feature `slices` are permitted only in non-locked layers (`flow/`, `adapters/`, `tests/`).
+In multi-agent monorepos, mature domains (`P3+`) coexist with nascent domains (`P1–P2`):
+* A domain at `P3+` MUST NOT execute runtime calls against unpromoted domains. Upstream floors resolve per dependency via `max(PhaseSpec.quarantine, depends_on[].min_phase)`; coupling below the floor MUST bind through `manifest.yaml` `quarantined_fakes` verified by behavioral contract tests in `contracts/<target>/tests/`.
 * **Promotion Waits on Completion (Universal Invariant):**
-  1. `lasagna check` verifies strictly **current-`P` completion** per active head (`manifest.phase` or `slice.phase`); zero next-`P` lookahead.
-  2. `lasagna promote <dom> <P+1>` is unconditionally blocked until the unit is `COMPLETE` at `manifest.phase` **and** all active `slices` (in `sliceable`/`hybrid`) have converged to `manifest.phase` with zero stubs/errors. Slices cannot be dragged forward into a higher domain phase.
+  1. `lasagna check` verifies strictly **current-`P` completion** per unit (`manifest.phase`); zero next-`P` lookahead.
+  2. `lasagna promote <dom> <P+1>` is unconditionally blocked until the unit is `COMPLETE` at `manifest.phase` with zero stubs/errors.
 * **Conditional Approval Escalation:** `lifecycle.phase_overrides` MAY require `Signed` approval whenever diffs touch `contracts/*` or declared schema ownership (`owns_tables`).
-* `apps/*` production entry points MUST ONLY mount domains at `P6+`.
+* `apps/*` production entry points MUST ONLY mount domains at `P4`.
 
 ### 5.7 Contract Drift & Controlled Evolution
 * **Semantic Contract Fulfillment:** Public operations in `contracts/<id>` represent behavioral guarantees and wire schemas. They MAY be fulfilled by arbitrary internal handler configurations (1:N or N:1 mappings in `flow/`), provided behavioral contract test suites in `contracts/<id>/tests/` pass green.
-* **Breaking Change Protocol:** Modifying a locked `contracts/<id>` file at `P2+` triggers semantic `contract-diff`. Additive changes require `--allow-contract-change`; breaking changes require new major packages (`contracts/<id>-v2`) or cascading demotion (`demote --cascade`).
+* **Breaking Change Protocol:** Modifying a locked `contracts/<id>` file at `P2+` triggers semantic `contract diff`. Additive changes require `--allow-contract-change`; breaking changes require new major packages (`lasagna contract add <id>-v2`) or cascading demotion (`demote --cascade`).
 * **ABI Pin & Diamond Parity:** Every `depends_on` entry enforces `pinned_abi_hash` equality against live contract ABIs, and all consumers within an `apps/*` graph MUST agree on a single `pinned_abi_hash` per dependency.
 * **Branch-Safe Rollback:** Phase transitions record commit SHAs in `manifest.yaml` `phase_anchors` so `demote --restore` operates deterministically per branch and worktree without global mutable tags.
 * **Semantic Drift & Polyrepo Contracts:** Contract exports and `manifest.yaml` namespaces (`owns_*`) are checked for synonym collisions and edit-distance typos (`<= 2`). Cross-repo contracts resolve via declared `external_roots`.
@@ -407,7 +398,7 @@ Because agentic harnesses interact primarily through UNIX primitives (`find`, `r
 Parallel agent execution MUST follow a strict **Freeze-then-Partition** protocol:
 1. **Contract Freeze (`P1`):** Interface signatures in `contracts/<id>` are verified before downstream implementation begins.
 2. **Worktree Isolation:** Worker agents MUST execute inside independent `git worktree` sandboxes.
-3. **Scope Fencing:** Agent tasks in phases `P3–P5` MUST be locked to a single domain (`--scope <domain>`). Mutations outside active scope are rejected at verification. Global wave phases (`P0–P2`, `P6`) operate under workspace-level phase constraints.
+3. **Scope Fencing:** Agent tasks in phase `P3` MUST be locked to a single domain (`--scope <domain>`). Mutations outside active scope are rejected at verification. Global wave phases (`P0–P2`, `P4`) operate under workspace-level phase constraints.
 4. **Zero Shared-File Contention:** Concurrent workers MUST operate in independent Git worktrees. LASAGNA treats all callers as untrusted execution environments; file boundaries are enforced purely via Git working tree diffs.
 
 ### 6.6 Mechanical Workspace Containment
@@ -417,7 +408,7 @@ Markdown instructions do not stop an agent from mutating files during error reco
 * **Host Sandbox Boundary:** Worktree fencing and file sweeping govern working-tree modifications only. Execution isolation of agent CLI processes (restricting raw network sockets, host filesystem access outside the repo, and process signaling) MUST be provided by the host harness via container or kernel virtualization.
 * **Non-Destructive Quarantine Sweeper:** `lasagna sweep` inspects working tree diffs against the base commit SHA. Files mutated outside declared `--scope` or violating boundary locks are safely moved to `.lasagna/quarantine/<timestamp>/` rather than permanently destroyed, with restoration available via `lasagna sweep --restore <id>`.
 * **Legacy Strangler Lock:** The sweeper and verification pipeline MUST immediately purge or reject any newly created file inside `legacy_paths`. Legacy directories are strictly frozen from horizontal expansion.
-* **Zombie & Orphan Pruning:** Static graph analysis from production entry points (`apps/`, `contracts/*`, plus `manifest.yaml#reachability.entrypoint` for `dynamic`/`hybrid` units) MUST flag any unreferenced or test-only implementation file as a residual zombie and block completion whenever `RequireReachabilityBfs` is scheduled.
+* **Zombie & Orphan Pruning:** Static graph analysis from production entry points (`apps/`, `contracts/*`, plus `manifest.yaml#reachability.entrypoint` for `dynamic` units) MUST flag any unreferenced or test-only implementation file as a residual zombie and block completion whenever `RequireReachabilityBfs` is scheduled.
 * **Residual Debris Sweeping:** Filenames matching transient patterns (`*temp*`, `*debug*`, `*_v2*`, `*_old*`, `*_copy*`, `*.bak`, `scratch*`) and untracked artifacts in `git status --porcelain` MUST be rejected or auto-purged prior to commit.
 
 ---
@@ -479,8 +470,8 @@ Runtime frameworks (e.g., NestJS, Spring, Django) couple structural enforcement 
 
 ### 8.2 Why Passive Linters Fail
 Traditional linters (e.g., ESLint, Clippy) operate strictly as post-hoc syntax critics. They fail to govern agentic workflows because they cannot:
-1. Scaffold cold-start topologies (`init`, `add domain`) to eliminate agent blank-slate ambiguity.
-2. Manage temporal phase state machines (`P0–P7`) or execute phase-scoped CI matrices.
+1. Scaffold cold-start topologies (`init`, `domain add`) to eliminate agent blank-slate ambiguity.
+2. Manage temporal phase state machines (`P0–P4`) or execute phase-scoped verification matrices.
 3. Measure BPE token budgets and pack stripped dependency contexts (`lasagna ctx`).
 
 ### 8.3 The 7-Stage Enforcement Pipeline (L0–L6)
@@ -498,18 +489,16 @@ The enforcement engine MUST execute checks in **fail-fast latency order** across
 
 ### 8.4 Bridge to Implementation (`lasagna-cli.architecture.md`)
 To translate this whitepaper into tooling without recreating config bloat or slow plugin ecosystems, `lasagna-cli` MUST adhere to three implementation contracts:
-1. **Plugin-First Microkernel:** Workspace snapshotting, CST parsing/caching, capability sandboxing, L1–L6 orchestration, git containment, and redacted governance observability/attestation execute in the microkernel. Languages (`lang-*`), lifecycle state machines (`lifecycle-*`), architectural rules (`rule-*`), context packers (`ctx-*`), harness syncers (`sync-*`), and scaffolders (`cmd-*`) bind exclusively through the plugin ABI (with built-in defaults statically linked and third-party extensions executed via **WASM** or **Batch JSON-RPC over stdio**), compiled into cached schemas for sub-10ms hot-path enforcement.
-2. **3-Tier Config Cascade & Monotonic Tightening:** Named topology/lifecycle presets (`sdd-8`, `lean-4`, `lib-3`, or custom packs) keep `lasagna.yaml` compact → Sparse global deltas (`lasagna.yaml` + `lifecycle.phase_overrides`) → Domain/slice overrides (`manifest.yaml`, tightening-only) → Expiring `reason:`/`until:` inline pragmas.
-3. **Single Source of CI Truth:** Local agent loops (`lasagna check`) and remote CI (`lasagna ci --strict`) MUST execute the exact same verification binary.
+1. **Plugin-First Microkernel:** Workspace snapshotting, CST parsing/caching, capability sandboxing, L0–L6 orchestration, and git containment execute in the microkernel. Languages (`lang-*`), lifecycle state machines (`lifecycle-*`), architectural rules (`rule-*`), context packers (`ctx-*`), harness syncers (`sync-*`), and scaffolders (`cmd-*`) bind exclusively through the plugin ABI (built-in defaults statically linked; third-party extensions executed via **Batch JSON-RPC over stdio**), compiled into cached schemas for sub-10ms hot-path enforcement.
+2. **3-Tier Config Cascade & Monotonic Tightening:** Named topology/lifecycle presets (`sdd-5`, `lean-4`, `lib-3`, or custom packs) keep `lasagna.yaml` compact → Sparse global deltas (`lasagna.yaml` + `lifecycle.phase_overrides`) → Domain overrides (`manifest.yaml`, tightening-only) → Expiring `reason:`/`until:` inline pragmas.
+3. **Single Source of CI Truth:** Local agent loops (`lasagna check`) and remote CI (`lasagna check --strict`) MUST execute the exact same verification binary.
 
-### 8.5 Governance Observability, Auditability & Cryptographic Attestation
-Zero-runtime governance requires full auditability of the enforcement kernel without injecting telemetry dependencies into production target binaries:
+### 8.5 Governance Auditability & Cryptographic Approval
+Zero-runtime governance records verification and transition history without injecting dependencies into production target binaries:
 
-1. **Standardized Ingestion Parity:** Governance executions MUST export traces via **OpenTelemetry (OTLP)**, security/containment events via **OCSF** (or RFC 5424 Syslog), and static findings via **SARIF 2.1.0** mapped to compliance taxonomies (`CWE`, `SOC2`, `ISO27001`).
-2. **Tamper-Anchored Forensics:** Local audit logs MUST maintain a `BLAKE3` hash chain anchored by a signed/external rolling tip checkpoint and rotation bridge hashes. Containment sweeps and `--restore` demotions MUST hash violating/discarded diffs prior to reverting working tree state, flushing high-severity denials and privileged state mutations synchronously to out-of-band SIEM sinks.
-3. **Complete Control-Plane Accounting & Blind Verification:** The governance kernel is blind to caller identity (human vs. agent). Lifecycle transitions (promote and demote) operate under two strict modes: `Auto` (unattended mechanical gate verification) or `Signed` (verified via external cryptographic key: FIDO2/Touch ID hardware touch, SSH key in `.lasagna/allowed_signers`, or CI OIDC signature).
-4. **Secret Redaction Boundary:** Audit and trace exporters MUST scrub all workspace `owns_env` keys, deterministic credential patterns, and high-entropy tokens prior to disk write or network serialization.
-5. **Phase-Bound Audit Fail-Closed Policy:** Exporters operate with `fail_closed: false` during local development (`P0–P4`), allowing work to proceed offline. Starting at `P5` through `P7`, audit export failures fail closed immediately with Exit 7 to prevent unmonitored promotions.
+1. **Standardized Report Parity & Extensible Telemetry:** Core emits `agent-json` and `SARIF 2.1.0` (`CWE`, `SOC2`, `ISO27001`). External telemetry/compliance pipelines (OTLP, OCSF SIEM, SLSA attestation) attach cleanly via `cmd-*` or lifecycle hook plugins.
+2. **Local Audit Trail & Pre-Sweep Forensics:** Lifecycle transitions and containment sweeps append structured events (including pre-revert BLAKE3 diff hashes) to `.lasagna/audit/events.jsonl`.
+3. **Blind Cryptographic Approval:** The governance kernel is blind to caller identity (human vs. agent). Lifecycle transitions (promote and demote) operate under two strict modes: `Auto` (mechanical gate check) or `Signed` (external SSH/hardware key verified against `.lasagna/allowed_signers`).
 
 ---
 
@@ -524,7 +513,7 @@ When benchmarked against conventional MVC or horizontal-layer repositories under
 |---|---|---|
 | **Context Tokens per Task** | Total input tokens ingested from task start to passing verification. | Significant reduction ($\ge 40\%$) on repos $> 15\text{k LOC}$. |
 | **Navigation Overhead** | Count of `find`/`rg`/`cat` tool calls before first valid edit. | Minimal hops ($\le 4$ reads via 3-tier disclosure). |
-| **First-Shot CI Pass Rate** | Percentage of agent task completions passing `lasagna ci` without retry loops. | Higher pass rate via `P1` type locks & tight feedback. |
+| **First-Shot CI Pass Rate** | Percentage of agent task completions passing `lasagna check --strict` without retry loops. | Higher pass rate via `P1` type locks & tight feedback. |
 | **Cross-Domain Blast Radius** | Percentage of PRs modifying files in $> 1$ domain directory. | Near-zero for feature implementation tasks. |
 | **Parallel Conflict Rate** | Merge conflicts per 100 concurrent multi-agent task executions. | Approaches zero after `P1` contract freeze. |
 | **Contract-Drift Rate** | Breaking contract mutations, unbacked ports, or dead exports detected post-task. | Zero (mechanically blocked at merge). |

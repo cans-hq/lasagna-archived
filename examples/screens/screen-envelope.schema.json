@@ -20,28 +20,21 @@
       "type": "string",
       "enum": [
         "init.receipt",
-        "fetch.receipt",
         "preset.list",
         "preset.receipt",
-        "add.domain.receipt",
-        "add.contract.receipt",
+        "domain.add.receipt",
+        "contract.add.receipt",
         "contract.extract.receipt",
-        "codegen.report",
-        "sync.receipt",
+        "contract.codegen.report",
+        "contract.diff.report",
+        "contract.pin.receipt",
         "check.global",
         "check.scoped",
-        "ci.global",
-        "ctx.slice",
-        "bloat.report",
-        "contract_diff.report",
-        "pin.receipt",
+        "ctx.pack",
         "sweep.receipt",
-        "baseline.report",
         "demote.plan",
         "promote.plan",
         "promote.receipt",
-        "audit.verify",
-        "audit.export",
         "plugin.list_doctor",
         "plugin.receipt",
         "plugin.dynamic_cmd"
@@ -86,7 +79,7 @@
   "allOf": [
     {
       "if": {
-        "properties": { "screen_id": { "enum": ["check.global", "check.scoped", "ci.global"] } }
+        "properties": { "screen_id": { "enum": ["check.global", "check.scoped"] } }
       },
       "then": {
         "required": ["layer_health", "footer", "pagination"]
@@ -99,20 +92,17 @@
       "additionalProperties": false,
       "required": ["kind"],
       "properties": {
-        "kind": { "type": "string", "enum": ["global", "wave", "domain", "app", "slice"] },
-        "target": { "type": "string" },
-        "slice": { "type": "string" }
+        "kind": { "type": "string", "enum": ["global", "wave", "domain", "app"] },
+        "target": { "type": "string" }
       }
     },
     "UnitPhaseStatus": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["unit", "kind", "phase_parity", "current_phase", "phase_status", "layer_health", "boundary_locks"],
+      "required": ["unit", "kind", "current_phase", "phase_status", "layer_health", "boundary_locks"],
       "properties": {
         "unit": { "type": "string" },
         "kind": { "type": "string", "enum": ["domain", "kernel", "plugin", "contract", "app", "platform", "package", "infra"] },
-        "phase_parity": { "type": "string", "enum": ["full_domain", "sliceable", "hybrid"] },
-        "slice": { "type": "string" },
         "current_phase": { "type": "string" },
         "phase_status": {
           "type": "string",
@@ -234,13 +224,10 @@
           "enum": [
             "diagnostic",
             "ctx_chunk",
-            "bloat_entry",
             "contract_diff",
             "transition_step",
             "artifact_mutation",
-            "audit_event",
-            "plugin_status",
-            "baseline_entry"
+            "plugin_status"
           ]
         },
         "rule_id": { "type": "string" },
@@ -248,7 +235,6 @@
         "exit_code": { "type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7] },
         "pipeline_layer": { "type": "string", "enum": ["L0", "L1", "L2", "L3", "L4", "L5", "L6"] },
         "unit": { "type": "string" },
-        "slice": { "type": "string" },
         "phase": { "type": "string" },
         "next_phase": { "type": "string" },
         "location": {

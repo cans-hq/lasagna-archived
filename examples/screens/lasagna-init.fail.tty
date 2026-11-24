@@ -1,5 +1,5 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA INIT · --preset sdd-8 --add-domain utils --yes · ABORTED · 14ms
+ LASAGNA INIT · --preset sdd-5 --domain utils --yes · ABORTED · 14ms
  detected: Rust (Cargo) · ~3,420 LOC · 1 harness · trace: 9f8a1e07
 ════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -10,7 +10,7 @@
 
 INITIALIZATION & VALIDATION FAILURES (EXIT 1)
   1. [TOPOLOGY · BANNED_DOMAIN_STEM · E1/L1]
-     --add-domain utils
+     --domain utils
      Unit ID `utils` matches `topology.banned_stems`; entire batch aborted.
      fix: Replace `utils` with a bounded business context name (e.g. `ledger`, `payouts`).
 
@@ -24,5 +24,5 @@ ATOMIC 2PC ROLLBACK
   ✔ Zero files written (`lasagna.yaml`, `lasagna.lock`, `.lasagna/baseline.json` untouched)
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 1 · Init Aborted (0 disk mutations) · Next: `lasagna init --preset lean-4 --add-domain ledger`
+ EXIT 1 · Init Aborted (0 disk mutations) · Next: `lasagna init --preset lean-4 --domain ledger`
 ════════════════════════════════════════════════════════════════════════════════════════════

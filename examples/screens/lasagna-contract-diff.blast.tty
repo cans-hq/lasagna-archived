@@ -1,34 +1,34 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CONTRACT-DIFF · base: main ──▶ HEAD · target: contracts.identity@P6 · 39ms
+ LASAGNA CONTRACT DIFF · base: main ──▶ HEAD · target: contracts.identity@P4 · 39ms
  mode: domain_federated · blast_radius: 11/8 dependents (EXCEEDED) · trace: 9f8a1e08
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 CONTRACT ABI & TOPOLOGY VIOLATIONS (EXIT 2)
   1. [TOPOLOGY · CONTRACT_BLAST_RADIUS_EXCEEDED · E2/L3]
-     contracts/identity/manifest.yaml:1:1 (contracts.identity@P6)
+     contracts/identity/manifest.yaml:1:1 (contracts.identity@P4)
      11 consumers exceed `domain_federated` ceiling (`max_dependents: 8`).
      fix: Split contract or switch `topology_mode: hub_and_spoke` (additive-only across 3 minor tags).
 
   2. [BREAKING · CONTRACT_DRIFT_DETECTED · E2/L3]
-     contracts/identity/idl/types.rs:22:1 (contracts.identity@P6)
-     Removed `ExportedSymbol`: `pub struct SessionToken(pub String);` on `Locked` P6 contract.
-     fix: Revert breaking removal and publish `contracts/identity-v2`, or run `demote --cascade`.
+     contracts/identity/idl/types.rs:22:1 (contracts.identity@P4)
+     Removed `ExportedSymbol`: `pub struct SessionToken(pub String);` on `Locked` P4 contract.
+     fix: Revert breaking removal and run `lasagna contract add identity-v2`, or `demote --cascade`.
 
   3. [DIAMOND_PARITY · ABI_PIN_MISMATCH · E3/L3]
-     apps/api/Cargo.toml (apps.api@P6)
+     apps/api/Cargo.toml (apps.api@P4)
      Consumers disagree on pinned ABI for `contracts.identity` within same `app` graph:
-       - domains/payment@P4  pinned: 8f3c91a0
+       - domains/payment@P3  pinned: 8f3c91a0
        - domains/billing@P2  pinned: 2a71d0e8
        - live contract       hash  : 9c4410f3
 
 CONSUMER BLAST RADIUS (11 / 8 max_dependents · Page 1 of 2 · 6 of 11 shown)
   CONSUMER         PHASE    PINNED ABI   STATUS
-  apps.api         P6       8f3c91a0     ✗ DIAMOND_PARITY_CONFLICT + ABI_PIN_MISMATCH
-  identity         P6       9c4410f3     ✓ LIVE
-  payment          P4       8f3c91a0     ! ABI_PIN_MISMATCH
+  apps.api         P4       8f3c91a0     ✗ DIAMOND_PARITY_CONFLICT + ABI_PIN_MISMATCH
+  identity         P4       9c4410f3     ✓ LIVE
+  payment          P3       8f3c91a0     ! ABI_PIN_MISMATCH
   billing          P2       2a71d0e8     ! ABI_PIN_MISMATCH
   payouts          P2       8f3c91a0     ! ABI_PIN_MISMATCH
-  ledger           P3       8f3c91a0     ! ABI_PIN_MISMATCH
+  ledger           P2       8f3c91a0     ! ABI_PIN_MISMATCH
 
 ════════════════════════════════════════════════════════════════════════════════════════════
  EXIT 2 · Blast Radius & Breaking Drift · Next: `lasagna demote identity P2 --soft --cascade --reason BREAKING_DRIFT --sign`

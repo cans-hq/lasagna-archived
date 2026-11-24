@@ -1,24 +1,24 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA DEMOTE · unit: identity · P6 ──▶ P2 · --soft --cascade · DENIED · 48ms
- approval: Signed (max(P6, P2) + cascaded P6 dependents) · trace: 9f8a1e09
+ LASAGNA DEMOTE · unit: identity · P4 ──▶ P2 · --soft --cascade · DENIED · 48ms
+ approval: Signed (max(P4, P2) + cascaded P4 dependents) · trace: 9f8a1e09
 ════════════════════════════════════════════════════════════════════════════════════════════
 
 CASCADING REVOCATION PLAN (3 units impacted)
   TARGET / DEPENDENT   TRANSITION     MOUNT / QUARANTINE IMPACT              APPROVAL
-  identity             P6 ──▶ P2      apps/* prod mount REVOKED              Signed (P6)
-  apps.api             P6 ──▶ hold    prod mount BLOCKED (upstream < P6)     Signed (P6 cascade)
-  payment              P4 ──▶ P4      allow_fake_fallback: true (restored)   Auto
+  identity             P4 ──▶ P2      apps/* prod mount REVOKED              Signed (P4)
+  apps.api             P4 ──▶ hold    prod mount BLOCKED (upstream < P4)     Signed (P4 cascade)
+  payment              P2 ──▶ P2      allow_fake_fallback: true (restored)   Auto
 
 APPROVAL & FORENSIC BLOCKERS (EXIT 2)
   1. [MISSING_CRYPTO_SIGNATURE · E2/L6]
      domains/identity/manifest.yaml:1:1
      `demote` enforces `max(current_phase.approval, target_phase.approval)` and transitive
-     revocation approval for downstream `Signed` unit `apps.api@P6`.
+     revocation approval for downstream `Signed` unit `apps.api@P4`.
      fix: Re-run with `--sign` matching `.lasagna/allowed_signers`.
 
 PRE-MUTATION AUDIT SNAPSHOT (staged, uncommitted)
   Reason               : BREAKING_DRIFT
-  Pre-Restore Diff Hash: blake3:7c91e3a4b019882f (captured for OCSF:1001+3002)
+  Pre-Restore Diff Hash: blake3:7c91e3a4b019882f (captured for AuditEvent)
   No state mutated     : manifests and `apps/api` mounts untouched.
 
 ════════════════════════════════════════════════════════════════════════════════════════════

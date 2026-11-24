@@ -21,8 +21,8 @@ CLUSTERED VIOLATIONS (Sorted by Exit Precedence: 7 > 6 > 3 > 2 > 1 > 5 > 4)
        domains/payment/core/currency.rs        54:11      chrono::Utc::now()
 
   2. [P4 INVARIANT · ZERO_STUBS_VIOLATED · E3/L3 · 4 FILES]
-     Rule    : `flow/**` cannot contain stubs in P4 (`ZeroStubs` active from P3+).
-     Fix     : Implement handlers in `flow/**` or demote `payment` (`slice` allowed only if parity != full_domain).
+     Rule    : `flow/**` cannot contain stubs in P4 (`ZeroStubs` active from P2+).
+     Fix     : Implement handlers in `flow/**` or demote `payment` (`lasagna demote payment P1 --soft --reason STUBS`).
        FILE                                    LINE:COL   MARKER
        domains/payment/flow/refund/mod.rs      34:9       todo!("idempotency replay")
        domains/payment/flow/chargeback.rs      19:5       unimplemented!("dispute hook")

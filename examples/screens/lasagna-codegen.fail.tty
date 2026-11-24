@@ -1,5 +1,5 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CODEGEN · target: contracts.billing · --strict · idl: proto · 84ms
+ LASAGNA CONTRACT CODEGEN · target: contracts.billing · --strict · idl: proto · 84ms
  idl_blake3: 6f1a09c2 · gen_blake3: 3b8e4110 (PARITY MISMATCH) · trace: 9f8a1e0b
 ════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -9,12 +9,12 @@ CODEGEN PARITY & TAMPER FAILURES (EXIT 1)
      Hand-edited generated artifact diverges from clean temp-dir `codegen` output:
        - idl/billing.proto defines `int64 amount_minor = 2;`
        + gen/billing.pb.rs contains manual `pub amount: f64` (`NoLossyPrimitives` bypass attempt)
-     fix: Discard manual edits in `contracts/billing/gen/**` and run `lasagna codegen billing`.
+     fix: Discard manual edits in `contracts/billing/gen/**` and run `lasagna contract codegen billing`.
 
   2. [CAPABILITY · CODEGEN_WRITE_BOUNDARY · E1/L4]
      contracts/billing/idl/billing.proto:1:1
      `codegen` plugin attempted dirty write outside `contracts/*/gen/**` under `--strict`.
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 1 · Codegen Parity Mismatch · Next: `lasagna codegen billing` | `lasagna sweep`
+ EXIT 1 · Codegen Parity Mismatch · Next: `lasagna contract codegen billing` | `lasagna sweep`
 ════════════════════════════════════════════════════════════════════════════════════════════

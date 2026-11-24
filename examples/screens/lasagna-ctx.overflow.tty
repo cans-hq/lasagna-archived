@@ -1,5 +1,5 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CTX · scope: payment · phase: P4 · tier: auto → sigs → rollback(full) · 42ms
+ LASAGNA CTX · scope: payment · phase: P3 · tier: auto → sigs → rollback(full) · 42ms
  budget: 15,420 / 12,000 BPE (128% OVERFLOW) · compile-check: FAIL(sigs) · trace: 9f8a1e06
 ════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -16,8 +16,8 @@ OVERSIZED SLICE BREAKDOWN (15,420 / 12,000 BPE)
   Tier 3 · Target (core + flow)   4       7,680    50%
 
 REQUIRED REMEDIATION
-  Narrow scope to a single layer (`--layer core` or `--layer flow`) or slice (`--slice refund`),
-  or split oversized contracts/modules above `per_file` cap (`lasagna bloat --scope payment`).
+  Narrow scope to a single layer (`--layer core` or `--layer flow`),
+  or split oversized contracts/modules above `per_file` cap (`lasagna ctx payment --budget`).
 
 ════════════════════════════════════════════════════════════════════════════════════════════
  EXIT 4 · Task Slice Budget Overflow (+3,420 BPE) · Next: `lasagna ctx payment --layer core`

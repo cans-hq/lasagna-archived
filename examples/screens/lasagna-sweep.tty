@@ -16,7 +16,7 @@ SWEPT ARTIFACTS & PRE-SWEEP FORENSICS
 
 ISOLATION & AUDIT LEDGER
   ✔ Wrote quarantine manifest    : .lasagna/quarantine/q_20261123_9f2a/manifest.json
-  ✔ Appended AuditEvent (ocsf:1001 · Revert · diff_hash: 7e19c4b2) → events.jsonl + head.sig
+  ✔ Appended AuditEvent (Revert · diff_hash: 7e19c4b2) → .lasagna/audit/events.jsonl
 
 ════════════════════════════════════════════════════════════════════════════════════════════
  EXIT 0 · Workspace Contained · Next: `lasagna check --scope payment` | `lasagna sweep --restore q_20261123_9f2a`
