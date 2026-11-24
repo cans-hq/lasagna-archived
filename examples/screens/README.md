@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | `init.wizard` | `lasagna init` (TTY) | `lasagna-init.baseline.tty` | — (interactive) | No |
 | `init.receipt` | `lasagna init --yes` / post-commit | `lasagna-init.frame2.tty`, `lasagna-init.fail.tty` | Summary envelope | Embedded (`L0–L6`) |
-| `check.global` | `lasagna check` | `lasagna-check.tty`, `lasagna-check.fail.tty`, `lasagna-check.precedence.tty` | `CheckReport` (`agent-json`) / `sarif` | **Yes** (`< 250` tokens) |
+| `check.global` | `lasagna check` | `lasagna-check.tty`, `lasagna-check.nominal.tty`, `lasagna-check.early-wave.tty`, `lasagna-check.fail.tty`, `lasagna-check.precedence.tty` | `CheckReport` (`agent-json`) / `sarif` | **Yes** (`< 250` tokens) |
 | `contract.codegen.report` | `lasagna contract codegen <id> --strict` | `lasagna-codegen.fail.tty` | `LasagnaAgentScreenEnvelope` | No |
 | `ctx.pack` | `lasagna ctx <unit> [--budget]` | `lasagna-ctx.tty`, `lasagna-ctx.overflow.tty` | `LasagnaAgentScreenEnvelope` | No |
 | `contract.diff.report` | `lasagna contract diff` | `lasagna-contract-diff.tty`, `lasagna-contract-diff.blast.tty` | `LasagnaAgentScreenEnvelope` | No |
@@ -21,23 +21,14 @@
 
 ---
 
-## 2. Six-Zone Anatomy (`check` TTY)
+## 2. Six-Zone Anatomy (`check` TTY — Dense Bulk Grammar)
 
-Every verification screen renders top-to-bottom in strict priority order:
-
-1. **Telemetry Header (2 lines)**  
-   `scope` · `branch @ sha` · `offline` · latency & cache % · `L0..L6` health strip · `trace` ID.
-2. **Phase Posture Strip**  
-   Aggregate counts (`P0..P4`) + `Complete`, `Incomplete`, `Drift`.
-3. **Unit Phase Completion Table**  
-   Columns: `UNIT` · `PHASE` · `STATUS` · `LAYER HEALTH` · `BOUNDARY LOCKS` · `STUBS (ALLOW/BAD)` · `DRILL-DOWN`.
-4. **Cross-Phase Couplings & Quarantines**  
-   Explicit `ABI_PIN_MISMATCH` (`!`) and active `adapters/fakes/*` bindings (`~` + drop phase).
-5. **Paginated Diagnostics (`PHASE INVARIANTS & INTEGRITY VIOLATIONS`)**  
-   Sorted by exit-code precedence (`7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`). Format per item:  
-   `N. [<PHASE> · <RULE_ID> · E<exit>/L<layer>]` → `file:line:col (unit@phase)` → summary → `fix: <executable command/hint>`.
-6. **Hygiene + Invariant `CheckStateFooter`**  
-   Token warnings (`>= 80%`), active pragmas, baseline debt, dirty count, lock status, followed by `EXIT <code> · <reason> · Next: ...`.
+1. **Telemetry Header (2 lines):** `scope` · `branch @ sha` · `offline` · latency & cache % · `page X/Y` · `L0..L6` strip · `E/W` totals · `trace`.
+2. **Phase Posture Strip:** `P0..P4` counts + `FAIL / DRIFT / OK` + frozen baseline debt count.
+3. **Non-Nominal Unit Table:** Columns `UNIT · KIND · PH · STATE · E/W · LAYERS · STUB(A/X) · BPE% · DRT · LOCK`. Nominal units (`0E / 0W / 0 drift / <80% BPE`) collapse into `+N nominal hidden (--all to expand)`. Truncated at `--units-limit` (`12` default) with `--units --page <N>`.
+4. **Cross-Phase Couplings & Quarantines:** Only degraded (`! ABI_PIN_MISMATCH`, `DIAMOND_CONFLICT`) or fake-bound (`~` + drop phase) edges.
+5. **Clustered Diagnostics (`PHASE INVARIANTS & INTEGRITY VIOLATIONS`):** Sorted by exit precedence (`7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`). Group repeated `(rule_id, exit/layer)` hits via `occurrences[]`: 1-line cluster header (`[N] E<exit>/L<layer> · <RULE_ID> (<count> hits) · fix: ...`) + dense 1-line-per-site sub-table + `[+K more · drill-down]`.
+6. **Hygiene + Invariant `CheckStateFooter`:** Peak BPE hot files, pragma expiry pressure, baseline debt, dirty/tamper counts, followed by `EXIT <code> · <reason> · Next: ...`.
 
 ---
 

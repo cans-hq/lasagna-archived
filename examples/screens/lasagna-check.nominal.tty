@@ -1,0 +1,44 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CHECK · global · main @ 4c18e90 · offline · 29ms (94% cache) · p1/1
+ engine: L0✓ L1✓ L2! L3! L4✓ L5✓ L6✓ · 0E 14W (14/14 shown) · trace: 9f8a1c90
+════════════════════════════════════════════════════════════════════════════════════════════
+
+POSTURE (18 units: P0:1 P1:2 P2:5 P3:4 P4:6 | FAIL:0 DRIFT:0 OK:18 | DEBT:1,284 frozen@P3+)
+
+PRESSURE UNITS (6 units w/ warnings, fakes, or >=80% BPE · 12 clean units collapsed; --all)
+  UNIT               KIND     PH  STATE      E/W     LAYERS (F/C/P/A)  STUB(A/X) BPE%  DRT  LOCK
+  payment            domain   P3  COMPLETE   0/4     F✓ C✓ P✓ A✓       0/0       94%   2    contracts:locked
+  billing            domain   P2  COMPLETE   0/3     F✓ C4s P✓ A:fake  4/0       86%   1    contracts:add
+  settlement         domain   P2  COMPLETE   0/3     F✓ C6s P✓ A:fake  6/0       82%   0    contracts:add
+  payouts            domain   P3  COMPLETE   0/2     F✓ C✓ P✓ A✓       0/0       89%   1    contracts:locked
+  tax-engine         domain   P2  COMPLETE   0/1     F✓ C3s P✓ A:fake  3/0       74%   0    contracts:add
+  ledger             domain   P4  COMPLETE   0/1     F✓ C✓ P✓ A✓       0/0       83%   0    contracts:immut
+
+ACTIVE QUARANTINES & BASELINE FRICTION (3 fakes · 0 ABI drift)
+  ~ billing@P2    ──▶ contracts.billing@P2   FAKE: adapters/fakes/billing_fake.rs (drops@P3)
+  ~ settlement@P2 ──▶ contracts.ledger@P2    FAKE: adapters/fakes/ledger_fake.rs  (drops@P3)
+  ~ tax-engine@P2 ──▶ contracts.tax@P2       FAKE: adapters/fakes/tax_fake.rs     (drops@P3)
+
+NON-BLOCKING WARNINGS & EXPIRING SUPPRESSIONS (14W · Page 1/1)
+  [1] W/L2 · TOKEN_CAP_WARN (6 files >= 80%) · fix: split modules before P4 promotion
+      domains/payment/core/ledger.rs:1:1          payment@P3     3,948/4,200 BPE (94%)
+      domains/payouts/core/disburse.rs:1:1        payouts@P3     3,738/4,200 BPE (89%)
+      domains/billing/flow/invoice.rs:1:1         billing@P2     3,612/4,200 BPE (86%)
+      [+3 more]
+
+  [2] W/L2 · ACTIVE_PRAGMA_PRESSURE (5 pragmas) · fix: burn down before target phase
+      domains/payment/adapters/gw.rs:88:1         payment@P3     NO_UNBOUNDED_QUERIES (until:P4)
+      domains/payouts/adapters/bank.rs:41:1       payouts@P3     IO_IN_LOOP_DETECTED  (until:P4)
+      [+3 more]
+
+  [3] W/L1 · RECOMMEND_DIR_LAYOUT (3 units 500..800 LOC) · fix: switch layout -> `dir`
+      domains/billing/manifest.yaml:1:1           billing@P2     642 LOC in flat layout
+
+HYGIENE, BUDGETS & DEBT PRESSURE
+  Baseline Debt : 1,284 ratcheted (412 frozen@P3+ · `lasagna check --prune-baseline --reason ...`)
+  Legacy Freeze : 2 dirs (src/legacy-core/**, src/v1-monolith/** · 18.4k LOC unprincipled)
+  Dirty/Scope   : 4 dirty files · 0 scope violations · 0 hard-lock violations
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 0 · Current Phases Nominal (14W, 1,284 baselined debt) · Next: `lasagna promote payment P4 --dry-run`
+════════════════════════════════════════════════════════════════════════════════════════════

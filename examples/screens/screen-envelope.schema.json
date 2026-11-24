@@ -63,6 +63,17 @@
       "type": "array",
       "items": { "$ref": "#/$defs/UnitPhaseStatus" }
     },
+    "unit_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "failing", "drifting", "nominal_hidden"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "failing": { "type": "integer", "minimum": 0 },
+        "drifting": { "type": "integer", "minimum": 0 },
+        "nominal_hidden": { "type": "integer", "minimum": 0 }
+      }
+    },
     "cross_phase_edges": {
       "type": "array",
       "items": { "$ref": "#/$defs/CrossPhaseCoupling" }

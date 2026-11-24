@@ -1,27 +1,36 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA PROMOTE · unit: payment · P2 ──▶ P3 · DENIED · 118ms
- gate: L1✓ L2✗ L3✗ L4✗ L5✗ L6✓ · approval: Auto · trace: 9f8a1d11
+ LASAGNA PROMOTE · unit: ledger · P3 ──▶ P4 · DENIED · 284ms
+ gate: L1✗ L2✗ L3✗ L4✗ L5✗ L6✓ · approval: Signed · trace: 9f8a1d11
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-TRANSITION GATES (payment: P2 ──▶ P3)
-  [✗] Current Phase Complete : 4 violations in payment@P2 flow/ (ZERO_STUBS_VIOLATED)
-  [✗] Upstream Floor         : contracts.billing pinned 2a71d0e8 != live 9c4410f3 (ABI_PIN_MISMATCH)
-  [✗] P3 Quarantine          : active fake `adapters/fakes/billing_fake.rs` must drop before P3
-  [✗] Stub Burndown          : 4 illegal stubs in flow/** (P2 ZeroStubs) + 2 in core/** (P3 cap: 0)
-  [✗] Pragma Expiry          : 1 pragma until=P3 in adapters/gw.rs:88 (target_phase >= until)
-  [✗] L4 Tests               : `unit` + `integration` green required; 2 contract tests FAILED
-  [✓] L6 Containment         : 0 out-of-scope edits, 0 dirty control files
+TRANSITION GATES (ledger: P3 ──▶ P4 · 11 blockers across 9 P4-hardening rules)
+  [✓] Current P3 Complete  : ledger@P3 passes current-phase gates (0 P3 errors)
+  [✗] P4 Strict Layout     : 2 single-file `dir` layers (`StrictSingleFileDir`)
+  [✗] P4 Dependency Lock   : 3 floating semver specs in `Cargo.toml` (`RequirePinnedDependencies`)
+  [✗] P4 DDL Safety        : 1 destructive `DROP COLUMN` migration (`EnforceExpandAndContractDdl`)
+  [✗] P4 Reachability BFS  : 4 zombie files reachable only via `tests/` (`RequireReachabilityBfs`)
+  [✗] P4 Dead Code / Deps  : 6 unused exports (`ZeroDeadExports`) + 2 unused crates (`ZeroUnusedDeps`)
+  [✗] P4 Clones & Pragmas  : 1 Rule-of-3 clone (`RuleOfThreeClones`) + 3 active pragmas (`ZeroPragmas`)
+  [✗] P4 Ownership & Flags : 2 phantom `owns_*` claims (`ZeroPhantomOwnership`) + 2 stale flags
+  [✗] P4 E2E Suite         : `test_globs: ["*"]` — 3 E2E tests FAILED under `--strict`
+  [✗] Approval Signature   : `--sign` missing (`ApprovalPolicy::Signed` required for P4)
 
-BLOCKED DEPENDENCIES & REQUIRED REMEDIATIONS (6 blockers)
-  0. [PROMOTE_REQUIRES_CURRENT_COMPLETE · E2/L3] payment@P2 incomplete → `lasagna check --scope payment`
-  1. [ABI_PIN_MISMATCH · E3/L3]                  contracts.billing pin stale → `lasagna contract diff --base HEAD~1`
-  2. [FAKE_ACTIVE_AT_P3 · E3/L3]                 adapters/fakes/billing_fake.rs → wire real port or `demote`
-  3. [ZERO_STUBS_VIOLATED · E3/L3]               4 files in flow/** + 2 in core/** → implement or prune
-  4. [PRAGMA_EXPIRED · E3/L2]                    adapters/gw.rs:88 (`until=P3`) → resolve before P3 promotion
-  5. [CONTRACT_TEST_FAIL · E5/L5]                tests/billing_contract.rs:29, 54 → 2 assertions failed
+BLOCKING EVIDENCE (24 of 24 P4 lookahead hits)
+  E3/L3 · EnforceExpandAndContractDdl  infra/migrations/202611_ledger.sql:4:1   `ALTER TABLE ledger DROP COLUMN legacy_ref`
+  E3/L3 · RuleOfThreeClones            domains/ledger/core/round.rs:44:1        0.93 sim across 3 domains (49 nodes)
+  E3/L3 · ZeroDeadExports (x6)         domains/ledger/core/journal.rs:12..89    unreferenced pub fns (`export_csv`, ...)
+  E3/L3 · ZeroUnusedDeps (x2)          domains/ledger/Cargo.toml:19,24          `itertools`, `once_cell` unused
+  E3/L3 · NoStaleFeatureFlags (x2)     domains/ledger/flow/post.rs:17,44        `FF_LEDGER_V1_LEGACY` > max age
+  E1/L1 · StrictSingleFileDir (x2)     domains/ledger/flow/ + adapters/         1 file in `dir` layout (collapse -> `flat`)
+  E1/L1 · RequirePinnedDependencies    domains/ledger/Cargo.toml:14..17         `uuid = "^1.4"`, `serde = "~1.0"`
+  E1/L1 · ZeroPhantomOwnership (x2)    domains/ledger/manifest.yaml:11,14       `owns_cache_prefixes: ["ldg2:"]` unreferenced
+  E5/L5 · RequireReachabilityBfs (x4)  domains/ledger/core/batch_old.rs +3      test-only reachability (zombies)
+  E4/L2 · ZeroPragmas (x3)             domains/ledger/adapters/pg.rs:19,52,71   active `lasagna-ignore` forbidden at P4
+  E5/L5 · E2E_SUITE_FAIL               domains/ledger/tests/e2e_close.e2e.rs    3 assertions failed (`--strict`)
+  E2/L6 · MISSING_CRYPTO_SIGNATURE     domains/ledger/manifest.yaml:1:1         pass `--sign` matching allowed_signers
 
-NO STATE MUTATED (domains/payment/manifest.yaml untouched at P2)
+NO STATE MUTATED (domains/ledger/manifest.yaml untouched at P3)
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 3 · Promotion Denied (5 gate failures) · Next: `lasagna check --scope payment`
+ EXIT 3 · P4 Promotion Denied (24 blockers) · Next: `lasagna ctx ledger` | `lasagna check --scope ledger`
 ════════════════════════════════════════════════════════════════════════════════════════════

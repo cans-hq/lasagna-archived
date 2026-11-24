@@ -1,0 +1,60 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CHECK · wave:P1 · feat/wave-contracts @ 7b2e19c · offline · 19ms · p1/1
+ engine: L0✓ L1✗ L2✓ L3✗ L4· L5· L6✗ · 37E 2W (37/37 shown) · trace: 9f8a1e20
+════════════════════════════════════════════════════════════════════════════════════════════
+
+POSTURE (12 units: P0:5 P1:7 | FAIL:10 DRIFT:0 OK:2 | WAVE: P0-P1 Discovery & Contracts)
+
+NON-NOMINAL UNITS (10 failing · 2 nominal collapsed; --all)
+  UNIT               KIND     PH  STATE      E/W     LAYERS            STUB(A/X) BPE%  DRT  LOCK
+  recon              domain   P0  BLOCKED    6/0     meta:✗ code!      --        18%   2    all-code:forbid
+  disputes           domain   P0  BLOCKED    4/0     meta:✗            --        12%   0    all-code:forbid
+  treasury           domain   P0  BLOCKED    3/0     meta:✗            --        15%   0    all-code:forbid
+  contracts.pricing  contract P1  BLOCKED    9/1     IDL:9 GEN:✗       --        42%   3    zero-bodies
+  contracts.kyc      contract P1  BLOCKED    7/1     IDL:7 GEN:✓       --        38%   1    zero-bodies
+  contracts.fx       contract P1  BLOCKED    5/0     IDL:5 GEN:✓       --        31%   1    zero-bodies
+  contracts.audit    contract P1  BLOCKED    3/0     IDL:3 GEN:✓       --        22%   0    zero-bodies
+  [+3 more failing P0/P1 units]
+
+CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · Page 1/1 · 37 of 37 shown)
+
+  [1] E6/L6 · BOUNDARY_LOCK_VIOLATION (5 hits in P0 units) · fix: `lasagna sweep` (code forbidden@P0)
+      domains/recon/core/match.rs:1:1             recon@P0       created code inside P0 (`access: Forbidden`)
+      domains/recon/flow/run.rs:1:1               recon@P0       created code inside P0 (`access: Forbidden`)
+      [+3 more]
+
+  [2] E3/L3 · DAG_CYCLE_DETECTED (3 SCCs across P0 manifests) · fix: break cycle via contract split
+      domains/disputes/manifest.yaml:12:5         disputes@P0    cycle: disputes ──▶ treasury ──▶ recon ──▶ disputes
+      domains/treasury/manifest.yaml:14:5         treasury@P0    cycle member (len=3)
+      domains/recon/manifest.yaml:11:5            recon@P0       cycle member (len=3)
+
+  [3] E3/L3 · NAMESPACE_COLLISION + SEMANTIC_DRIFT (4 hits) · fix: assign disjoint owns_*
+      domains/disputes/manifest.yaml:8:5          disputes@P0    owns_tables `ledger_entries` collides w/ ledger
+      domains/treasury/manifest.yaml:9:5          treasury@P0    owns_events `payment.*` overlaps payment
+      contracts/kyc/idl/types.rs:11:1             contracts.kyc@P1  drift: `KycVerifyed` vs `KycVerified` (dist=1)
+      [+1 more]
+
+  [4] E3/L3 · NO_FUNCTION_BODIES + NO_BRANCHING_OR_DEFAULTS (12 hits in P1 IDL) · fix: strip impls
+      contracts/pricing/idl/types.rs:28:5         contracts.prc@P1  fn `calc_spread()` contains executable body
+      contracts/pricing/idl/types.rs:44:9         contracts.prc@P1  `if/match` branching in `QuoteReq`
+      contracts/kyc/idl/types.rs:19:5             contracts.kyc@P1  `#[default]` value in contract struct
+      [+9 more]
+
+  [5] E3/L3 · NO_UNTYPED_ESCAPE_HATCHES + NO_LOSSY_PRIMITIVES (7 hits in P1) · fix: nominal newtypes
+      contracts/pricing/idl/types.rs:14:12        contracts.prc@P1  `pub rate: f64` (lossy float money)
+      contracts/fx/idl/types.ts:9:18              contracts.fx@P1   `payload: any` (untyped escape)
+      [+5 more]
+
+  [6] E2/L3 · NO_PRE_SHIP_COMPAT_SHIMS + NO_WIRE_ALIASES (3 hits) · fix: delete _v2 shim & alias
+      contracts/pricing/idl/types.rs:61:5         contracts.prc@P1  `#[serde(alias = "amt")]` forbidden
+      domains/disputes/manifest.yaml:15:3         disputes@P0       compat redirect `disputes_v2` at P0
+      [+1 more]
+
+  [7] E1/L1 · TRANSPARENT_PRIMITIVE_ALIAS (3 hits) · fix: wrap in nominal struct/newtype
+      contracts/fx/idl/types.ts:4:1               contracts.fx@P1   `export type CurrencyCode = string;`
+      contracts/audit/idl/types.go:7:1            contracts.aud@P1  `type ActorId = string`
+      [+1 more]
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 6 · P0 Write-Lock Tamper + 32 P0/P1 Violations · Next: `lasagna sweep` | `lasagna ctx pricing`
+════════════════════════════════════════════════════════════════════════════════════════════

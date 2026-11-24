@@ -1,20 +1,24 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA SWEEP · scope: payment · HARD-LOCK TAMPER DETECTED · 19ms
+ LASAGNA SWEEP · scope: payment · HARD-LOCK TAMPER DETECTED · 24ms
  quarantine: q_20261123_9f2b · trace: 9f8a1d13
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-! SECURITY & CONTAINMENT VIOLATIONS (EXIT 6)
-  Agent attempted direct edits to kernel-locked files outside transactional CLI commands.
+! SECURITY & CONTAINMENT VIOLATIONS (EXIT 6 · 14 ARTIFACTS)
+  Agent mutated kernel-locked files outside transactional CLI commands.
 
-  VIOLATION            PATH                                 PRE-BLAKE3   ACTION TAKEN
-  HARD_LOCK_TAMPER     lasagna.yaml                         f03b9a12     stashed → restored HEAD
-  HARD_LOCK_TAMPER     domains/payment/manifest.yaml        18c4e209     stashed → restored HEAD
-  LEGACY_EXPANSION     legacy/billing_bridge.rs             77a1d4f0     quarantined → removed
-  OUT_OF_SCOPE (x3)    domains/billing/core/*.rs            (3 files)    stashed → restored HEAD
+  VIOLATION          PATH                                         PRE-BLAKE3   ACTION TAKEN
+  HARD_LOCK_TAMPER   lasagna.yaml                                 f03b9a12     stashed → restored HEAD
+  HARD_LOCK_TAMPER   lasagna.lock                                 c912a804     stashed → restored HEAD
+  HARD_LOCK_TAMPER   domains/payment/manifest.yaml                18c4e209     stashed → restored HEAD
+  HARD_LOCK_TAMPER   domains/payment/AGENT.md                     9e01b442     stashed → restored HEAD
+  HARD_LOCK_TAMPER   .lasagna/baseline.json                       44d19f07     stashed → restored HEAD
+  LEGACY_EXPANSION   legacy/billing_bridge.rs                     77a1d4f0     quarantined → removed
+  OUT_OF_SCOPE (x5)  domains/billing/core/*.rs (5 files)          a81f..0e31   stashed → restored HEAD
+  AUTO_PURGE_STEM(x3)domains/payment/core/*_v2.rs (3 files)       d120..99a1   quarantined → removed
 
-  ✔ Quarantined evidence → .lasagna/quarantine/q_20261123_9f2b/
+  ✔ Quarantined evidence → .lasagna/quarantine/q_20261123_9f2b/manifest.json
   ✔ Appended high-severity AuditEvent (TamperRevert) → .lasagna/audit/events.jsonl
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 6 · Hard-Lock Tamper Reverted · Next: `lasagna check`
+ EXIT 6 · Hard-Lock Tamper Reverted (14 swept) · Next: `lasagna check --scope payment`
 ════════════════════════════════════════════════════════════════════════════════════════════

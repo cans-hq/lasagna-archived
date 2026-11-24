@@ -1,45 +1,85 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CHECK · scope: global · feat/refund @ 9a4f1c2 · offline · 44ms (92% cache)
- engine: L0✓ L1✓ L2! L3✗ L4✗ L5· L6✓ · trace: 9f8a1c02
+ LASAGNA CHECK · global · feat/multi-payout @ 9a4f1c2 · offline · 48ms (78% cache) · p1/7
+ engine: L0✓ L1✗ L2✗ L3✗ L4✗ L5· L6! · 314E 47W (50/314 shown) · trace: 9f8a1c02
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-PHASE POSTURE (6 units)
-  P0:0  P1:0  P2:2  P3:2  P4:2   |   Complete: 4   Incomplete: 2   Drift: 1
+POSTURE (28 units: P0:3 P1:4 P2:8 P3:7 P4:6 | FAIL:19 DRIFT:6 OK:3 | DEBT:1,284 frozen@P3+)
 
-UNIT CURRENT-PHASE COMPLETION
-  UNIT               PHASE  STATUS           LAYER HEALTH          BOUNDARY LOCKS           STUBS (ALLOW/BAD)  DRILL-DOWN
-  payment            P3     INCOMPLETE (2E)  F:✓ C:2E P:✓ A:✓      contracts:locked         0 / 0 illegal      ctx payment
-  billing            P2     INCOMPLETE (1E)  F:1E C:3s P:✓ A:fake  contracts:additive       4 / 0 illegal      ctx billing
-  contracts.billing  P2     DRIFT WARN (1W)  IDL:drift GEN:ok      breaking changes         --                 contract diff --base main
-  identity           P3     COMPLETE         F:✓ C:✓ P:✓ A:✓       contracts:locked         0 / 0              ctx identity
-  apps.api           P4     COMPLETE         routes:✓ workers:✓    contracts:locked         --                 ctx apps.api
-  lang-rust          P4     COMPLETE         core:✓ tests:✓        contracts:locked         0 / 0              ctx lang-rust
+NON-NOMINAL UNITS (19 failing / 6 drifting · 3 nominal collapsed; pass --all to expand)
+  UNIT               KIND     PH  STATE      E/W     LAYERS (F/C/P/A)  STUB(A/X) BPE%  DRT  LOCK
+  payment            domain   P3  BLOCKED    42/6    F✓ C34 P1 A7      0/4       96%   11   contracts:locked
+  billing            domain   P2  BLOCKED    29/8    F12 C9 P✓ A8      14/5      88%   7    contracts:add
+  payouts            domain   P3  BLOCKED    18/2    F✓ C11 P2 A5      0/2       104%  9    contracts:locked
+  ledger             domain   P4  BLOCKED    31/4    F3 C19 P✓ A9      0/1       91%   6    contracts:immut
+  settlement         domain   P2  BLOCKED    24/3    F8 C6  P✓ A10     9/3       82%   4    contracts:add
+  fraud-eval         domain   P3  BLOCKED    19/5    F✓ C14 P1 A4      0/0       79%   3    contracts:locked
+  recon              domain   P1  BLOCKED    14/1    IDL:14            --        64%   5    domains:forbid
+  tax-engine         domain   P3  BLOCKED    11/2    F✓ C8  P✓ A3      0/1       85%   2    contracts:locked
+  contracts.billing  contract P2  DRIFT!     4/3     IDL:4 GEN:✗       --        51%   2    breaking!
+  contracts.identity contract P4  DRIFT!     2/0     IDL:2 GEN:✓       --        44%   1    locked!
+  apps.api           app      P4  BLOCKED    12/1    R4 W5 WR3         --        77%   3    prod-mount:held
+  apps.worker        app      P3  BLOCKED    9/2     R✓ W6 WR3         --        72%   2    staging:held
+  [+13 more non-nominal units · `lasagna check --units-page 2`]
 
-CROSS-PHASE COUPLINGS & QUARANTINES
-  ! payment@P3 ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (pinned 2a71d0e8 != live 9c4410f3)
-  ~ billing@P2 ──▶ contracts.billing@P2   FAKE ACTIVE: adapters/fakes/billing_fake.rs (drops at P3)
+CROSS-PHASE COUPLINGS & QUARANTINES (11 degraded / 18 total)
+  ! payment@P3    ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (2a71d0e8 != 9c4410f3) + UPSTREAM<P3
+  ! payouts@P3    ──▶ contracts.billing@P2   ABI_PIN_MISMATCH (2a71d0e8 != 9c4410f3) + UPSTREAM<P3
+  ! apps.api@P4   ──▶ contracts.identity@P4  DIAMOND_CONFLICT (8f3c91a0 vs 2a71d0e8 vs live 9c4410f3)
+  ! ledger@P4     ──▶ contracts.identity@P4  ABI_PIN_MISMATCH (8f3c91a0 != 9c4410f3)
+  ~ billing@P2    ──▶ contracts.billing@P2   FAKE: adapters/fakes/billing_fake.rs (drops@P3)
+  ~ settlement@P2 ──▶ contracts.ledger@P2    FAKE: adapters/fakes/ledger_fake.rs  (drops@P3)
+  [+5 more degraded edges · `lasagna contract diff --base main`]
 
-PHASE INVARIANTS & INTEGRITY VIOLATIONS (Page 1 of 2 · 3 of 4 shown · next: `lasagna check --page 2`)
-  1. [P3 INVARIANT · ABI_PIN_MISMATCH · E3/L3]
-     domains/payment/manifest.yaml:20:5 (payment@P3)
-     Contract pin for `contracts.billing` drifted (2a71d0e8 != 9c4410f3).
-     fix: Run `lasagna contract diff --base HEAD~1` then update pin or `demote payment P2 --soft`.
+CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · Page 1/7 · 50 of 314 shown)
 
-  2. [P3 PURE CORE · CORE_IMPURE_SIGNATURE · E3/L3]
-     domains/payment/core/ledger.rs:48:12 (payment@P3)
-     Closure `Fn(&Entry) -> bool` violates P3 `PureOnly` in `core/`.
-     fix: Replace closure with pure data predicate struct; dispatch in `flow/`.
+  [1] E3/L3 · CORE_IMPURE_IO (68 hits across 6 units) · fix: inject ports/, move I/O -> adapters/
+      domains/payment/core/ledger.rs:48:19        payment@P3     std::time::SystemTime::now()
+      domains/payment/core/ledger.rs:91:12        payment@P3     sqlx::PgPool
+      domains/payment/core/refund_calc.rs:17:5    payment@P3     rand::thread_rng()
+      domains/payouts/core/disburse.rs:29:14      payouts@P3     reqwest::Client
+      domains/ledger/core/journal.rs:103:8        ledger@P4      tokio::fs::read(...)
+      domains/fraud-eval/core/score.rs:44:11      fraud-eval@P3  std::env::var("RISK_KEY")
+      [+62 more · `lasagna check --scope payment` | `lasagna ctx payment --layer core`]
 
-  3. [P2 SKELETON · COMPILER_ERROR · E5/L4]
-     domains/billing/flow/invoice.rs:19:9 (billing@P2)
-     `cargo check` failed: expected `Result<InvoiceId, BillingErr>`, found `()`.
-     fix: Return `Err(BillingErr::NotImplemented)` or `todo!()` (allowed in P2).
+  [2] E3/L3 · ABI_PIN_MISMATCH (19 hits across 5 units) · fix: `lasagna contract diff --base HEAD~1`
+      domains/payment/manifest.yaml:20:5          payment@P3     contracts.billing (2a71d0e8 != 9c4410f3)
+      domains/payouts/manifest.yaml:18:5          payouts@P3     contracts.billing (2a71d0e8 != 9c4410f3)
+      domains/ledger/manifest.yaml:22:5           ledger@P4      contracts.identity (8f3c91a0 != 9c4410f3)
+      apps/api/Cargo.toml:14:1                    apps.api@P4    diamond pin conflict (3 hashes)
+      [+15 more]
 
-PHASE HYGIENE, BUDGETS & CONTAINMENT
-  Token Caps : payment/core/ledger.rs 3920/4200 (93% [WARN]) · pack dirty total: 12,280
-  Pragmas    : 1 active (`payment/adapters/gw.rs:88` until=P4 [VALID IN P3])
-  Debt/Sweep : 14 baselined (frozen at P3+) · 3 dirty files · 0 hard-lock or scope violations
+  [3] E3/L3 · IO_IN_LOOP_DETECTED (27 hits across 4 units) · fix: batch port call / bounded cursor
+      domains/payment/flow/payout.rs:64:9         payment@P3     ledger_port.post() in `for item`
+      domains/billing/flow/invoice.rs:112:13      billing@P2     db_port.upsert() in `.iter().map()`
+      domains/settlement/flow/batch.rs:51:9       settlement@P2  fx_port.quote() in `while next()`
+      [+24 more]
+
+  [4] E3/L3 · CROSS_DOMAIN_TABLE_ACCESS (14 hits across 3 units) · fix: bind via contract or `reads_tables`
+      domains/payouts/adapters/pg_repo.rs:77:12   payouts@P3     UPDATE `payments` (owned: payment)
+      domains/ledger/adapters/pg_close.rs:41:9    ledger@P4      INSERT `invoices` (owned: billing)
+      [+12 more]
+
+  [5] E2/L3 · CONTRACT_DRIFT_DETECTED (11 hits across 2 contracts) · fix: `contract add v2` | `demote --cascade`
+      contracts/billing/idl/types.rs:14:1         contracts.bill@P2  sig mutated: `reserve_invoice`
+      contracts/identity/idl/types.rs:22:1        contracts.id@P4    removed: `pub struct SessionToken`
+      [+9 more]
+
+  [6] E1/L1 · LEGACY_EXPANSION_FORBIDDEN + ZERO_LOC (23 hits) · fix: `lasagna sweep`
+      legacy/billing_shim.rs:1:1                  legacy         untracked file in frozen legacy
+      domains/payment/ports/.gitkeep:1:1          payment@P3     BANNED_FILENAME (.gitkeep)
+      domains/recon/core/reconcile.rs:1:1         recon@P1       ZERO_LOC_FILE_FORBIDDEN (0 lines)
+      [+20 more]
+
+  [7] E4/L2 · TOKEN_CAP / NO_SILENT_SLOP / INVALID_PRAGMA (44 hits) · fix: split >4200 BPE & remove slop
+      domains/payouts/core/disburse.rs:1:1        payouts@P3     4,380/4,200 BPE (104% OVER)
+      domains/billing/core/tax.rs:12:1            billing@P2     empty catch + illegal pragma (until:P4)
+      [+42 more]
+
+HYGIENE, BUDGETS & DEBT PRESSURE
+  BPE Hot (>80%): 14 files (peak: payouts/core/disburse.rs 4380/4200 [104%], payment/core/ledger.rs 4032/4200 [96%])
+  Pragmas       : 21 active (9 EXPIRED, 4 non-suppressible violations) | Baseline Debt: 1,284 (FROZEN@P3+: 412)
+  Dirty/Scope   : 57 dirty files · 6 scope leaks · 2 hard-lock warnings · L4/L5 skipped (fail-fast @ L3)
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 3 · Phase Incomplete · Next: `lasagna ctx payment` | `lasagna check --scope billing` | `--page 2`
+ EXIT 3 · 314E/47W across 25 units (p1/7) · Next: `lasagna sweep` | `lasagna check --page 2` | `lasagna ctx payment`
 ════════════════════════════════════════════════════════════════════════════════════════════

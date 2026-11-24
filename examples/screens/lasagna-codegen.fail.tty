@@ -1,20 +1,18 @@
 ════════════════════════════════════════════════════════════════════════════════════════════
- LASAGNA CONTRACT CODEGEN · target: contracts.billing · --strict · idl: proto · 84ms
+ LASAGNA CONTRACT CODEGEN · target: contracts.billing · --strict · idl: proto · 92ms
  idl_blake3: 6f1a09c2 · gen_blake3: 3b8e4110 (PARITY MISMATCH) · trace: 9f8a1e0b
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-CODEGEN PARITY & TAMPER FAILURES (EXIT 1)
-  1. [TOPOLOGY · CODEGEN_PARITY_MISMATCH · E1/L4]
-     contracts/billing/gen/billing.pb.rs:42:1 (contracts.billing@P2)
-     Hand-edited generated artifact diverges from clean temp-dir `codegen` output:
-       - idl/billing.proto defines `int64 amount_minor = 2;`
-       + gen/billing.pb.rs contains manual `pub amount: f64` (`NoLossyPrimitives` bypass attempt)
-     fix: Discard manual edits in `contracts/billing/gen/**` and run `lasagna contract codegen billing`.
+CODEGEN PARITY & SANDBOX VIOLATIONS (EXIT 1 · 5 FAILURES)
+  FILE / TARGET                           LINE:COL   RULE                         DETAIL
+  contracts/billing/gen/billing.pb.rs     42:1       CODEGEN_PARITY_MISMATCH      manual `pub amount: f64` != `int64 amount_minor`
+  contracts/billing/gen/billing.pb.rs     89:5       CODEGEN_PARITY_MISMATCH      hand-added `#[serde(alias = "amt")]`
+  contracts/billing/gen/events.pb.rs      19:1       CODEGEN_PARITY_MISMATCH      stale generated artifact (missing `CreditNoteId`)
+  contracts/billing/idl/billing.proto     1:1        CODEGEN_WRITE_BOUNDARY       plugin wrote outside `contracts/*/gen/**`
+  contracts/billing/gen/orphan_gen.rs     1:1        CODEGEN_STALE_ARTIFACT       file absent from clean temp-dir `codegen` output
 
-  2. [CAPABILITY · CODEGEN_WRITE_BOUNDARY · E1/L4]
-     contracts/billing/idl/billing.proto:1:1
-     `codegen` plugin attempted dirty write outside `contracts/*/gen/**` under `--strict`.
+fix: Discard manual edits in `contracts/billing/gen/**` and regenerate cleanly.
 
 ════════════════════════════════════════════════════════════════════════════════════════════
- EXIT 1 · Codegen Parity Mismatch · Next: `lasagna contract codegen billing` | `lasagna sweep`
+ EXIT 1 · Codegen Parity Mismatch (5 failures) · Next: `lasagna contract codegen billing` | `lasagna sweep`
 ════════════════════════════════════════════════════════════════════════════════════════════
