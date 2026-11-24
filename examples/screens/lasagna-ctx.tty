@@ -1,0 +1,45 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CTX · scope: payment · phase: P3 · tier: auto → sigs · 26ms
+ budget: 11,420 / 12,000 BPE (95% HOT) · compile-check: PASS · chunk: 1/3 · trace: 9f8a1c03
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CONTAINMENT & WRITE BOUNDARY
+  WRITABLE NOW : domains/payment/** (scoped unit), apps/** (Staging wiring only)
+  LOCKED       : contracts/* (P3+ locked), foreign domains, hard_control_locks, .lasagna/baseline.json
+  EXCLUDED     : foreign domain impls, unreferenced exports, 6 unrelated files deferred
+
+PACKED SLICE INVENTORY (14 files total · 8 in chunk 1/3 · 6 deferred in chunks 2–3)
+  TIER  FILE                                          MODE      BPE         STATUS / DIAGNOSTIC
+  T2    domains/payment/manifest.yaml                 full      480         ! 1 ABI_PIN_MISMATCH
+  T2    domains/payment/AGENT.md                      full      540 / 600   90% WARN
+  T2    contracts/identity/idl/types.rs               sigs      920         NOMINAL (8f3c91a0)
+  T2    contracts/billing/idl/types.rs                sigs      1,280       ! ABI DRIFT (2a71!=9c44)
+  T2    domains/payment/adapters/fakes/billing_fake.rs sigs     410         ! FORBIDDEN_AT_P3
+  T3    domains/payment/core/ledger.rs                full      4,032/4,200 96% [WARN] · 3 L3 errors
+  T3    domains/payment/flow/payout.rs                full      2,140/4,200 51% · 1 IO_IN_LOOP
+  T3    domains/payment/adapters/pg_ledger.rs         full      1,618/4,200 39% · 2 L3 errors
+
+── [TIER 2 · CONTROL & CONTRACTS (sigs)] ───────────────────────────────────────────────────
+▶ domains/payment/manifest.yaml: id=payment kind=domain lang=rust phase=P3
+  owns_tables=[payments, ledger_entries] owns_events=[payment.*]
+  depends_on: contracts.identity@8f3c91a0 (OK) | contracts.billing@2a71d0e8 (! live=9c4410f3)
+▶ contracts/billing/idl/types.rs (sigs stripped · in-memory cargo check PASS)
+  pub struct InvoiceId(pub Uuid);
+  pub enum BillingErr { NotImplemented, QuotaExceeded, InvalidCurrency }
+  pub trait BillingContract { fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>; }
+
+── [TIER 3 · TARGET SLICE (annotated inline faults)] ─────────────────────────────────────────
+▶ domains/payment/core/ledger.rs (4,032 / 4,200 BPE · 96% [WARN])
+ 48 │ pub fn filter_entries(entries: &[Entry], pred: impl Fn(&Entry) -> bool) -> Vec<Entry> { // ! E3 CORE_IMPURE_SIGNATURE
+ 91 │     let pool: sqlx::PgPool = ...;                                                       // ! E3 CORE_IMPURE_IO
+▶ domains/payment/flow/payout.rs (2,140 / 4,200 BPE · 51%)
+ 64 │ for item in batch { ledger_port.post(&item)?; }                                         // ! E3 IO_IN_LOOP_DETECTED
+▶ domains/payment/adapters/pg_ledger.rs (1,618 / 4,200 BPE · 39%)
+ 34 │ sqlx::query("SELECT * FROM ledger_entries")                                             // ! E3 NO_UNBOUNDED_QUERIES
+
+── DEFERRED IN CHUNKS 2–3 (6 files · 11,890 BPE) ───────────────────────────────────────────
+  core/refund_calc.rs (2,840) · core/settlement.rs (2,610) · adapters/stripe_gw.rs (2,490) · +3 tests (3,950)
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ CHUNK 1/3 · 11,420/12,000 BPE · Next: `lasagna ctx payment --cursor c_9f8a1c02_2` | `lasagna check --scope payment`
+════════════════════════════════════════════════════════════════════════════════════════════

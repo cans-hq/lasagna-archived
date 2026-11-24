@@ -1,0 +1,581 @@
+# ==============================================================================
+# LASAGNA MASTER ARCHITECTURAL SPECIFICATION (lasagna.yaml)
+# Contract: Zero-Runtime · Polyglot Dev/CI Governance Kernel · Tier 1 Cascade
+# Cohesion: Spatial (What/Where) · Temporal (When) · Behavioral (Execution) · Kernel
+# ==============================================================================
+version: "1.0"
+schema_version: 1
+
+# ==============================================================================
+# 1. SPATIAL TOPOLOGY & STRUCTURAL GEOMETRY (WHAT & WHERE: PHASE-INVARIANT)
+# ==============================================================================
+topology:
+  max_depth: 3                         # Relative from unit root; exceeding -> TOPOLOGY_DEPTH_EXCEEDED
+  enforce_strict_whitelist: true       # Unmapped files fail Layer 1 immediately
+  reject_symlinks_and_hardlinks:       # Absolute ban on tracked filesystem indirection
+    enabled: true
+    scope: git_tracked_only            # Permits untracked pnpm/nix runtime node_modules symlinks
+  root_allowlist:                      # Recursive workspace & non-code Layer 1 whitelist
+    - "lasagna.yaml"
+    - "lasagna.lock"
+    - "Cargo.toml"
+    - "Cargo.lock"
+    - "package.json"
+    - "pnpm-lock.yaml"
+    - "go.mod"
+    - "go.sum"
+    - "README*"
+    - "LICENSE*"
+    - "docs/**"
+    - "scripts/**"
+    - "examples/**"
+    - ".github/**"
+    - ".gitignore"
+    - ".gitattributes"
+    - ".editorconfig"
+    - ".tool-versions"
+    - "REPO_MAP.md"
+    - "AGENTS.md"
+  banned_filenames:
+    - ".gitkeep"
+  case_insensitive_collision_check: true
+  barrel_policy: domain_root_only      # deny | domain_root_only | allow
+
+  # Strangler-fig freeze paths (Modifications permitted; additions trigger LEGACY_EXPANSION_FORBIDDEN)
+  legacy_paths:
+    - "legacy/**"
+
+  # Mass floors & layout escalation thresholds (LOC-based, phase-agnostic)
+  flat_max_loc: 500                    # Units <500 LOC forced to `flat` layout without ports/
+  dir_required_loc: 800                # 500–800 LOC warns; >800 LOC mandates `dir` layout
+  max_loc_per_unit: 8000               # Exceeding -> TOPOLOGY_SPLIT_REQUIRED
+  reject_zero_loc_files: true          # 0-LOC file placeholders strictly banned; fails L1
+  reject_empty_layers: true            # In `dir` layout, 0-file layer dirs -> TOPOLOGY_EMPTY_LAYER
+
+  yaml_strict:
+    deny_unknown_fields: true
+    reject_duplicate_keys: true
+    reject_anchors_aliases: true
+
+  # Structural capacity limits (Evaluated on populated layers; strict escalation via lifecycle)
+  file_limits:
+    dir_layer:
+      min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER; 1 = warn (error via StrictSingleFileDir)
+      min_exempt_layers: [ports, assets, tests, adapters]
+      max: 8                           # Per implementation dir layer (flow, core, adapters)
+    unit_impl_max: 16                  # Combined flow + core + ports + adapters ceiling
+    contract_max: 6                    # Per contracts/<id> excluding gen/** and tests/**
+    tests_max: 20
+
+  units:
+    # Workspace root mappings: Maps folder globs to unit kinds or dynamic manifest resolution
+    unit_roots:
+      "domains/*": { kind: domain }
+      "crates/*": { from_manifest: true }
+      "packages/*": { from_manifest: true }
+      "apps/*": { kind: app }
+    core: [apps, domains, contracts, platform, packages, infra]
+    extensions: plugins                # Unlocks plugins/* macro-units
+
+  naming:
+    flat_pattern: "{unit}.{layer}.{ext}"
+    fakes_dir: "adapters/fakes"
+    test_tiers:
+      smoke: "*.smoke.*"
+      flow: "*.flow.*"
+      unit: "*.unit.*"
+      prop: "*.prop.*"
+      integration: "*.integration.*"
+      e2e: "*.e2e.*"
+
+  defaults:
+    domain:
+      allowed_layers: [flow, core, ports, adapters, tests]
+      layout: { flow: flat, core: dir, ports: flat, adapters: dir, tests: dir }
+    kernel:
+      allowed_layers: [flow, core, ports, adapters, tests]
+      layout: dir
+    plugin:
+      allowed_layers: [core, assets, tests]
+      layout: dir
+    contract:
+      allowed_layers: [idl, gen, tests]
+      layout: dir
+    app:
+      allowed_layers: [routes, workers, wiring, tests]
+      max_depth: 5                     # Permits nested file-system routing conventions
+      layout: flat
+    platform:
+      allowed_layers: [core, adapters, tests]
+      layout: dir
+    package:
+      allowed_layers: [core, tests]
+      layout: flat
+    infra:
+      allowed_layers: [manifests, charts, tests]
+      layout: flat
+      enforce_flat_pattern: false      # Permits Dockerfile, compose.yaml, *.tf directly under infra/
+
+  banned_stems:
+    - utils
+    - helpers
+    - common
+    - misc
+    - shared
+    - temp
+    - scratch
+    - debug
+
+  banned_patterns:
+    - "^.*(_v\\d+|_old|_copy|\\.bak)$"
+    - "^.*\\.tmp$"
+
+  exemptions:
+    codegen:
+      paths: ["contracts/*/gen/**"]    # Exempt from depth, AST cyclomatic & token caps; IDL parity enforced
+      bypass_depth: true
+
+# ==============================================================================
+# 1B. CONTRACT TOPOLOGY & BLAST-RADIUS GOVERNANCE
+# ==============================================================================
+contracts:
+  default_mode: domain_federated        # consumer_driven | hub_and_spoke | domain_federated
+  default_max_dependents: 8             # Exceeding -> CONTRACT_BLAST_RADIUS_EXCEEDED
+  enforce_consumer_parity: true         # Consumer ABI pins must match exported signatures
+  modes:
+    consumer_driven:
+      max_dependents: 4
+      require_consumer_tests: true      # Consumer domains must supply contract suites
+    hub_and_spoke:
+      max_dependents: unlimited
+      require_additive_only: true       # Zero deprecations/removals allowed at P2+
+      enforce_abi_compat_depth: 3       # Must maintain backward compat across 3 git minor tags
+    domain_federated:
+      max_dependents: 8
+
+# ==============================================================================
+# 2. SPATIAL ISOLATION: NAMESPACES & REACHABILITY
+# ==============================================================================
+namespaces:
+  enforce_ownership: true
+  locks:
+    tables: true                       # adapters/ SQL must match owns_tables | reads_tables
+    cache_prefix: true                 # manifest.owns_cache_prefixes
+    events: true                       # manifest.owns_events | subscribes_events
+    routes: true                       # manifest.owns_routes
+    env: true                          # manifest.owns_env
+    reject_phantom_claims: true        # Enforced when active PhaseSpec enables ZeroPhantomOwnership
+  forbidden_targets:
+    # Strangler protection: Governed units MUST NOT import unprincipled legacy code
+    - source: "domains/**"
+      pattern: "legacy/**"
+      except: ["domains/*/adapters/**"] # Only adapters may touch legacy shims via local ports
+      severity: error
+    - source: "domains/*/flow/**"
+      pattern: "adapters/fakes/**"
+      except: ["domains/*/tests/**"]
+      severity: error
+
+reachability:
+  # Automatic: Any unit with kind: app or kind: contract is a production root,
+  # whether it lives in apps/web, crates/api, or packages/billing-contract
+  production_unit_kinds: [app, contract]
+  # Physical path fallbacks for unmanaged/legacy entrypoints lacking manifest.yaml
+  extra_production_roots: ["legacy/**"]
+  test_roots: ["*/tests/**"]
+  honor_dynamic_entrypoints: true      # Uses manifest.reachability.entrypoint for dynamic/hybrid units
+  external_roots: {}                   # Polyrepo sibling contract roots: { alias: "../repo/contracts" }
+
+# ==============================================================================
+# 3. SPATIAL CONTEXT BUDGETS & PURE AST INVARIANT PARAMETERS
+# ==============================================================================
+token_budget:
+  tokenizer: cl100k_base               # cl100k_base | o200k_base
+  warn_threshold: 0.8
+  caps:
+    per_file: 3000                     # Base cap * language.token_multiplier
+    agent_spec: 600                    # AGENT.md hard ceiling
+    task_pack: 12000                   # Tier 2 + Tier 3 combined cap for `lasagna ctx`
+    state_footer: 250                  # CheckStateFooter ceiling
+    sync_fence: 400                    # Fenced injection cap for harness sync
+  context_packing:
+    default_tier: auto                 # auto | full | sigs | used
+    tier_fallback: true
+    allow_focus_tree_shake: true
+    strip_unreferenced_symbols: true
+    strip_private_impls: true
+    overflow_action: error
+
+ast_rules:                             # Pure thresholds & parameters (phase gates live in lifecycle)
+  rule_of_three:
+    enabled: true
+    scope_layer: core
+    min_domains: 3
+    min_ast_nodes: 40
+    non_error_default_action: warn     # Escalates to error when PhaseSpec includes RuleOfThreeClones
+
+  flow_constraints:
+    max_cognitive: 8                   # Cognitive Complexity <= 8 (replaces rigid cyclomatic limit)
+
+  anti_slop:
+    max_stubs_per_file: 5
+    pragma_until_semantics: exclusive
+    max_pragma_horizon_phases: 1
+    non_suppressible_rules:
+      - NO_SILENT_SLOP
+      - DAG_CYCLE_DETECTED
+      - CROSS_DOMAIN_IMPORT
+      - ABI_PIN_MISMATCH
+      - CONTAINMENT_VIOLATION
+
+  semantic_drift:
+    enabled: true
+    fuzzy_max_distance: 2
+    fuzzy_min_word_length: 5
+    targets: [contracts_exports, owns_tables, owns_events, owns_routes, owns]
+    synonyms:
+      - [postgres, postgresql, pg]
+      - [auth, authentication, signin]
+      - [api, endpoint, route]
+      - [db, database, storage]
+
+  speculative_abstractions:
+    min_adapter_implementations: 2
+
+# ==============================================================================
+# 4. TEMPORAL LIFECYCLE ENGINE (WHEN RULES ACTIVATE: PHASE SCHEDULE)
+# ==============================================================================
+lifecycle:
+  plugin: lifecycle-sdd
+  preset: "github:acme-corp/lasagna-presets//sdd-5#7f8c91a0d4e27b55c9120e4a1f882c01b3d9e0f4"
+  enforce_monotonic_tightening: true   # Deltas may strictly tighten, never relax, preset invariants
+  inherit_lower_phase_rules: true      # Cumulative AST rules: P_k enforces union of P_0..P_k
+  promote_requires_full_completion: true # Promote blocks if current phase is incomplete
+
+  # Sparse PhaseSpec deltas merged over active preset (100% owner of temporal gates)
+  phase_overrides:
+    P0:
+      approval: Auto
+      write_rules:
+        - { target: "{unit_root}/manifest.yaml|{unit_root}/AGENT.md", access: Writable }
+        - { target: "**", access: Forbidden }
+      ast_rules:
+        - { target: "**", kind: ZeroCrossDomainImports }
+        - { target: "**", kind: NoPreShipCompatShims }
+        - { target: "**", kind: NoWireAliases }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
+
+    P1:
+      approval: Signed
+      write_rules:
+        - { target: "contracts/{unit}/**", access: Writable } # Types, IDLs, Errors, Events ONLY. Zero bodies.
+        - { target: "domains/**|apps/**", access: Forbidden }
+      ast_rules:
+        - { target: "contracts/*/idl/**", kind: NoFunctionBodies }
+        - { target: "contracts/**", kind: NoBranchingOrDefaults }
+        - { target: "contracts/**", kind: NoUntypedEscapeHatches }
+        - { target: "contracts/**", kind: NoLossyPrimitives }
+        - { target: "contracts/**", kind: NoTransparentTypeAliases }
+        - { target: "**", kind: NoWireAliases }
+      quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
+
+    P2:
+      approval: Auto
+      write_rules:
+        - { target: "contracts/{unit}/**", access: AdditiveContractOnly }
+        - { target: "{unit_root}/**", access: Writable } # Flow complete; core/adapters stubbed. 0-LOC banned.
+        - { target: "apps/{unit}/**|apps/**", access: Writable }
+      ast_rules:
+        - { target: "flow/**", kind: ZeroStubs }
+        - { target: "flow/**", kind: MaxCognitiveComplexity, value: 8 }
+        - { target: "flow/**", kind: NoErrorErasure }
+        - { target: "flow/**", kind: NoIoInLoops }
+        - { target: "core/**", kind: StubOnlyWithSentinel }
+        - { target: "core/**", kind: MaxStubsPerFile, value: 5 }
+        - { target: "**", kind: NoSilentSlop }
+        - { target: "**", kind: NoWireAliases }
+        - { target: "tests/**", kind: RequireDeterministicTests }
+      quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
+
+    P3:
+      approval: Auto
+      escalate_signed_if: [ContractsChanged, SchemaChanged]
+      write_rules:
+        - { target: "contracts/{unit}/**", access: Locked }
+        - { target: "{unit_root}/**", access: Writable }
+        - { target: "apps/{unit}/**|apps/**", access: Writable }
+      ast_rules:
+        - { target: "flow/**|core/**|adapters/**", kind: ZeroStubs }
+        - { target: "core/**", kind: PureOnly }
+        - { target: "core/**", kind: RequirePureValueSignatures }
+        - { target: "core/**", kind: NoPrematureCaching }
+        - { target: "core/**", kind: NoSilentResilience }
+        - { target: "core/**", kind: NoLossyPrimitives }
+        - { target: "ports/**", kind: RequireMinPortImplementations, value: 2 }
+        - { target: "adapters/**", kind: EnforceNamespaceOwnership }
+        - { target: "adapters/**", kind: RequireBoundedIo }
+        - { target: "adapters/**", kind: NoUnboundedQueries }
+        - { target: "adapters/**", kind: RequireIdempotentMutations }
+        - { target: "adapters/**", kind: NoHighCardinalityLabels }
+        - { target: "adapters/**|core/**", kind: NoDebugNoise }
+        - { target: "adapters/**", kind: NoInsecureDevShortcuts }
+        - { target: "tests/**", kind: NoSharedMutableTestState }
+        - { target: "**", kind: RequireBehavioralContractPass }
+        - { target: "**", kind: FreezeBaseline }
+        - { target: "**", kind: NoWireAliases }
+      quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
+      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.unit.*", "*.prop.*", "*.integration.*"], app_mount_policy: Staging, strict: false }
+
+    P4:
+      approval: Signed
+      write_rules:
+        - { target: "contracts/**|Cargo.toml|Cargo.lock|package.json|package-lock.json|go.mod|pyproject.toml", access: Locked }
+        - { target: "{unit_root}/**", access: Writable }
+        - { target: "apps/**|tests/**", access: Writable }
+      ast_rules:
+        - { target: "**", kind: ZeroStubs }
+        - { target: "**", kind: RequireReachabilityBfs }
+        - { target: "**", kind: RequirePinnedDependencies }
+        - { target: "adapters/**|infra/**", kind: EnforceExpandAndContractDdl }
+        - { target: "core/**", kind: RuleOfThreeClones }
+        - { target: "**", kind: ZeroDeadExports }
+        - { target: "**", kind: ZeroUnusedDeps }
+        - { target: "**", kind: ZeroPragmas }
+        - { target: "**", kind: ZeroPhantomOwnership }
+        - { target: "**", kind: NoStaleFeatureFlags }
+        - { target: "**", kind: StrictSingleFileDir }
+      quarantine: { min_upstream_phase: P4, allow_fake_fallback: false }
+      ci_plan: { l1_l6_scope: [1, 2, 3, 4, 5, 6], test_globs: ["*"], app_mount_policy: Production, strict: true }
+
+# ==============================================================================
+# 5. BEHAVIORAL CONTAINMENT, HARNESS SYNC & SWEEP (EXECUTION INTEGRITY)
+# ==============================================================================
+containment:
+  worktree_fencing: true
+  isolation:
+    env_scrub: ["LD_*", "DYLD_*", "NODE_OPTIONS", "PYTHONPATH", "RUSTFLAGS"]
+
+  negative_invariants:
+    required: true                     # Require `## Negative Invariants` heading in every AGENT.md
+    anchor: "Negative Invariants"
+
+  hard_control_locks:                  # Modified strictly via kernel commands; else Exit 6
+    - ".git/**"
+    - ".lasagna/**"
+    - "lasagna.yaml"
+    - "lasagna.lock"
+    - "REPO_MAP.md"
+    - "**/manifest.yaml"               # Stamped manifests locked at Layer 0; mutated only via CLI transactions
+    - "AGENTS.md"
+    - "**/AGENT.md"
+
+  sync:
+    fence_begin: "<!-- lasagna:begin -->"
+    fence_end: "<!-- lasagna:end -->"
+    targets:
+      - { file: "AGENTS.md", strategy: fenced_replace }
+
+  sweep:
+    non_destructive: true               # Move to quarantine stash instead of hard deleting
+    quarantine_dir: ".lasagna/quarantine"
+    revert_out_of_scope: true
+    auto_purge_patterns:
+      - "**/*_v2.*"
+      - "**/*_copy.*"
+      - "**/*_old.*"
+      - "**/*.bak"
+      - "**/scratch.*"
+      - "**/temp.*"
+
+# ==============================================================================
+# 6. POLYGLOT LANGUAGE PROFILES (COMPILER & AST ADAPTERS)
+# ==============================================================================
+languages:
+  typescript:
+    token_multiplier: 1.0
+    isolation_env: {}
+    file_extensions: [".ts", ".tsx"]
+    ast_parser: tree-sitter-typescript
+    resolver_config: tsconfig.json
+    compiler_delegate: ["tsc", "--noEmit", "--pretty", "false"]
+    strict_compiler_flags: ["--strict", "--noUnusedLocals", "--noUnusedParameters"]
+    test_delegate: ["vitest", "run", "--reporter=json"]
+    stub_sentinels: ["throw new NotImplementedError(", "Err(NotImplemented)"]
+    untyped_escapes: ["any", "as any"]
+    purity_banned_in_core:
+      - "fetch("
+      - "Date.now()"
+      - "Math.random()"
+      - "process.env"
+      - "node:fs"
+      - "node:http"
+      - "setTimeout("
+      - "eval("
+      - "Function("
+      - "globalThis"
+
+  rust:
+    token_multiplier: 1.4              # Effective per_file cap = 3000 * 1.4 = 4200 BPE tokens
+    isolation_env: {}
+    file_extensions: [".rs"]
+    ast_parser: tree-sitter-rust
+    resolver_config: Cargo.toml
+    compiler_delegate: ["cargo", "check", "--message-format=json"]
+    strict_compiler_flags: ["--all-targets", "--", "-D", "warnings"]
+    test_delegate: ["cargo", "test", "--", "--format=json"]
+    stub_sentinels: ["todo!()", "unimplemented!()", "Err(NotImplemented)", "Err(BillingErr::NotImplemented)"]
+    untyped_escapes: ["dyn Any", "Box<dyn Any>"]
+    purity_banned_in_core:
+      - "std::fs"
+      - "std::net"
+      - "std::time::SystemTime"
+      - "chrono::"
+      - "rand::"
+      - "tokio::"
+      - "std::env"
+      - "unwrap("
+      - "expect("
+      - "unsafe "
+      - "static mut"
+      - "std::mem::transmute"
+      - "include!("
+      - "#[path"
+
+  go:
+    token_multiplier: 1.2
+    isolation_env: {}
+    file_extensions: [".go"]
+    ast_parser: tree-sitter-go
+    resolver_config: go.mod
+    compiler_delegate: ["go", "vet", "-json", "./..."]
+    test_delegate: ["go", "test", "-json", "./..."]
+    stub_sentinels: ['panic("not implemented")', "ErrNotImplemented"]
+    untyped_escapes: ["interface{}", "any"]
+    purity_banned_in_core:
+      - '"net/http"'
+      - '"os"'
+      - "os.Getenv("
+      - "time.Now()"
+      - "rand."
+      - "database/sql"
+      - "unsafe.Pointer"
+      - "sync/atomic"
+
+  python:
+    token_multiplier: 0.9
+    isolation_env: {}
+    file_extensions: [".py"]
+    ast_parser: tree-sitter-python
+    resolver_config: pyproject.toml
+    compiler_delegate: ["mypy", "--strict", "--output=json"]
+    test_delegate: ["pytest", "--json-report"]
+    stub_sentinels: ["raise NotImplementedError"]
+    untyped_escapes: ["typing.Any", "Any"]
+    purity_banned_in_core:
+      - "requests."
+      - "os.environ"
+      - "datetime.now"
+      - "random."
+      - "time.sleep"
+      - "open("
+      - "eval("
+      - "exec("
+      - "importlib."
+      - "ctypes"
+
+# ==============================================================================
+# 7. KERNEL PLUGINS, SANDBOX, PIPELINE, CACHE & OBSERVABILITY
+# ==============================================================================
+plugins:
+  lockfile: lasagna.lock               # Authoritative SHA-256 + URI + capability pins
+  index_cache: .lasagna/plugins.idx
+  remote:
+    allowed_schemes: [github, git+https, https]
+    require_immutable_rev: true
+    enforce_offline_runtime: true
+    timeout_ms: 15000
+    download_dir: .lasagna/cache/sources
+
+  sandbox:
+    stdio_process_timeout_ms: 10000    # Auto SIGKILL
+
+  builtin_enabled:
+    - lang-rust
+    - lang-typescript
+    - lang-go
+    - lang-python
+    - lifecycle-sdd
+    - rule-topology
+    - rule-dag-purity
+    - ctx-bpe
+    - sync-harnesses
+    - cmd-scaffolder
+
+  external_enabled:                    # URIs, SHA-256 & capabilities live strictly in lasagna.lock
+    - id: rule-sql-lint
+      runtime: stdio
+      hooks: [RulePlugin]
+    - id: cmd-openapi-gen
+      runtime: stdio
+      hooks: [CommandPlugin]
+
+pipeline:
+  fail_fast: true
+  l4_l5_max_workers: "num_cpus/2"
+  affected_pruning: true
+  baseline_ratchet: .lasagna/baseline.json
+
+platform:
+  cache_dir: .lasagna/cache
+  hash_algorithm: blake3
+  serialization: bincode
+  invalidation_triggers:
+    - lasagna.yaml
+    - lasagna.lock
+    - .lasagna/baseline.json
+    - Cargo.toml
+    - Cargo.lock
+    - tsconfig.json
+    - go.mod
+    - pyproject.toml
+
+telemetry:
+  default_format: tty                  # tty | agent-json | sarif
+  sarif_taxonomies: [CWE, SOC2, ISO27001]
+  mcp:
+    transport: stdio                   # stdio | sse
+    sse_bind: "127.0.0.1:7420"
+
+  granularity:
+    trace_pipeline_layers: true
+    trace_per_file_ast: false
+    log_active_pragmas_as_findings: true
+    capture_pre_sweep_diff_hash: true
+
+  audit_log: .lasagna/audit/events.jsonl
+  allowed_signers: .lasagna/allowed_signers
+
+# ==============================================================================
+# 8. REPORTING: OUTPUT SINKS, PAGINATION & FOOTER (ALL REPORT-EMITTING CMDS)
+# ==============================================================================
+reporting:
+  # --- Report sink (--output) ---
+  output: null                         # null | "-" | <file-or-dir>
+  output_dir: .lasagna/reports         # Base for relative --output & template expansion
+  filename_template: "report-{command}-{scope}-{trace_id}.{ext}"
+  atomic_write: true                   # tmp -> fsync -> rename
+  create_parent_dirs: true
+  max_bytes: 10485760                  # 10 MiB; overflow -> truncate + "truncated": true + WARN
+  allow_out_of_scope: false            # reject writes outside output_dir/.lasagna/** unless true
+
+  # --- Pagination (--page / --limit) ---
+  pagination:
+    default_page_size: 50              # Applied when --limit omitted (non-file sinks only)
+    max_page_size: 500                 # --limit ceiling; exceeding -> clamp + WARN
+    bypass_on_file_output: true        # --output <file> forces full non-paginated report
+    bypass_for_sarif: true             # SARIF single-doc spec; --page/--limit WARN if set
+
+  # --- State Footer (`check` only; §6.1 invariant) ---
+  state_footer: auto                   # auto | stdout | stderr   (none: rejected at L1)

@@ -1,0 +1,56 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CHECK · scope: payment · feat/refund @ 9a4f1c2 · offline · 64ms · p1/1
+ engine: L0✓ L1✗ L2✗ L3✗ L4✗ L5· L6! · 48E 5W (48/48 shown) · trace: 9f8a1d10
+════════════════════════════════════════════════════════════════════════════════════════════
+
+POSTURE: payment (domain · P3 · INCOMPLETE · 48E/5W | F:4E C:17E P:3E A:20E T:4E | BPE:96%)
+
+CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · 48 of 48 shown)
+
+  [1] E3/L3 · CORE_IMPURE_IO + CORE_IMPURE_SIGNATURE (14 hits) · fix: inject via ports/, pass values
+      domains/payment/core/ledger.rs:48:19        payment@P3     std::time::SystemTime::now()
+      domains/payment/core/ledger.rs:91:12        payment@P3     sqlx::PgPool
+      domains/payment/core/ledger.rs:112:12       payment@P3     closure `impl Fn(&Entry) -> bool`
+      domains/payment/core/refund_calc.rs:17:5    payment@P3     rand::thread_rng()
+      domains/payment/core/settlement.rs:63:9     payment@P3     tokio::fs::read(...)
+      domains/payment/core/fees.rs:22:14          payment@P3     reqwest::Client
+      domains/payment/core/tax.rs:39:8            payment@P3     std::env::var("TAX_MODE")
+      [+7 more]
+
+  [2] E3/L3 · ADAPTER_SAFETY: UNBOUNDED_QUERY + NON_IDEMPOTENT + CARDINALITY (15 hits) · fix: LIMIT + idempotency_key
+      domains/payment/adapters/pg_ledger.rs:34:9  payment@P3     SELECT * FROM ledger_entries (no LIMIT)
+      domains/payment/adapters/pg_ledger.rs:88:5  payment@P3     UPDATE `payments` without version/key
+      domains/payment/adapters/stripe_gw.rs:51:9  payment@P3     POST /charges missing idempotency_key
+      domains/payment/adapters/stripe_gw.rs:77:12 payment@P3     metric label `payment_id={id}` (high-card)
+      domains/payment/adapters/pg_repo.rs:19:9    payment@P3     SELECT * FROM `invoices` (foreign table!)
+      [+10 more]
+
+  [3] E3/L3 · SPECULATIVE_ABSTRACTION (3 ports < 2 concrete adapters) · fix: inline port or add 2nd adapter
+      domains/payment/ports/ledger_port.rs:4:1    payment@P3     1 concrete impl (fakes excluded; min: 2)
+      domains/payment/ports/fx_port.rs:9:1        payment@P3     1 concrete impl (fakes excluded; min: 2)
+      domains/payment/ports/audit_port.rs:3:1     payment@P3     0 concrete impls (fake only)
+
+  [4] E3/L3 · ZERO_STUBS_VIOLATED (7 hits across flow/core/adapters) · fix: implement or `demote P1`
+      domains/payment/flow/refund/mod.rs:34:9     payment@P3     todo!("idempotency replay")
+      domains/payment/flow/chargeback.rs:19:5     payment@P3     unimplemented!("dispute hook")
+      domains/payment/flow/payout.rs:88:13        payment@P3     todo!("batch settle")
+      domains/payment/flow/void.rs:41:9           payment@P3     todo!("partial void")
+      [+3 more]
+
+  [5] E1/L1 · ZERO_LOC_FILE_FORBIDDEN + BANNED_FILENAME (3 hits) · fix: delete empty shells
+      domains/payment/ports/.gitkeep:1:1          payment@P3     BANNED_FILENAME (.gitkeep)
+      domains/payment/core/types_prep.rs:1:1      payment@P3     ZERO_LOC_FILE_FORBIDDEN (0 lines)
+      domains/payment/adapters/temp_fix.rs:1:1    payment@P3     BANNED_STEM (`temp_*`)
+
+  [6] E5/L5 · NO_SHARED_MUTABLE_TEST_STATE + NO_FAKES_IN_INTEGRATION (4 hits) · fix: isolate fixtures
+      domains/payment/tests/refund.integration.rs:14:1  payment@P3  imports `adapters/fakes/billing_fake.rs`
+      domains/payment/tests/payout.integration.rs:8:1   payment@P3  `static mut GLOBAL_DB` shared across cases
+      [+2 more]
+
+  [7] E4/L2 · NO_DEBUG_NOISE + NO_INSECURE_DEV_SHORTCUTS (2 hits) · fix: remove dbg!/insecure TLS
+      domains/payment/adapters/stripe_gw.rs:102:5 payment@P3     `danger_accept_invalid_certs(true)`
+      domains/payment/core/fees.rs:79:9           payment@P3     `dbg!(&fee_breakdown)`
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 3 · payment@P3 Blocked (48E/5W in 7 clusters) · Next: `lasagna ctx payment --layer core`
+════════════════════════════════════════════════════════════════════════════════════════════

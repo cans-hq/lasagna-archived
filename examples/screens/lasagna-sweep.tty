@@ -1,0 +1,30 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA SWEEP · scope: payment · base: 9a4f1c2 · 28ms
+ mode: non_destructive · quarantine: q_20261123_9f2a · trace: 9f8a1c06
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CONTAINMENT & QUARANTINE SUMMARY
+  Swept Artifacts : 21 (11.4 KiB) → .lasagna/quarantine/q_20261123_9f2a/
+  Breakdown       : OUT_OF_SCOPE:9 · LEGACY_EXPANSION:4 · AUTO_PURGE_STEM:8 · HARD_LOCK_TAMPER:0
+  Data Loss       : 0 (all pre-sweep bytes & diffs hashed → manifest.json + events.jsonl)
+
+SWEPT ARTIFACTS (21 of 21 shown)
+  VIOLATION          PATH                                         PRE-BLAKE3   DISPOSITION
+  LEGACY_EXPANSION   legacy/billing_shim.rs                       55f19a0e     moved → quarantine/
+  LEGACY_EXPANSION   legacy/quick_patch.rs                        77a1d4f0     moved → quarantine/
+  LEGACY_EXPANSION   legacy/v1_bridge_tmp.rs                      12b8e0a1     moved → quarantine/
+  LEGACY_EXPANSION   legacy/README_hack.md                        901c4d2e     moved → quarantine/
+  OUT_OF_SCOPE (x5)  domains/billing/flow/*.rs (5 files)          8a1f..c902   stashed → restored HEAD
+  OUT_OF_SCOPE (x3)  domains/ledger/core/*.rs (3 files)           4c20..11a8   stashed → restored HEAD
+  OUT_OF_SCOPE       apps/api/routes/debug_bypass.rs              3e91a0b4     moved → quarantine/
+  AUTO_PURGE_STEM    domains/payment/core/ledger_v2.rs            d94c1182     moved → quarantine/
+  AUTO_PURGE_STEM    domains/payment/core/refund_copy.rs          61a0e9f3     moved → quarantine/
+  AUTO_PURGE_STEM    domains/payment/adapters/pg_old.rs           02d4b8c1     moved → quarantine/
+  AUTO_PURGE_STEM    domains/payment/flow/scratch.rs              b771c309     moved → quarantine/
+  AUTO_PURGE_STEM(x4)domains/payment/**/*.bak (4 files)           e410..99a1   moved → quarantine/
+
+! POST-SWEEP WARNING: Containment restored; unit `payment@P3` still holds dirty/failing L3–L4 state.
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 0 · Workspace Contained (21 swept) · Next: `lasagna check --scope payment` | `lasagna sweep --restore q_20261123_9f2a`
+════════════════════════════════════════════════════════════════════════════════════════════

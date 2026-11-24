@@ -1,0 +1,29 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA INIT · preset: sdd-5#7f8c91a · brownfield (24.8k LOC) · 412ms · trace: 9f8a1e01
+════════════════════════════════════════════════════════════════════════════════════════════
+
+TRANSACTIONAL 2PC COMMIT
+  ✔ Pinned sdd-5#7f8c91a + 4 langs → lasagna.lock | Wrote lasagna.yaml (38 lines)
+  ✔ Adopted 11 crates (P4:2 P3:3 P2:4 P1:2) · Scaffolded 2 P0 domains (payouts, ledger)
+  ✔ Baselined 1,284 pre-existing violations → .lasagna/baseline.json (FROZEN on P3+ units)
+  ✔ Froze 2 legacy roots (src/legacy-core/**, src/v1-monolith/** · 18.4k LOC unprincipled)
+  ✔ Synced fenced AGENTS.md (384/400 BPE) + REPO_MAP.md (blake3: 8c19e04a)
+
+ADOPTION DOWNGRADES & BASELINE DEBT CLUSTERS (1,284 ratcheted — net-new edits fail immediately)
+  CLUSTER                       COUNT  WORST UNIT        IMPACT
+  CORE_IMPURE_IO                418    crates/billing    downgraded P4 -> P2 (blocks P3 cert)
+  CROSS_DOMAIN_IMPORT           291    crates/orders     ratcheted in baseline; blocks P4 cutover
+  TOKEN_CAP (>4200 BPE)         164    crates/tax        22 files over cap (peak: 9,840 BPE)
+  NO_UNBOUNDED_QUERIES          149    crates/reports    SELECT * / missing LIMIT
+  ZERO_DEAD_EXPORTS             138    crates/auth       blocks P4 reachability gate
+  OTHER (slop/aliases/stems)    124    crates/common     banned stem `common` quarantined@legacy
+
+DAY-1 VERIFICATION (L0✓ L1✓ L2! L3! L4✓ L5· L6✓ · Exit 0 WITH 1,284 BASELINED DEBT)
+  Posture : P0:2 P1:2 P2:4 P3:3 P4:2 | Legacy Frozen: 2 dirs (18.4k LOC) | Baseline: 1,284 (412 frozen)
+  Warning : `crates/billing` + `crates/orders` cannot promote until baselined debt -> 0.
+
+Repro: lasagna init --preset sdd-5 --lang rust --unit-root "crates/*" --allow "docs/**,.github/**" --legacy "src/legacy-core/**,src/v1-monolith/**" --adopt "crates/auth:P4,crates/billing:P2" --domain payouts,ledger --yes
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 0 · Baselined (1,284 ratcheted debt; 0 net-new) · Next: `lasagna ctx billing` | `lasagna check`
+════════════════════════════════════════════════════════════════════════════════════════════

@@ -1,0 +1,26 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CTX · scope: payment · phase: P3 · tier: auto → sigs → rollback(full) · 42ms
+ budget: 18,940 / 12,000 BPE (158% OVERFLOW) · compile-check: FAIL(sigs) · trace: 9f8a1e06
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CONTEXT PACKING FAILURE (overflow_action: error · EXIT 4)
+  1. Tier `sigs` stripped bodies in `contracts/billing/idl/types.rs` + `contracts/ledger/idl/types.rs`
+     → in-memory `cargo check` FAILED (E0277: missing `const fn` / macro trait expansion).
+  2. Rolled back 2 contract files to `full` (`tier_fallback: true`) -> +6,940 BPE spike.
+  3. Minimum viable slice (18,940 BPE) breaches `task_slice` ceiling (12,000 BPE) by +6,940 BPE.
+
+OVERSIZED SLICE BREAKDOWN (18,940 / 12,000 BPE · top contributors)
+  BUCKET / FILE                              MODE   BPE     SHARE  NOTE
+  Tier 2 · Control (manifest + AGENT.md)     full   1,020   5%     AGENT.md 540/600
+  Tier 2 · contracts/billing/idl/types.rs    full   4,210   22%    ! rollback from sigs
+  Tier 2 · contracts/ledger/idl/types.rs     full   3,480   18%    ! rollback from sigs
+  Tier 2 · contracts/identity + fakes (3)    sigs   1,490   8%     nominal
+  Tier 3 · core/ledger.rs                    full   4,032   21%    96% per_file cap
+  Tier 3 · flow/payout.rs + adapters (4)     full   4,708   25%    exceeds remaining cap
+
+REQUIRED REMEDIATION
+  Narrow scope (`--layer core` or `--layer flow`) or split oversized contracts/files (`lasagna ctx payment --budget`).
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 4 · Task Slice Budget Overflow (+6,940 BPE) · Next: `lasagna ctx payment --layer core`
+════════════════════════════════════════════════════════════════════════════════════════════

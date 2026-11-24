@@ -1,0 +1,33 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA DEMOTE · unit: identity · P4 ──▶ P2 · --soft --cascade · DENIED · 54ms
+ approval: Signed (max(P4, P2) + 4 cascaded P4 dependents) · trace: 9f8a1e09
+════════════════════════════════════════════════════════════════════════════════════════════
+
+CASCADING REVOCATION PLAN (11 units impacted across DAG)
+  UNIT               KIND     TRANSITION     MOUNT / QUARANTINE IMPACT              APPROVAL
+  identity           domain   P4 ──▶ P2      apps/* prod mounts REVOKED             Signed (P4)
+  apps.api           app      P4 ──▶ hold    prod mount BLOCKED (upstream < P4)     Signed (P4 cascade)
+  apps.admin         app      P4 ──▶ hold    prod mount BLOCKED (upstream < P4)     Signed (P4 cascade)
+  apps.worker        app      P4 ──▶ hold    prod mount BLOCKED (upstream < P4)     Signed (P4 cascade)
+  ledger             domain   P4 ──▶ hold    upstream floor P4 broken               Signed (P4 cascade)
+  payment            domain   P3 ──▶ hold    upstream floor P3 broken               Auto (P3)
+  payouts            domain   P3 ──▶ hold    upstream floor P3 broken               Auto (P3)
+  fraud-eval         domain   P3 ──▶ hold    upstream floor P3 broken               Auto (P3)
+  billing            domain   P2 ──▶ P2      allow_fake_fallback: true (restored)   Auto
+  settlement         domain   P2 ──▶ P2      allow_fake_fallback: true (restored)   Auto
+  tax-engine         domain   P2 ──▶ P2      allow_fake_fallback: true (restored)   Auto
+
+APPROVAL & FORENSIC BLOCKERS (EXIT 2)
+  1. [MISSING_CRYPTO_SIGNATURE · E2/L6]
+     domains/identity/manifest.yaml:1:1
+     Transitive revocation impacts 4 `Signed` P4 dependents (`apps.api`, `apps.admin`, `apps.worker`, `ledger`).
+     fix: Re-run with `--sign` matching `.lasagna/allowed_signers`.
+
+PRE-MUTATION AUDIT SNAPSHOT (staged, uncommitted)
+  Reason               : BREAKING_DRIFT
+  Pre-Restore Diff Hash: blake3:7c91e3a4b019882f (captured for AuditEvent)
+  No state mutated     : manifests and 3 `apps/*` mounts untouched.
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 2 · Signed Cascading Revocation Required · Next: `lasagna demote identity P2 --soft --cascade --reason BREAKING_DRIFT --sign`
+════════════════════════════════════════════════════════════════════════════════════════════

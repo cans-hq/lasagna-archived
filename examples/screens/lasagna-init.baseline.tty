@@ -1,0 +1,25 @@
+LASAGNA v1.0                             Detected: Rust (Cargo) · ~24.8k LOC · 1 harness
+═══════════════════════════════════════════════════════════════════════════════════════════
+ 1. PRESET & LAYOUT                       │ LIVE REPO PREVIEW
+ ──────────────────                       │ ─────────────────
+ ▸ Archetype: [ sdd-5 (Multi-Agent)  ▾ ]  │ my-org-repo/
+   Layout:    [ *flat*   | dir        ]   │ ├── .github/, docs/     [ALLOWLIST]
+   Posture:   [ Multi-Agent Worktree  ▾ ] │ ├── src/legacy-core/    [LEGACY · frozen]
+                                          │ ├── crates/
+ 2. DETECTED WORKSPACE MAPPING            │ │   ├── auth/           [DOMAIN · P4]
+ ─────────────────────────────            │ │   │   ├── manifest.yaml + AGENT.md
+   docs/, .github/   → [ Allowlist      ] │ │   │   └── (existing src · baselined)
+   src/legacy-core/  → [ Legacy Freeze  ] │ │   ├── billing/        [DOMAIN · P2]
+ ▸ crates/auth       → [ Domain (P4)    ] │ │   │   ├── billing.flow.rs
+   crates/billing    → [ Domain (P2)    ] │ │   │   ├── core/       (2..8 files)
+   crates/contracts  → [ Contract       ] │ │   │   └── adapters/fakes/
+   + New domains:    [ payouts, ledger  ] │ │   └── payouts/        [NEW · P0]
+                                          │ ├── .lasagna/baseline.json (142 debt)
+ 3. HARNESS SYNC                          │ ├── AGENTS.md [FENCED]
+ ───────────────                          │ └── lasagna.yaml        (34 lines)
+   [x] AGENTS.md                          │
+                                          │ ─── BUDGET & RULES ──────────────────────
+                                          │ Cap: 3000*1.4 (4200 BPE) · Depth <= 3
+                                          │ New files in legacy/ -> Exit 1
+──────────────────────────────────────────┴────────────────────────────────────────────────
+ [↑/↓] Move  [Space] Cycle Role/Toggle  [Tab] Layout  [Enter] Write & Check  [q] Abort

@@ -1,0 +1,46 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA CHECK · scope: global · feat/refund @ 9a4f1c2 · offline · --no-fail-fast · 812ms
+ engine: L0✗ L1✗ L2✗ L3✗ L4✗ L5✗ L6✗ · 7/7 exit classes triggered · trace: 9f8a1e01
+════════════════════════════════════════════════════════════════════════════════════════════
+
+POSTURE (12 units: P0:1 P1:2 P2:3 P3:3 P4:3 | FAIL:10 DRIFT:2 OK:0 | DEBT:940 frozen)
+
+PRECEDENCE COLLISION MATRIX (Winner: E7 over [6, 3, 2, 1, 5, 4])
+  1. [E7/L0 · LOCKFILE_SHA_MISMATCH]
+     lasagna.lock:11:5 (plugin:rule-sql-lint)
+     Cached plugin SHA256 (4f1c9a08) != locked digest (e3b0c442); offline verification aborted.
+     fix: `lasagna plugin fetch --frozen`
+
+  2. [E6/L6 · HARD_LOCK_TAMPER]
+     lasagna.yaml:1:1 (global)
+     Direct edit to kernel-locked file outside transactional CLI command.
+     fix: `lasagna sweep`
+
+  3. [E3/L3 · IO_IN_LOOP_DETECTED]
+     domains/payment/flow/payout.rs:64:9 (payment@P3)
+     Unbounded port call `ledger_port.post()` inside `for item in batch`.
+     fix: Batch via single port call or bounded cursor.
+
+  4. [E2/L3 · PRE_SHIP_WIRE_ALIAS]
+     contracts/billing/idl/types.rs:19:5 (contracts.billing@P2)
+     `#[serde(alias = "amt")]` forbidden while `NoWireAliases` is active.
+     fix: Remove alias attribute; emit canonical field only.
+
+  5. [E1/L1 · LEGACY_EXPANSION_FORBIDDEN]
+     legacy/billing_shim.rs:1:1 (legacy)
+     Net-new untracked file added inside frozen `legacy_paths`.
+     fix: `lasagna sweep` or move to `domains/<id>/adapters/`.
+
+  6. [E5/L5 · RESIDUAL_ZOMBIE_FILE]
+     domains/identity/core/session_old_calc.rs:1:1 (identity@P4)
+     Reachable only from `tests/`; zero production paths from `apps/*` or `contracts/*`.
+     fix: Wire from `flow/` or delete dead module.
+
+  7. [E4/L2 · INVALID_PRAGMA]
+     domains/billing/core/tax.rs:12:1 (billing@P2)
+     `// lasagna-ignore: NO_SILENT_SLOP (until: P4)` targets non-suppressible rule + horizon > 1.
+     fix: Delete pragma and fix empty `catch` / dummy `return true`.
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 7 · Precedence Winner E7 over [6,3,2,1,5,4] · Next: `lasagna plugin fetch --frozen` | `lasagna sweep`
+════════════════════════════════════════════════════════════════════════════════════════════

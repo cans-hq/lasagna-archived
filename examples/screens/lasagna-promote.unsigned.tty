@@ -1,0 +1,22 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA PROMOTE · unit: identity · P3 ──▶ P4 · DENIED · 62ms
+ gate: L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ · approval: Signed · trace: 9f8a1e03
+════════════════════════════════════════════════════════════════════════════════════════════
+
+GATE CHECKLIST (P3 ──▶ P4)
+  [✓] Mechanical L1–L6: all AST, compiler, reachability BFS & E2E suites green
+  [✓] Upstream Floor  : min_upstream_phase = P4 · allow_fake_fallback = false          [PASS]
+  [✗] Approval Policy : Signed required (`P4`)
+  [✗] Signer Verify   : `.lasagna/allowed_signers` check failed (`--sign` / `--sig` missing)
+
+SIGNATURE ERRORS (EXIT 2)
+  1. [MISSING_CRYPTO_SIGNATURE · E2/L6]
+     domains/identity/manifest.yaml:1:1 (identity@P3)
+     Unsigned promotion attempt on `ApprovalPolicy::Signed` gate.
+     fix: Pass `--sign` (FIDO2/SSH key) or `--sig <path>` matching `.lasagna/allowed_signers`.
+
+NO STATE MUTATED (domains/identity/manifest.yaml untouched at P3)
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 2 · Cryptographic Approval Required · Next: `lasagna promote identity P4 --sign`
+════════════════════════════════════════════════════════════════════════════════════════════

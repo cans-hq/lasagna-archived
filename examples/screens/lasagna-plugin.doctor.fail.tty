@@ -1,0 +1,25 @@
+════════════════════════════════════════════════════════════════════════════════════════════
+ LASAGNA PLUGIN DOCTOR · lockfile: lasagna.lock (abi: 1.0.0) · offline · 10,041ms
+ sandbox: stdio_timeout=10,000ms · env_scrub=5 vars · trace: 9f8a1e04
+════════════════════════════════════════════════════════════════════════════════════════════
+
+LOCKFILE & SANDBOX HEALTH (6 external + 1 preset · 5 FAILED)
+  ID                RUNTIME  STATE    DIAGNOSTIC
+  sdd-5             preset   ✓ PASS   sha256: b4c5d6e7... verified
+  lang-rust         builtin  ✓ PASS   abi: 1.0.0 · tree-sitter-rust static
+  rule-sql-lint     stdio    ✗ FAIL   LOCKFILE_SHA_MISMATCH (locked e3b0c442 != cached 4f1c9a08)
+  cmd-openapi-gen   stdio    ✗ FAIL   SANDBOX_SIGKILL_TIMEOUT (>10,000ms) · missing /usr/local/bin/spectral
+  rule-custom-ast   stdio    ✗ FAIL   MUTABLE_SOURCE_URI (`github:acme/rules#main`)
+  codegen-proto     stdio    ✗ FAIL   ABI_VERSION_MISMATCH (plugin 0.9.0 != kernel 1.0.0)
+  sync-cursor       stdio    ✗ FAIL   CAPABILITY_DENIED (requested `net: true` + `fs_write: ["**"]`)
+
+PLUGIN FAULTS (EXIT 7 · 5 of 5 shown)
+  [1] E7/L0 · LOCKFILE_SHA_MISMATCH      lasagna.lock:11:5 (rule-sql-lint)  -> `lasagna plugin fetch --frozen`
+  [2] E7/L3 · SANDBOX_SIGKILL_TIMEOUT    cmd-openapi-gen (stdio)             -> install `/usr/local/bin/spectral`
+  [3] E7/L0 · MUTABLE_SOURCE_URI         lasagna.yaml (rule-custom-ast)      -> pin 40-char SHA `#d670112...`
+  [4] E7/L0 · ABI_VERSION_MISMATCH       codegen-proto (stdio)               -> upgrade plugin to ABI `1.x`
+  [5] E7/L0 · CAPABILITY_DENIED          sync-cursor (lasagna.lock:42)       -> deny `net:true` / scope `fs_write`
+
+════════════════════════════════════════════════════════════════════════════════════════════
+ EXIT 7 · Plugin Verification Fault (5 failed) · Next: `lasagna plugin fetch --frozen`
+════════════════════════════════════════════════════════════════════════════════════════════
