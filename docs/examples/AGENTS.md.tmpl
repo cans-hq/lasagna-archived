@@ -17,19 +17,14 @@
 - **Legacy Freeze Paths (Brownfield Strangler):** {% if topology.legacy_paths | length > 0 %}`{{ topology.legacy_paths | join(", ") }}`{% else %}`none`{% endif %}
 - **Baseline Debt File:** `{{ pipeline.baseline_ratchet }}` (pre-existing debt passes `P0–P2`; frozen & burned to `0` at `P3+`)
 - **Banned Stems:** `{{ topology.banned_stems | join(", ") }}` · **Banned Patterns:** `{{ topology.banned_patterns | join(", ") }}`
-- **Non-Suppressible Rules (NEVER `lasagna-ignore`):** `{{ ast_rules.anti_slop.non_suppressible_rules | join(", ") }}`
-- **Pragma & Clone Limits:** max horizon `+{{ ast_rules.anti_slop.max_pragma_horizon_phases }}` phase (exclusive `until`) · Rule-of-3=`{{ ast_rules.rule_of_three.min_domains }}` domains / `{{ ast_rules.rule_of_three.min_ast_nodes }}` AST nodes
+- **Plugin Rules Active:** `{{ plugins_config | keys | join(", ") }}`
 - **Hard Control Locks (NEVER hand-edit):** `{{ containment.hard_control_locks | join(", ") }}` *(kernel-managed fence updates in `AGENTS.md` are hash-verified at L0; `REPO_MAP.md` is ephemeral in feature worktrees)*
 - **Reporting:** `output_dir={{ reporting.output_dir }}` · `page_size={{ reporting.pagination.default_page_size }}` (max `{{ reporting.pagination.max_page_size }}`) · `state_footer={{ reporting.state_footer }}`
 
-### Active Language Profiles & Effective BPE Caps
-{% for lang in languages %}{% set p = languages[lang] %}
-- **`{{ lang }}`** (`{{ p.file_extensions | join(", ") }}`): effective `per_file` = **{{ (token_budget.caps.per_file * p.token_multiplier) | round | int }} BPE** (`x{{ p.token_multiplier }}`)
-  - Compiler (`L4`): `{{ p.compiler_delegate | join(" ") }}` · Tests (`L5`): `{{ p.test_delegate | join(" ") }}`
-  - **Allowed `P2` Stub Sentinels:** `{{ p.stub_sentinels | join(" | ") }}`
-  - **Banned Untyped Escapes:** `{{ p.untyped_escapes | join(", ") }}`
-  - **Banned in `core/`:** `{{ p.purity_banned_in_core | join(", ") }}`
-{% endfor %}
+### Active Language Plugins
+{% for plugin_id in plugins_config %}{% if plugin_id.startswith("lang-") %}
+- **`{{ plugin_id }}`**: configured in `lasagna.lock` (delegates L4 compiler / L5 test runners)
+{% endif %}{% endfor %}
 
 ### Active Topology Limits & Layout Defaults
 - **LOC Hysteresis:** `<{{ topology.flat_max_loc }}` LOC = `flat` (no `ports/`) · `{{ topology.flat_max_loc }}–{{ topology.dir_required_loc }}` = warn (`RECOMMEND_DIR_LAYOUT`) · `>{{ topology.dir_required_loc }}` = mandatory `dir` · `>{{ topology.max_loc_per_unit }}` = split unit
@@ -38,7 +33,7 @@
 
 ### Active Phase Approval & Quarantine Matrix
 {% for phase in lifecycle.phase_overrides %}{% set spec = lifecycle.phase_overrides[phase] %}
-- **`{{ phase }}`**: approval=`{{ spec.approval }}`{% if spec.escalate_signed_if %} (escalates `Signed` on `{{ spec.escalate_signed_if | join(", ") }}`){% endif %} · `app_mount={{ spec.ci_plan.app_mount_policy }}` · `allow_fake_fallback={{ spec.quarantine.allow_fake_fallback }}` · `min_upstream={{ spec.quarantine.min_upstream_phase | default("none") }}` · stages=`L{{ spec.ci_plan.stages | join(",L") }}` · tests=`{{ spec.ci_plan.test_globs | join(", ") }}` · rules=`{% for r in spec.ast_rules %}{{ r.kind }}{% if r.value is defined %}({{ r.value }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}`
+- **`{{ phase }}`**: approval=`{{ spec.approval }}`{% if spec.escalate_signed_if %} (escalates `Signed` on `{{ spec.escalate_signed_if | join(", ") }}`){% endif %} · `app_mount={{ spec.ci_plan.app_mount_policy }}` · `allow_fake_fallback={{ spec.quarantine.allow_fake_fallback }}` · `min_upstream={{ spec.quarantine.min_upstream_phase | default("none") }}` · stages=`L{{ spec.ci_plan.stages | join(",L") }}` · tests=`{{ spec.ci_plan.test_globs | join(", ") }}` · rules=`{% for r in spec.rules %}{{ r.rule_id }}{% if not loop.last %}, {% endif %}{% endfor %}`
 {% endfor %}
 
 ### Active Workspace Posture (`{{ workspace.mode }}`)

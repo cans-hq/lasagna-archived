@@ -205,33 +205,11 @@ token_budget:
     strip_private_impls: true
     overflow_action: error
 
-ast_rules:                             # Pure thresholds & parameters (phase gates live in lifecycle)
-  rule_of_three:
-    enabled: true
-    scope_layer: core
-    min_domains: 3
-    min_ast_nodes: 40
-
-  anti_slop:
-    pragma_until_semantics: exclusive
-    max_pragma_horizon_phases: 1
-    non_suppressible_rules:
-      - NO_SILENT_SLOP
-      - DAG_CYCLE_DETECTED
-      - CROSS_DOMAIN_IMPORT
-      - ABI_PIN_MISMATCH
-      - CONTAINMENT_VIOLATION
-
-  semantic_drift:
-    enabled: true
-    fuzzy_max_distance: 2
-    fuzzy_min_word_length: 5
-    targets: [contracts_exports, owns_tables, owns_events, owns_routes, owns]
-    synonyms:
-      - [postgres, postgresql, pg]
-      - [auth, authentication, signin]
-      - [api, endpoint, route]
-      - [db, database, storage]
+plugins_config:
+  rule-topology:
+    rule_of_three: { enabled: true, min_domains: 3, min_ast_nodes: 40 }
+  rule-dag-purity:
+    non_suppressible_rules: [NO_SILENT_SLOP, DAG_CYCLE_DETECTED, CROSS_DOMAIN_IMPORT, ABI_PIN_MISMATCH, CONTAINMENT_VIOLATION]
 
 # ==============================================================================
 # 4. TEMPORAL LIFECYCLE ENGINE (WHEN RULES ACTIVATE: PHASE SCHEDULE)
@@ -250,10 +228,10 @@ lifecycle:
       write_rules:
         - { target: "{unit_root}/manifest.yaml|{unit_root}/AGENT.md", access: Writable }
         - { target: "**", access: Forbidden }
-      ast_rules:
-        - { target: "**", kind: ZeroCrossDomainImports }
-        - { target: "**", kind: NoPreShipCompatShims }
-        - { target: "**", kind: NoWireAliases }
+      rules:
+        - { rule_id: "rule-dag-purity/zero-cross-domain-imports", target: "**" }
+        - { rule_id: "rule-dag-purity/no-pre-ship-compat-shims", target: "**" }
+        - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
       ci_plan: { stages: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P1:
@@ -262,13 +240,11 @@ lifecycle:
         - { target: "contracts/{unit}/**", access: Writable } # Types, IDLs, Errors, Events ONLY. Zero bodies.
         - { target: "Cargo.toml|package.json|pnpm-workspace.yaml|go.mod|go.work|pyproject.toml", access: Writable }
         - { target: "domains/**|apps/**", access: Forbidden }
-      ast_rules:
-        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoFunctionBodies }
-        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoBranchingOrDefaults }
-        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoUntypedEscapeHatches }
-        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoLossyPrimitives }
-        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoTransparentTypeAliases }
-        - { target: "**", kind: NoWireAliases }
+      rules:
+        - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**" }
+        - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**" }
+        - { rule_id: "rule-dag-purity/no-untyped-escape-hatches", target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**" }
+        - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
       ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
@@ -278,16 +254,16 @@ lifecycle:
         - { target: "contracts/{unit}/**", access: AdditiveContractOnly }
         - { target: "{unit_root}/**", access: Writable } # Flow complete; core/adapters stubbed. 0-LOC banned.
         - { target: "apps/{unit}/**|apps/**", access: Writable }
-      ast_rules:
-        - { target: "flow/**", kind: ZeroStubs }
-        - { target: "flow/**", kind: MaxCognitiveComplexity, value: 8 }
-        - { target: "flow/**", kind: NoErrorErasure }
-        - { target: "flow/**", kind: NoIoInLoops }
-        - { target: "core/**", kind: StubOnlyWithSentinel }
-        - { target: "core/**", kind: MaxStubsPerFile, value: 5 }
-        - { target: "**", kind: NoSilentSlop }
-        - { target: "**", kind: NoWireAliases }
-        - { target: "tests/**", kind: RequireDeterministicTests }
+      rules:
+        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**" }
+        - { rule_id: "rule-dag-purity/max-cognitive-complexity", target: "flow/**", params: { max: 8 } }
+        - { rule_id: "rule-dag-purity/no-error-erasure", target: "flow/**" }
+        - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
+        - { rule_id: "rule-dag-purity/stub-only-with-sentinel", target: "core/**" }
+        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**", params: { max: 5 } }
+        - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
+        - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
+        - { rule_id: "rule-dag-purity/require-deterministic-tests", target: "tests/**" }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
       ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
 
@@ -298,26 +274,26 @@ lifecycle:
         - { target: "contracts/{unit}/**", access: Writable } # Pre-ship branch-mutable (published_anchor == null)
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/{unit}/**|apps/**", access: Writable }
-      ast_rules:
-        - { target: "flow/**|core/**|adapters/**", kind: ZeroStubs }
-        - { target: "core/**", kind: PureOnly }
-        - { target: "core/**", kind: RequirePureValueSignatures }
-        - { target: "core/**", kind: NoPrematureCaching }
-        - { target: "core/**", kind: NoSilentResilience }
-        - { target: "core/**", kind: NoLossyPrimitives }
-        - { target: "ports/**", kind: RequireValidPortBoundaries }
-        - { target: "adapters/**", kind: EnforceNamespaceOwnership }
-        - { target: "adapters/**", kind: RequireBoundedIo }
-        - { target: "adapters/**", kind: NoIoInLoops }
-        - { target: "adapters/**", kind: NoUnboundedQueries }
-        - { target: "adapters/**", kind: RequireIdempotentMutations }
-        - { target: "adapters/**", kind: NoHighCardinalityLabels }
-        - { target: "adapters/**|core/**", kind: NoDebugNoise }
-        - { target: "adapters/**", kind: NoInsecureDevShortcuts }
-        - { target: "tests/**", kind: NoSharedMutableTestState }
-        - { target: "**", kind: RequireBehavioralContractPass }
-        - { target: "**", kind: FreezeBaseline }
-        - { target: "**", kind: NoWireAliases }
+      rules:
+        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**|core/**|adapters/**" }
+        - { rule_id: "rule-dag-purity/pure-only", target: "core/**" }
+        - { rule_id: "rule-dag-purity/require-pure-value-signatures", target: "core/**" }
+        - { rule_id: "rule-dag-purity/no-premature-caching", target: "core/**" }
+        - { rule_id: "rule-dag-purity/no-silent-resilience", target: "core/**" }
+        - { rule_id: "rule-dag-purity/no-lossy-primitives", target: "core/**" }
+        - { rule_id: "rule-dag-purity/require-valid-port-boundaries", target: "ports/**" }
+        - { rule_id: "rule-dag-purity/enforce-namespace-ownership", target: "adapters/**" }
+        - { rule_id: "rule-dag-purity/require-bounded-io", target: "adapters/**" }
+        - { rule_id: "rule-dag-purity/no-io-in-loops", target: "adapters/**" }
+        - { rule_id: "rule-dag-purity/no-unbounded-queries", target: "adapters/**" }
+        - { rule_id: "rule-dag-purity/require-idempotent-mutations", target: "adapters/**" }
+        - { rule_id: "rule-dag-purity/no-high-cardinality-labels", target: "adapters/**" }
+        - { rule_id: "rule-dag-purity/no-debug-noise", target: "adapters/**|core/**" }
+        - { rule_id: "rule-dag-purity/no-insecure-dev-shortcuts", target: "adapters/**" }
+        - { rule_id: "rule-dag-purity/no-shared-mutable-test-state", target: "tests/**" }
+        - { rule_id: "rule-dag-purity/require-behavioral-contract-pass", target: "**" }
+        - { rule_id: "rule-topology/freeze-baseline", target: "**" }
+        - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
       quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
       ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.unit.*", "*.prop.*", "*.integration.*"], app_mount_policy: Staging, strict: false }
 
@@ -327,19 +303,19 @@ lifecycle:
         - { target: "contracts/**|Cargo.toml|Cargo.lock|package.json|package-lock.json|go.mod|pyproject.toml", access: Locked }
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/**|tests/**", access: Writable }
-      ast_rules:
-        - { target: "**", kind: ZeroStubs }
-        - { target: "**", kind: RequireReachabilityBfs }
-        - { target: "**", kind: RequirePinnedDependencies }
-        - { target: "adapters/**|infra/**", kind: EnforceExpandAndContractDdl }
-        - { target: "core/**", kind: RuleOfThreeClones }
-        - { target: "**", kind: ZeroDeadExports }
-        - { target: "**", kind: ZeroUnusedDeps }
-        - { target: "{unit_root}/**", kind: ZeroBaselinedDebt }
-        - { target: "{unit_root}/**", kind: MaxPragmasPerUnit, value: 3 } # Surviving pragmas require approved_by: attribution
-        - { target: "**", kind: ZeroPhantomOwnership }
-        - { target: "**", kind: NoStaleFeatureFlags }
-        - { target: "**", kind: StrictSingleFileDir }
+      rules:
+        - { rule_id: "rule-dag-purity/zero-stubs", target: "**" }
+        - { rule_id: "rule-dag-purity/require-reachability-bfs", target: "**" }
+        - { rule_id: "rule-dag-purity/require-pinned-dependencies", target: "**" }
+        - { rule_id: "rule-dag-purity/enforce-expand-and-contract-ddl", target: "adapters/**|infra/**" }
+        - { rule_id: "rule-topology/rule-of-three-clones", target: "core/**" }
+        - { rule_id: "rule-dag-purity/zero-dead-exports", target: "**" }
+        - { rule_id: "rule-dag-purity/zero-unused-deps", target: "**" }
+        - { rule_id: "rule-topology/zero-baselined-debt", target: "{unit_root}/**" }
+        - { rule_id: "rule-topology/max-pragmas-per-unit", target: "{unit_root}/**", params: { max: 3 } } # Surviving pragmas require approved_by: attribution
+        - { rule_id: "rule-topology/zero-phantom-ownership", target: "**" }
+        - { rule_id: "rule-dag-purity/no-stale-feature-flags", target: "**" }
+        - { rule_id: "rule-topology/strict-single-file-dir", target: "**" }
       quarantine: { min_upstream_phase: P4, allow_fake_fallback: false }
       ci_plan: { stages: [1, 2, 3, 4, 5, 6], test_globs: ["*"], app_mount_policy: Production, strict: true }
 
@@ -380,103 +356,7 @@ containment:
       - "**/temp.*"
 
 # ==============================================================================
-# 6. POLYGLOT LANGUAGE PROFILES (COMPILER & AST ADAPTERS)
-# ==============================================================================
-languages:
-  typescript:
-    token_multiplier: 1.0
-    isolation_env: {}
-    file_extensions: [".ts", ".tsx"]
-    ast_parser: tree-sitter-typescript
-    resolver_config: tsconfig.json
-    compiler_delegate: ["tsc", "--noEmit", "--pretty", "false"]
-    strict_compiler_flags: ["--strict", "--noUnusedLocals", "--noUnusedParameters"]
-    test_delegate: ["vitest", "run", "--reporter=json"]
-    stub_sentinels: ["throw new NotImplementedError(", "Err(NotImplemented)"]
-    untyped_escapes: ["any", "as any"]
-    purity_banned_in_core:
-      - "fetch("
-      - "Date.now()"
-      - "Math.random()"
-      - "process.env"
-      - "node:fs"
-      - "node:http"
-      - "setTimeout("
-      - "eval("
-      - "Function("
-      - "globalThis"
-
-  rust:
-    token_multiplier: 1.4              # Effective per_file cap = 3000 * 1.4 = 4200 BPE tokens
-    isolation_env: {}
-    file_extensions: [".rs"]
-    ast_parser: tree-sitter-rust
-    resolver_config: Cargo.toml
-    compiler_delegate: ["cargo", "check", "--message-format=json"]
-    strict_compiler_flags: ["--all-targets", "--", "-D", "warnings"]
-    test_delegate: ["cargo", "test", "--", "--format=json"]
-    stub_sentinels: ["todo!()", "unimplemented!()", "Err(NotImplemented)", "Err(BillingErr::NotImplemented)"]
-    untyped_escapes: ["dyn Any", "Box<dyn Any>"]
-    purity_banned_in_core:
-      - "std::fs"
-      - "std::net"
-      - "std::time::SystemTime"
-      - "chrono::"
-      - "rand::"
-      - "tokio::"
-      - "std::env"
-      - "unwrap("
-      - "expect("
-      - "unsafe "
-      - "static mut"
-      - "std::mem::transmute"
-      - "include!("
-      - "#[path"
-
-  go:
-    token_multiplier: 1.2
-    isolation_env: {}
-    file_extensions: [".go"]
-    ast_parser: tree-sitter-go
-    resolver_config: go.mod
-    compiler_delegate: ["go", "vet", "-json", "./..."]
-    test_delegate: ["go", "test", "-json", "./..."]
-    stub_sentinels: ['panic("not implemented")', "ErrNotImplemented"]
-    untyped_escapes: ["interface{}", "any"]
-    purity_banned_in_core:
-      - '"net/http"'
-      - '"os"'
-      - "os.Getenv("
-      - "time.Now()"
-      - "rand."
-      - "database/sql"
-      - "unsafe.Pointer"
-      - "sync/atomic"
-
-  python:
-    token_multiplier: 0.9
-    isolation_env: {}
-    file_extensions: [".py"]
-    ast_parser: tree-sitter-python
-    resolver_config: pyproject.toml
-    compiler_delegate: ["mypy", "--strict", "--output=json"]
-    test_delegate: ["pytest", "--json-report"]
-    stub_sentinels: ["raise NotImplementedError"]
-    untyped_escapes: ["typing.Any", "Any"]
-    purity_banned_in_core:
-      - "requests."
-      - "os.environ"
-      - "datetime.now"
-      - "random."
-      - "time.sleep"
-      - "open("
-      - "eval("
-      - "exec("
-      - "importlib."
-      - "ctypes"
-
-# ==============================================================================
-# 7. KERNEL PLUGINS, SANDBOX, PIPELINE, CACHE & OBSERVABILITY
+# 6. KERNEL PLUGINS, SANDBOX, PIPELINE, CACHE & OBSERVABILITY
 # ==============================================================================
 plugins:
   lockfile: lasagna.lock               # Authoritative SHA-256 + URI + capability pins
@@ -543,7 +423,7 @@ telemetry:
   allowed_signers: .lasagna/allowed_signers
 
 # ==============================================================================
-# 8. REPORTING: OUTPUT SINKS, PAGINATION & FOOTER (ALL REPORT-EMITTING CMDS)
+# 7. REPORTING: OUTPUT SINKS, PAGINATION & FOOTER (ALL REPORT-EMITTING CMDS)
 # ==============================================================================
 reporting:
   # --- Report sink (--output) ---
