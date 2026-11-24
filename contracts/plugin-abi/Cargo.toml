@@ -12,6 +12,9 @@ kernel-ir = { path = "../kernel-ir" }
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+serde_yml.workspace = true
+
 [[test]]
 name = "abi_contracts"
 path = "tests/abi_contracts.unit.rs"

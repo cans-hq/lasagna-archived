@@ -164,6 +164,7 @@ pub enum DiscoveryMode {
 #[serde(deny_unknown_fields)]
 pub struct ReachabilitySpec {
     pub discovery: DiscoveryMode,
+    #[serde(default)]
     pub entrypoint: Option<PathBuf>,
 }
 
@@ -216,8 +217,10 @@ pub enum LayoutOverride {
 #[serde(deny_unknown_fields)]
 pub struct ContractEpochPin {
     pub contract_id: ContractId,
+    #[serde(default)]
     pub external_root: Option<String>,
     pub pinned_abi_hash: String,
+    #[serde(default)]
     pub min_phase: Option<PhaseId>,
 }
 
@@ -226,17 +229,22 @@ pub struct ContractEpochPin {
 pub struct LockfilePresetEntry {
     pub source: String,
     pub sha256: String,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LockfilePluginEntry {
     pub source: String,
+    #[serde(default)]
     pub runtime: Option<String>,
     pub sha256: String,
+    #[serde(default)]
     pub commit_sha: Option<String>,
     pub hooks: Vec<PluginHookKind>,
     pub capabilities: CapabilitySpec,
+    #[serde(default)]
     pub platform_binaries: Option<BTreeMap<String, String>>,
 }
 
@@ -298,16 +306,23 @@ pub struct LayerCapSpec {
 #[serde(deny_unknown_fields)]
 pub struct DomainManifest {
     pub id: DomainId,
+    #[serde(default)]
     pub kind: Option<UnitKind>,
     pub language: String,
     pub contract_mode: ContractMode,
+    #[serde(default)]
     pub implements: Option<ContractId>,
     pub reachability: ReachabilitySpec,
+    #[serde(default)]
     pub allowed_layers: Option<Vec<LayerKind>>,
+    #[serde(default)]
     pub layout: Option<LayoutOverride>,
     pub phase: PhaseId,
+    #[serde(default)]
     pub published_anchor: Option<String>,
+    #[serde(default)]
     pub token_budget: Option<TokenBudgetOverride>,
+    #[serde(default)]
     pub layer_caps: Option<LayerCapSpec>,
     #[serde(default)]
     pub owns: Vec<String>,

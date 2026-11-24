@@ -13,6 +13,7 @@ pub enum ApprovalEscalationTrigger {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuarantineSpec {
+    #[serde(default)]
     pub min_upstream_phase: Option<PhaseId>,
     pub allow_fake_fallback: bool,
 }
@@ -53,6 +54,7 @@ pub struct PhaseSpec {
 pub struct ConfiguredRule {
     pub rule_id: RuleId,
     pub target: String,
+    #[serde(default)]
     pub exclude: Option<String>,
     #[serde(default)]
     pub params: serde_json::Value,

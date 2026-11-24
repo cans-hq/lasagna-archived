@@ -64,10 +64,14 @@ pub struct McpActionRef {
 pub struct AgentAction {
     pub id: String,
     pub kind: AgentActionKind,
+    #[serde(default)]
     pub label: Option<String>,
     pub safe_auto: bool,
+    #[serde(default)]
     pub requires_approval: Option<ApprovalPolicy>,
+    #[serde(default)]
     pub argv: Vec<String>,
+    #[serde(default)]
     pub mcp: Option<McpActionRef>,
 }
 
@@ -76,6 +80,7 @@ pub struct CheckStateFooter {
     pub exit_code: u8,
     pub status: FooterStatus,
     pub token_count: u32,
+    #[serde(default)]
     pub next_actions: Vec<AgentAction>,
 }
 
@@ -210,15 +215,22 @@ pub enum PaginationState {
         total_pages: u32,
         total_items: u32,
         bypassed: bool,
+        #[serde(default)]
         bypass_reason: Option<BypassReason>,
+        #[serde(default)]
         next_argv: Option<Vec<String>>,
     },
     Cursor {
+        #[serde(default)]
         cursor: Option<String>,
+        #[serde(default)]
         next_cursor: Option<String>,
         has_more: bool,
+        #[serde(default)]
         tokens_used: Option<u32>,
+        #[serde(default)]
         tokens_budget: Option<u32>,
+        #[serde(default)]
         next_argv: Option<Vec<String>>,
     },
     None,
@@ -238,7 +250,9 @@ pub enum PipelineLayer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenLocation {
     pub file: String,
+    #[serde(default)]
     pub line: Option<u32>,
+    #[serde(default)]
     pub col: Option<u32>,
 }
 
@@ -247,7 +261,9 @@ pub struct ScreenOccurrence {
     pub file: String,
     pub line: u32,
     pub col: u32,
+    #[serde(default)]
     pub symbol: Option<String>,
+    #[serde(default)]
     pub snippet: Option<String>,
 }
 
@@ -266,22 +282,38 @@ pub enum ScreenItemKind {
 pub struct ScreenItem {
     pub item_id: String,
     pub kind: ScreenItemKind,
+    #[serde(default)]
     pub rule_id: Option<String>,
+    #[serde(default)]
     pub severity: Option<Severity>,
+    #[serde(default)]
     pub exit_code: Option<u8>,
+    #[serde(default)]
     pub pipeline_layer: Option<PipelineLayer>,
+    #[serde(default)]
     pub unit: Option<String>,
+    #[serde(default)]
     pub phase: Option<String>,
+    #[serde(default)]
     pub next_phase: Option<String>,
+    #[serde(default)]
     pub location: Option<ScreenLocation>,
+    #[serde(default)]
     pub boundary_locks: Option<Vec<String>>,
+    #[serde(default)]
     pub tokens: Option<u32>,
+    #[serde(default)]
     pub hash_before: Option<String>,
+    #[serde(default)]
     pub hash_after: Option<String>,
     pub summary: String,
+    #[serde(default)]
     pub content: Option<String>,
+    #[serde(default)]
     pub evidence: Option<serde_json::Value>,
+    #[serde(default)]
     pub actions: Vec<AgentAction>,
+    #[serde(default)]
     pub occurrences: Vec<ScreenOccurrence>,
 }
 
@@ -335,22 +367,37 @@ pub struct LasagnaAgentScreenEnvelope {
     pub screen_id: ScreenId,
     pub command: String,
     pub trace_id: String,
+    #[serde(default)]
     pub git_ref: Option<String>,
+    #[serde(default)]
     pub git_sha: Option<String>,
+    #[serde(default)]
     pub offline: Option<bool>,
+    #[serde(default)]
     pub elapsed_ms: Option<u64>,
+    #[serde(default)]
     pub cache_hit_pct: Option<f64>,
     pub scope: ExecutionScope,
     pub exit_code: u8,
+    #[serde(default)]
     pub layer_health: Option<[LayerStatus; 7]>,
+    #[serde(default)]
     pub phase_posture: Option<BTreeMap<PhaseId, u32>>,
+    #[serde(default)]
     pub units: Option<Vec<UnitPhaseStatus>>,
+    #[serde(default)]
     pub unit_summary: Option<UnitSummary>,
+    #[serde(default)]
     pub cross_phase_edges: Option<Vec<CrossPhaseCoupling>>,
+    #[serde(default)]
     pub hygiene: Option<HygieneReport>,
+    #[serde(default)]
     pub pagination: Option<PaginationState>,
+    #[serde(default)]
     pub truncated: Option<bool>,
+    #[serde(default)]
     pub items: Vec<ScreenItem>,
+    #[serde(default)]
     pub footer: Option<CheckStateFooter>,
 }
 
@@ -366,16 +413,21 @@ pub struct CheckReport {
     pub hygiene: HygieneReport,
     pub footer: CheckStateFooter,
     pub exit_code: u8,
+    #[serde(default)]
     pub unit_summary: Option<UnitSummary>,
+    #[serde(default)]
     pub pagination: Option<PaginationState>,
     #[serde(default)]
     pub truncated: bool,
+    #[serde(default)]
     pub git_ref: Option<String>,
+    #[serde(default)]
     pub git_sha: Option<String>,
     #[serde(default)]
     pub offline: bool,
     #[serde(default)]
     pub elapsed_ms: u64,
+    #[serde(default)]
     pub cache_hit_pct: Option<f64>,
 }
 

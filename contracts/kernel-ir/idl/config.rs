@@ -33,7 +33,9 @@ pub struct ResolvedGlobalConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnitRootRule {
+    #[serde(default)]
     pub kind: Option<UnitKind>,
+    #[serde(default)]
     pub from_manifest: Option<bool>,
 }
 
@@ -72,8 +74,10 @@ pub struct NamingConfig {
 #[serde(deny_unknown_fields)]
 pub struct UnitDefaultConfig {
     pub allowed_layers: Vec<LayerKind>,
+    #[serde(default)]
     pub max_depth: Option<u32>,
     pub layout: LayoutOverride,
+    #[serde(default)]
     pub enforce_flat_pattern: Option<bool>,
 }
 
@@ -90,6 +94,7 @@ pub struct YamlStrictConfig {
 pub struct UnitsTopologyConfig {
     pub unit_roots: BTreeMap<String, UnitRootRule>,
     pub core: Vec<String>,
+    #[serde(default)]
     pub extensions: Option<String>,
 }
 
@@ -128,6 +133,7 @@ pub struct TopologyConfig {
     pub defaults: BTreeMap<String, UnitDefaultConfig>,
     pub banned_stems: Vec<String>,
     pub banned_patterns: Vec<String>,
+    #[serde(default)]
     pub exemptions: Option<ExemptionsConfig>,
 }
 
@@ -147,7 +153,9 @@ pub enum MaxDependents {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContractModePolicy {
+    #[serde(default)]
     pub max_dependents: Option<MaxDependents>,
+    #[serde(default)]
     pub require_additive_only: Option<bool>,
 }
 
@@ -176,6 +184,7 @@ pub struct NamespaceLocksConfig {
 pub struct ForbiddenTargetRule {
     pub source: String,
     pub pattern: String,
+    #[serde(default)]
     pub except: Vec<String>,
     pub severity: Severity,
 }
@@ -231,12 +240,19 @@ pub struct TokenBudgetConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhaseSpecDelta {
+    #[serde(default)]
     pub approval: Option<ApprovalPolicy>,
+    #[serde(default)]
     pub escalate_signed_if: Option<Vec<ApprovalEscalationTrigger>>,
+    #[serde(default)]
     pub write_rules: Option<Vec<WriteRule>>,
+    #[serde(default)]
     pub rules: Option<Vec<ConfiguredRule>>,
+    #[serde(default)]
     pub lexical_bans: Option<Vec<(LayerGlob, Vec<String>)>>,
+    #[serde(default)]
     pub quarantine: Option<QuarantineSpec>,
+    #[serde(default)]
     pub ci_plan: Option<CiPhasePlan>,
 }
 
@@ -285,6 +301,7 @@ pub struct SweepConfig {
     pub non_destructive: bool,
     pub quarantine_dir: PathBuf,
     pub revert_out_of_scope: bool,
+    #[serde(default)]
     pub auto_purge_patterns: Vec<String>,
 }
 
@@ -329,7 +346,9 @@ pub struct PluginsConfig {
     pub index_cache: PathBuf,
     pub remote: RemotePluginsConfig,
     pub sandbox: SandboxConfig,
+    #[serde(default)]
     pub builtin_enabled: Vec<String>,
+    #[serde(default)]
     pub external_enabled: Vec<ExternalPluginConfig>,
 }
 
@@ -396,6 +415,7 @@ pub enum StateFooterSink {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportingConfig {
+    #[serde(default)]
     pub output: Option<String>,
     pub output_dir: PathBuf,
     pub filename_template: String,
