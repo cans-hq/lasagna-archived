@@ -1,0 +1,11 @@
+{
+  "plugin": "rule-topology",
+  "rules": [
+    "rule-topology/freeze-baseline",
+    "rule-topology/rule-of-three-clones",
+    "rule-topology/zero-baselined-debt",
+    "rule-topology/max-pragmas-per-unit",
+    "rule-topology/zero-phantom-ownership",
+    "rule-topology/strict-single-file-dir"
+  ]
+}

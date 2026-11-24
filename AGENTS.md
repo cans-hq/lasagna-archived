@@ -3,8 +3,8 @@
 > **Zero-Context Rule:** `lasagna-cli` eats its own dogfood. Follow L0–L6 rules literally. Zero direct imports between `domains/*` or between `plugins/*`.
 
 <!-- lasagna:begin -->
-- **Active Phase:** `P1` (Contract). `contracts/kernel-ir` + `contracts/plugin-abi` crates live (IDL types, 7 plugin traits, JSON-RPC wire); `domains/*`, `plugins/*`, `apps/*`, `platform/*`, `frontend/*`, `infra/*` remain P0 with zero code files.
-- **Writable in P1:** `contracts/{unit}/**` and root `Cargo.toml` (per `lifecycle.phase_overrides.P1.write_rules`); `domains/**`, `apps/**`, `plugins/**` Forbidden.
+- **Active Phase:** `P2` (Skeleton & Flow). `contracts/*` at `P1`; `domains/*`, `plugins/*`, `apps/*`, `platform/*` at `P2` (complete `flow/`, loud-stubbed `core/`, concrete + fake `adapters/`, `*.smoke.*` & `*.flow.*` tests); `frontend/*`, `infra/*` remain `P0`.
+- **Writable in P2:** `{unit_root}/**` and `apps/**` Writable; `contracts/{unit}/**` AdditiveContractOnly (per `lifecycle.phase_overrides.P2.write_rules`).
 - **DAG Law:** `domains/*` and `plugins/*` bind ONLY via `contracts/kernel-ir` and `contracts/plugin-abi`.
 - **Resource Profile:** Default `LASAGNA_RES=min` (`just check`, `just build`).
 <!-- lasagna:end -->

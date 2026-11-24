@@ -1,0 +1,16 @@
+[package]
+name = "plugin-sync-harnesses"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+kernel-ir = { path = "../../contracts/kernel-ir" }
+plugin-abi = { path = "../../contracts/plugin-abi" }
+
+[[test]]
+name = "sync_harnesses_smoke"
+path = "tests/sync_harnesses.smoke.rs"

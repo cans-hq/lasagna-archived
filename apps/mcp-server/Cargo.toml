@@ -1,0 +1,20 @@
+[package]
+name = "app-mcp-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lasagna-mcp"
+path = "mcp-server.routes.rs"
+
+[[test]]
+name = "mcp_server_smoke"
+path = "mcp-server.tests.smoke.rs"
+
+[dependencies]
+kernel-ir = { path = "../../contracts/kernel-ir" }
+plugin-abi = { path = "../../contracts/plugin-abi" }
+domain-pipeline = { path = "../../domains/pipeline" }
+domain-containment = { path = "../../domains/containment" }
+serde_json.workspace = true

@@ -1,0 +1,3 @@
+{
+  "formats": ["proto", "openapi", "jsonschema"]
+}

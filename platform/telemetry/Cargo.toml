@@ -1,0 +1,18 @@
+[package]
+name = "platform-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+kernel-ir = { path = "../../contracts/kernel-ir" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "telemetry_smoke"
+path = "tests/telemetry.smoke.rs"

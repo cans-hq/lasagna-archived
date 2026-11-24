@@ -1,0 +1,4 @@
+{
+  "tiers": ["auto", "full", "sigs", "used"],
+  "default_task_pack_cap": 12000
+}
