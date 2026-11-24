@@ -36,7 +36,9 @@
             "repomix.md",
             "repomix.config.json",
         "examples/domains",
-            "examples/plugins"
+            "examples/plugins",
+            "lasagna-cli.architecture.md",
+            "lasagna-cli.architecture.md"
     ]
   },
   "security": {
