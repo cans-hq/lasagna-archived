@@ -1,0 +1,20 @@
+id: cli
+kind: app
+language: rust
+contract_mode: consumer
+reachability:
+  discovery: static
+allowed_layers: [routes, workers, wiring, tests]
+layout: flat
+phase: P0
+owns:
+  - cli-entrypoint
+  - builtin-plugin-bootstrap
+  - report-sink-router
+depends_on:
+  - contract_id: contracts.kernel-ir
+    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+  - contract_id: contracts.plugin-abi
+    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+quarantined_fakes: {}
+phase_anchors: {}

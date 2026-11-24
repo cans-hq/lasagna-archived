@@ -1,0 +1,16 @@
+id: web
+kind: frontend
+language: typescript
+contract_mode: consumer
+reachability:
+  discovery: static
+allowed_layers: [routes, components, hooks, tests]
+layout: dir
+phase: P0
+owns:
+  - workspace-hud-ui
+depends_on:
+  - contract_id: contracts.kernel-ir
+    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+quarantined_fakes: {}
+phase_anchors: {}

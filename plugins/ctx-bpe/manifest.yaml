@@ -1,0 +1,15 @@
+id: ctx-bpe
+kind: plugin
+language: rust
+contract_mode: consumer
+implements: contracts.plugin-abi
+reachability: { discovery: static }
+allowed_layers: [core, assets, tests]
+layout: dir
+phase: P0
+owns: [tiktoken-bpe-counter, tier-c-cst-stripper, paginated-ctx-packer]
+depends_on:
+  - { contract_id: contracts.kernel-ir, pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000" }
+  - { contract_id: contracts.plugin-abi, pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000" }
+quarantined_fakes: {}
+phase_anchors: {}

@@ -1,0 +1,20 @@
+id: sandbox
+kind: kernel
+language: rust
+contract_mode: consumer
+reachability:
+  discovery: static
+allowed_layers: [flow, core, ports, adapters, tests]
+layout: dir
+phase: P0
+owns:
+  - default-deny-capability-guard
+  - batch-jsonrpc-stdio-transport
+  - sigkill-timeout-supervisor
+depends_on:
+  - contract_id: contracts.kernel-ir
+    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+  - contract_id: contracts.plugin-abi
+    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+quarantined_fakes: {}
+phase_anchors: {}

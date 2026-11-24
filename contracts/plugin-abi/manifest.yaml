@@ -1,0 +1,22 @@
+id: plugin-abi
+kind: contract
+language: rust
+contract_mode: owned
+reachability:
+  discovery: static
+allowed_layers: [idl, gen, tests]
+layout: dir
+phase: P0
+owns:
+  - language-plugin-abi
+  - rule-plugin-abi
+  - lifecycle-plugin-abi
+  - context-plugin-abi
+  - sync-plugin-abi
+  - codegen-plugin-abi
+  - command-plugin-abi
+depends_on:
+  - contract_id: contracts.kernel-ir
+    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+phase_anchors: {}
+published_anchor: null

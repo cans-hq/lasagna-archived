@@ -1,0 +1,17 @@
+id: kernel-ir
+kind: contract
+language: rust
+contract_mode: owned
+reachability:
+  discovery: static
+allowed_layers: [idl, gen, tests]
+layout: dir
+phase: P0
+owns:
+  - workspace-snapshot-ir
+  - parsed-module-ir
+  - lifecycle-schema-ir
+  - diagnostic-audit-ir
+depends_on: []
+phase_anchors: {}
+published_anchor: null

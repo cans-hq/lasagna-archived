@@ -1,0 +1,62 @@
+name: lasagna-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LASAGNA_RES: min
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "1"
+  RAYON_NUM_THREADS: "1"
+
+jobs:
+  verify:
+    name: Phase Gate (${{ env.LASAGNA_RES }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: extractions/setup-just@v2
+
+      - name: Bootstrap Topology & DAG Gate
+        run: |
+          just bootstrap-verify
+          just dag-guard
+
+      - name: Check Active Rust Members
+        id: members
+        run: |
+          if grep -qE '^\s*"(contracts|domains|apps|plugins|platform)/' Cargo.toml; then
+            echo "has_crates=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_crates=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.members.outputs.has_crates == 'true'
+        with:
+          profile: minimal
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.members.outputs.has_crates == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build & Test (min-res profile)
+        if: steps.members.outputs.has_crates == 'true'
+        run: |
+          just build
+          just test
+
+      - name: Self-Hosted LASAGNA Check
+        if: steps.members.outputs.has_crates == 'true'
+        run: just check global

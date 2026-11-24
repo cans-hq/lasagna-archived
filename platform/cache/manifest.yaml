@@ -1,0 +1,17 @@
+id: cache
+kind: platform
+language: rust
+contract_mode: consumer
+reachability:
+  discovery: static
+allowed_layers: [core, adapters, tests]
+layout: dir
+phase: P0
+owns:
+  - blake3-bincode-ir-store
+  - compiled-lifecycle-cache
+depends_on:
+  - contract_id: contracts.kernel-ir
+    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+quarantined_fakes: {}
+phase_anchors: {}
