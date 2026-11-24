@@ -290,7 +290,12 @@
           "cli": "lasagna contract pin {contract_id} --scope {unit} --reason {reason}"
         },
         {
-          "on": "diff:breaking",
+          "on": "diff:breaking_preship",
+          "to": "check.scoped",
+          "cli": "lasagna check"
+        },
+        {
+          "on": "diff:breaking_published",
           "to": "demote.plan",
           "cli": "lasagna demote {unit} {target_phase} --soft --cascade --reason breaking_contract_diff"
         },

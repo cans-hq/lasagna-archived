@@ -61,8 +61,7 @@ topology:
       min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER (L1); 1 = warn (error at P4 via StrictSingleFileDir)
       min_exempt_layers: [ports, assets, tests, adapters]
       max: 8                           # Per implementation dir layer (flow, core, adapters)
-    unit_impl_max: 16                  # Combined flow + core + ports + adapters ceiling
-    contract_max: 6                    # Per contracts/<id> excluding gen/** and tests/**
+    contract_max: 8                    # Per contracts/<id> excluding gen/** and tests/**
     tests_max: 20
 
   units:
@@ -72,7 +71,8 @@ topology:
       "crates/*": { from_manifest: true }
       "packages/*": { from_manifest: true }
       "apps/*": { kind: app }
-    core: [apps, domains, contracts, platform, packages, infra]
+      "frontend/*": { kind: frontend }
+    core: [apps, frontend, domains, contracts, platform, packages, infra]
     extensions: plugins                # Unlocks plugins/* macro-units
 
   naming:
@@ -103,6 +103,10 @@ topology:
       allowed_layers: [routes, workers, wiring, tests]
       max_depth: 5                     # Permits nested file-system routing conventions
       layout: flat
+    frontend:
+      allowed_layers: [routes, components, hooks, tests]
+      max_depth: 5
+      layout: dir
     platform:
       allowed_layers: [core, adapters, tests]
       layout: dir
@@ -289,9 +293,9 @@ lifecycle:
 
     P3:
       approval: Auto
-      escalate_signed_if: [ContractsChanged, SchemaChanged]
+      escalate_signed_if: [SchemaChanged]
       write_rules:
-        - { target: "contracts/{unit}/**", access: Locked }
+        - { target: "contracts/{unit}/**", access: Writable } # Pre-ship branch-mutable (published_anchor == null)
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/{unit}/**|apps/**", access: Writable }
       ast_rules:
@@ -301,9 +305,10 @@ lifecycle:
         - { target: "core/**", kind: NoPrematureCaching }
         - { target: "core/**", kind: NoSilentResilience }
         - { target: "core/**", kind: NoLossyPrimitives }
-        - { target: "ports/**", kind: RequireMinPortImplementations, value: 2 }
+        - { target: "ports/**", kind: RequireValidPortBoundaries }
         - { target: "adapters/**", kind: EnforceNamespaceOwnership }
         - { target: "adapters/**", kind: RequireBoundedIo }
+        - { target: "adapters/**", kind: NoIoInLoops }
         - { target: "adapters/**", kind: NoUnboundedQueries }
         - { target: "adapters/**", kind: RequireIdempotentMutations }
         - { target: "adapters/**", kind: NoHighCardinalityLabels }
@@ -330,7 +335,8 @@ lifecycle:
         - { target: "core/**", kind: RuleOfThreeClones }
         - { target: "**", kind: ZeroDeadExports }
         - { target: "**", kind: ZeroUnusedDeps }
-        - { target: "**", kind: ZeroPragmas }
+        - { target: "{unit_root}/**", kind: ZeroBaselinedDebt }
+        - { target: "{unit_root}/**", kind: MaxPragmasPerUnit, value: 3 } # Surviving pragmas require approved_by: attribution
         - { target: "**", kind: ZeroPhantomOwnership }
         - { target: "**", kind: NoStaleFeatureFlags }
         - { target: "**", kind: StrictSingleFileDir }
@@ -348,15 +354,12 @@ containment:
     required: true                     # Require `## Negative Invariants` heading in every AGENT.md
     anchor: "Negative Invariants"
 
-  hard_control_locks:                  # Modified strictly via kernel commands; else Exit 6
+  hard_control_locks:                  # Governance locks verified at Layer 0; mutated only via kernel transactions
     - ".git/**"
     - ".lasagna/**"
     - "lasagna.yaml"
     - "lasagna.lock"
-    - "REPO_MAP.md"
-    - "**/manifest.yaml"               # Stamped manifests locked at Layer 0; mutated only via CLI transactions
-    - "AGENTS.md"
-    - "**/AGENT.md"
+    - "AGENTS.md"                      # Unfenced regions; unit **/manifest.yaml & **/AGENT.md validated at L1/L6
 
   sync:
     fence_begin: "<!-- lasagna:begin -->"

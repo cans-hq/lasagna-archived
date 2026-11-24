@@ -8,7 +8,7 @@ TRANSITION PLAN & GATE CHECKLIST (P3 ──▶ P4)
   Approval Policy : Signed (verifier: ssh-keygen · signer: release-ci@acme)
   Upstream Floor  : min_upstream_phase = P4 · allow_fake_fallback = false          [PASS]
   Gate Checks     : L1✓ L2✓ L3✓ L4✓ L5✓ L6✓ · test_globs: ["*"] · e2e: 18/18 green  [PASS]
-  P4 Invariants   : ZeroPragmas (0) · ZeroDeadExports (0) · ZeroUnusedDeps (0)       [PASS]
+  P4 Invariants   : MaxPragmasPerUnit (0/3) · ZeroDeadExports (0) · ZeroUnusedDeps (0)  [PASS]
                     ZeroPhantomOwnership (0) · NoStaleFeatureFlags (0)               [PASS]
                     RuleOfThreeClones (0) · StrictSingleFileDir                      [PASS]
 

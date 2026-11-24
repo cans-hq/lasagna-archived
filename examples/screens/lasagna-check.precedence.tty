@@ -16,7 +16,7 @@ PRECEDENCE COLLISION MATRIX (Winner: E7 over [6, 3, 2, 1, 5, 4])
      Direct edit to kernel-locked file outside transactional CLI command.
      fix: `lasagna sweep`
 
-  3. [E3/L3 · IO_IN_LOOP_DETECTED]
+  3. [E3/L4 · IO_IN_LOOP_DETECTED]
      domains/payment/flow/payout.rs:64:9 (payment@P3)
      Unbounded port call `ledger_port.post()` inside `for item in batch`.
      fix: Batch via single port call or bounded cursor.

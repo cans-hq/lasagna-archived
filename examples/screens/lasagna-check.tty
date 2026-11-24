@@ -32,7 +32,7 @@ CROSS-PHASE COUPLINGS & QUARANTINES (11 degraded / 18 total)
 
 CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · Page 1/7 · 50 of 314 shown)
 
-  [1] E3/L3 · CORE_IMPURE_IO (68 hits across 6 units) · fix: inject ports/, move I/O -> adapters/
+  [1] E3/L4 · CORE_IMPURE_IO (68 hits across 6 units) · fix: inject ports/, move I/O -> adapters/
       domains/payment/core/ledger.rs:48:19        payment@P3     std::time::SystemTime::now()
       domains/payment/core/ledger.rs:91:12        payment@P3     sqlx::PgPool
       domains/payment/core/refund_calc.rs:17:5    payment@P3     rand::thread_rng()
@@ -48,13 +48,13 @@ CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · Page 1/7 · 50 of 314 sho
       apps/api/Cargo.toml:14:1                    apps.api@P4    diamond pin conflict (3 hashes)
       [+15 more]
 
-  [3] E3/L3 · IO_IN_LOOP_DETECTED (27 hits across 4 units) · fix: batch port call / bounded cursor
+  [3] E3/L4 · IO_IN_LOOP_DETECTED (27 hits across 4 units) · fix: batch port call / bounded cursor
       domains/payment/flow/payout.rs:64:9         payment@P3     ledger_port.post() in `for item`
       domains/billing/flow/invoice.rs:112:13      billing@P2     db_port.upsert() in `.iter().map()`
       domains/settlement/flow/batch.rs:51:9       settlement@P2  fx_port.quote() in `while next()`
       [+24 more]
 
-  [4] E3/L3 · CROSS_DOMAIN_TABLE_ACCESS (14 hits across 3 units) · fix: bind via contract or `reads_tables`
+  [4] E3/L4 · CROSS_DOMAIN_TABLE_ACCESS (14 hits across 3 units) · fix: bind via contract or `reads_tables`
       domains/payouts/adapters/pg_repo.rs:77:12   payouts@P3     UPDATE `payments` (owned: payment)
       domains/ledger/adapters/pg_close.rs:41:9    ledger@P4      INSERT `invoices` (owned: billing)
       [+12 more]

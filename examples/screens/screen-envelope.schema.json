@@ -113,7 +113,7 @@
       "required": ["unit", "kind", "current_phase", "phase_status", "layer_health", "boundary_locks"],
       "properties": {
         "unit": { "type": "string" },
-        "kind": { "type": "string", "enum": ["domain", "kernel", "plugin", "contract", "app", "platform", "package", "infra"] },
+        "kind": { "type": "string", "enum": ["domain", "kernel", "plugin", "contract", "app", "frontend", "platform", "package", "infra"] },
         "current_phase": { "type": "string" },
         "phase_status": {
           "type": "string",

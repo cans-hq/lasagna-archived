@@ -28,7 +28,7 @@ CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · Page 1/1 · 37 of 37 show
       domains/treasury/manifest.yaml:14:5         treasury@P0    cycle member (len=3)
       domains/recon/manifest.yaml:11:5            recon@P0       cycle member (len=3)
 
-  [3] E3/L3 · NAMESPACE_COLLISION + SEMANTIC_DRIFT (4 hits) · fix: assign disjoint owns_*
+  [3] E3/L4 · NAMESPACE_COLLISION + SEMANTIC_DRIFT (4 hits) · fix: assign disjoint owns_*
       domains/disputes/manifest.yaml:8:5          disputes@P0    owns_tables `ledger_entries` collides w/ ledger
       domains/treasury/manifest.yaml:9:5          treasury@P0    owns_events `payment.*` overlaps payment
       contracts/kyc/idl/types.rs:11:1             contracts.kyc@P1  drift: `KycVerifyed` vs `KycVerified` (dist=1)

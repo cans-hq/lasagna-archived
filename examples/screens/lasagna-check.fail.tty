@@ -7,7 +7,7 @@ POSTURE: payment (domain · P3 · INCOMPLETE · 48E/5W | F:4E C:17E P:3E A:20E T
 
 CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · 48 of 48 shown)
 
-  [1] E3/L3 · CORE_IMPURE_IO + CORE_IMPURE_SIGNATURE (14 hits) · fix: inject via ports/, pass values
+  [1] E3/L4 · CORE_IMPURE_IO + CORE_IMPURE_SIGNATURE (14 hits) · fix: inject via ports/, pass values
       domains/payment/core/ledger.rs:48:19        payment@P3     std::time::SystemTime::now()
       domains/payment/core/ledger.rs:91:12        payment@P3     sqlx::PgPool
       domains/payment/core/ledger.rs:112:12       payment@P3     closure `impl Fn(&Entry) -> bool`
@@ -17,7 +17,7 @@ CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · 48 of 48 shown)
       domains/payment/core/tax.rs:39:8            payment@P3     std::env::var("TAX_MODE")
       [+7 more]
 
-  [2] E3/L3 · ADAPTER_SAFETY: UNBOUNDED_QUERY + NON_IDEMPOTENT + CARDINALITY (15 hits) · fix: LIMIT + idempotency_key
+  [2] E3/L4 · ADAPTER_SAFETY: UNBOUNDED_QUERY + NON_IDEMPOTENT + CARDINALITY (15 hits) · fix: LIMIT + idempotency_key
       domains/payment/adapters/pg_ledger.rs:34:9  payment@P3     SELECT * FROM ledger_entries (no LIMIT)
       domains/payment/adapters/pg_ledger.rs:88:5  payment@P3     UPDATE `payments` without version/key
       domains/payment/adapters/stripe_gw.rs:51:9  payment@P3     POST /charges missing idempotency_key
@@ -25,10 +25,10 @@ CLUSTERED VIOLATIONS (Exit Precedence 7>6>3>2>1>5>4 · 48 of 48 shown)
       domains/payment/adapters/pg_repo.rs:19:9    payment@P3     SELECT * FROM `invoices` (foreign table!)
       [+10 more]
 
-  [3] E3/L3 · SPECULATIVE_ABSTRACTION (3 ports < 2 concrete adapters) · fix: inline port or add 2nd adapter
-      domains/payment/ports/ledger_port.rs:4:1    payment@P3     1 concrete impl (fakes excluded; min: 2)
-      domains/payment/ports/fx_port.rs:9:1        payment@P3     1 concrete impl (fakes excluded; min: 2)
-      domains/payment/ports/audit_port.rs:3:1     payment@P3     0 concrete impls (fake only)
+  [3] E3/L4 · INVALID_PORT_BOUNDARY (3 ports violate boundary laws) · fix: wrap external I/O & add missing adapter
+      domains/payment/ports/calc_port.rs:4:1      payment@P3     pure in-memory port forbidden (move to core/)
+      domains/payment/ports/audit_port.rs:3:1     payment@P3     0 concrete production impls (fake only)
+      domains/payment/ports/tax_port.rs:6:1       payment@P3     missing fake in adapters/fakes/
 
   [4] E3/L3 · ZERO_STUBS_VIOLATED (7 hits across flow/core/adapters) · fix: implement or `demote P1`
       domains/payment/flow/refund/mod.rs:34:9     payment@P3     todo!("idempotency replay")

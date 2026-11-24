@@ -73,7 +73,7 @@ Scope (`--scope`), pruning (`--base`), format (`--format`), sink (`--output`), a
 - **No Dead-End Screens:** Every blocked row, violation, and footer must provide an executable next command (`ctx`, `contract diff`, `promote`, `demote`, `--page 2`).
 - **Phase Scope Integrity:** `lasagna check` screens assert 100% current-phase invariants. Target-phase lookahead belongs strictly to `lasagna promote --dry-run`.
 - **Zero-LOC Rejection:** Empty file shells, `.gitkeep` sentinels, and unpopulated directories immediately trigger Layer 1 failures. Skeletons drop populated at `P2`.
-- **Contract Purity:** `contracts/*` screens enforce zero function bodies, pure wire ADTs/errors, and locked mutation policies at `P3+`.
+- **Contract Purity & Published Anchors:** `contracts/*` screens enforce zero function bodies and pure wire ADTs/errors. Pre-ship contracts (`published_anchor: null`) are branch-mutable across `P1–P3` under L4 consumer compilation and become cryptographically locked upon `P4` promotion.
 - **Footer Never Suppressed:** `reporting.state_footer: none` is rejected at L1 (`CONFIG_RELAXATION_DENIED`).
 - **Out-of-Range Page:** `--page > total_pages` emits empty `items[]`, preserves `total_pages`, and warns on `stderr`.
 - **Size Ceiling:** Reports exceeding `reporting.max_bytes` (`10 MiB`) truncate cleanly, mark `"truncated": true`, and emit `WARN` without changing pipeline exit precedence.
