@@ -10,6 +10,9 @@ plugins:
   - id: rule-sql-lint
     source: "github:lasagna-plugins/sql-lint//rules#d670112da68c1f83c0613d0584a9d686f9076057"
     runtime: stdio
+    platform_binaries:
+      x86_64-unknown-linux-gnu: "https://github.com/lasagna-plugins/sql-lint/releases/download/d670112/sql-lint-linux-x64#sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      aarch64-apple-darwin: "https://github.com/lasagna-plugins/sql-lint/releases/download/d670112/sql-lint-darwin-arm64#sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
     sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     commit_sha: "d670112da68c1f83c0613d0584a9d686f9076057"
     hooks: [RulePlugin]

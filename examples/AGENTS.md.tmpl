@@ -15,11 +15,11 @@
 {% endfor %}
 - **Root Allowlist (L1 unmapped-exempt):** `{{ topology.root_allowlist | join(", ") }}`
 - **Legacy Freeze Paths (Brownfield Strangler):** {% if topology.legacy_paths | length > 0 %}`{{ topology.legacy_paths | join(", ") }}`{% else %}`none`{% endif %}
-- **Baseline Debt (`{{ pipeline.baseline_ratchet }}`):** `{{ baseline.total_debt }}` ratcheted (`{{ baseline.frozen_debt }}` frozen at `P3+`)
+- **Baseline Debt File:** `{{ pipeline.baseline_ratchet }}` (pre-existing debt passes `P0–P2`; frozen & burned to `0` at `P3+`)
 - **Banned Stems:** `{{ topology.banned_stems | join(", ") }}` · **Banned Patterns:** `{{ topology.banned_patterns | join(", ") }}`
 - **Non-Suppressible Rules (NEVER `lasagna-ignore`):** `{{ ast_rules.anti_slop.non_suppressible_rules | join(", ") }}`
-- **Pragma Limits:** max horizon `+{{ ast_rules.anti_slop.max_pragma_horizon_phases }}` phase (exclusive `until`) · `max_stubs_per_file={{ ast_rules.anti_slop.max_stubs_per_file }}` · `flow` max cognitive complexity=`{{ ast_rules.flow_constraints.max_cognitive }}` · min concrete adapters (`P3+`)=`{{ ast_rules.speculative_abstractions.min_adapter_implementations }}` · Rule-of-3=`{{ ast_rules.rule_of_three.min_domains }}` domains / `{{ ast_rules.rule_of_three.min_ast_nodes }}` AST nodes
-- **Hard Control Locks (NEVER hand-edit):** `{{ containment.hard_control_locks | join(", ") }}`
+- **Pragma & Clone Limits:** max horizon `+{{ ast_rules.anti_slop.max_pragma_horizon_phases }}` phase (exclusive `until`) · Rule-of-3=`{{ ast_rules.rule_of_three.min_domains }}` domains / `{{ ast_rules.rule_of_three.min_ast_nodes }}` AST nodes
+- **Hard Control Locks (NEVER hand-edit):** `{{ containment.hard_control_locks | join(", ") }}` *(kernel-managed fence/map updates in `AGENTS.md` and `REPO_MAP.md` are hash-verified at L0)*
 - **Reporting:** `output_dir={{ reporting.output_dir }}` · `page_size={{ reporting.pagination.default_page_size }}` (max `{{ reporting.pagination.max_page_size }}`) · `state_footer={{ reporting.state_footer }}`
 
 ### Active Language Profiles & Effective BPE Caps
@@ -38,7 +38,7 @@
 
 ### Active Phase Approval & Quarantine Matrix
 {% for phase in lifecycle.phase_overrides %}{% set spec = lifecycle.phase_overrides[phase] %}
-- **`{{ phase }}`**: approval=`{{ spec.approval }}`{% if spec.escalate_signed_if %} (escalates `Signed` on `{{ spec.escalate_signed_if | join(", ") }}`){% endif %} · `app_mount={{ spec.ci_plan.app_mount_policy }}` · `allow_fake_fallback={{ spec.quarantine.allow_fake_fallback }}` · `min_upstream={{ spec.quarantine.min_upstream_phase | default("none") }}` · tests=`{{ spec.ci_plan.test_globs | join(", ") }}`
+- **`{{ phase }}`**: approval=`{{ spec.approval }}`{% if spec.escalate_signed_if %} (escalates `Signed` on `{{ spec.escalate_signed_if | join(", ") }}`){% endif %} · `app_mount={{ spec.ci_plan.app_mount_policy }}` · `allow_fake_fallback={{ spec.quarantine.allow_fake_fallback }}` · `min_upstream={{ spec.quarantine.min_upstream_phase | default("none") }}` · stages=`L{{ spec.ci_plan.stages | join(",L") }}` · tests=`{{ spec.ci_plan.test_globs | join(", ") }}` · rules=`{% for r in spec.ast_rules %}{{ r.kind }}{% if r.value is defined %}({{ r.value }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}`
 {% endfor %}
 
 ### Active Workspace Posture (`{{ workspace.mode }}`)
@@ -47,7 +47,7 @@
 {% else %}
 - **Mode: BROWNFIELD (Strangler + Day-1 Green Baseline).**
   - Adopted units carry `manifest.yaml` `phase` (`P1–P4`) and `phase_anchors`.
-  - **Baseline Ratchet (`{{ baseline.total_debt }}` active debt):** Pre-existing violations pass ONLY at `P0–P2`; **net-new violations fail immediately**. At `P3+`, baseline freezes (`FreezeBaseline`) and **must be burned down to `0`** before promotion.
+  - **Baseline Ratchet (`{{ pipeline.baseline_ratchet }}`):** Pre-existing violations pass ONLY at `P0–P2`; **net-new violations fail immediately**. At `P3+`, baseline freezes (`FreezeBaseline`) and **must be burned down to `0`** before promotion.
   - **Legacy Freeze (`{{ topology.legacy_paths | join(", ") }}`):** Existing legacy files may be edited, **NEVER add net-new files inside legacy paths** (`Exit 1: LEGACY_EXPANSION_FORBIDDEN`).
   - **Strangler Isolation:** `flow/` and `core/` MUST NEVER import `legacy_paths` (`Exit 3: LEGACY_IMPORT_CONTAGION`). Route all legacy calls behind local `ports/` implemented inside `adapters/`.
   - **Contract Extraction:** Lift contracts from adopted modules via `lasagna contract extract --from <dom> --out <id>`.
@@ -62,12 +62,12 @@ Every tracked file MUST sit in an allowed macro-unit, `root_allowlist`, or `lega
 
 | Macro-Unit | Purpose | Business Logic? | Allowed Imports |
 |---|---|---|---|
-| `apps/*` | Composition roots (HTTP/CLI/Worker wiring, DI, mounts) | **None** | `contracts/*`, `domains/*/flow`, `domains/*/adapters`, `plugins/*` |
+| `apps/*` | Composition roots (HTTP/CLI/Worker wiring, DI, mounts) | **None** | `contracts/*`, `domains/*/flow`, `domains/*/adapters`, `plugins/*`, `platform/*`, `packages/*` |
 | `domains/*` | Bounded business contexts | **100% here** | Own layers + `contracts/*` + `packages/*` + `platform/*` (**NEVER other `domains/*`**) |
 | `contracts/*` | Pure IDLs, ADTs, errors, events, behavioral tests (`tests/`) | **None** (0 bodies) | Other `contracts/*`, `packages/*` (**NEVER `domains/*`**) |
 | `platform/*` | Cross-cutting infra (telemetry, cache, auth, config) | **None** | `packages/*`, `contracts/*` |
-| `packages/*` | Pure generic primitives (`Money`, `Result`, algorithms) | **None** | Zero domain logic |
-| `infra/*` | IaC, Dockerfiles, Helm, SQL DDL migrations | **None** | Deployment specs only |
+| `packages/*` | Pure generic primitives (`Money`, `Result`, algorithms) | **None** | Other `packages/*` (zero domain logic) |
+| `infra/*` | IaC, Dockerfiles, Helm, SQL DDL migrations | **None** | None (deployment specs only) |
 | `plugins/*` | Extension units (if enabled in `topology.units`) | Extension-only | `contracts/*` (**NEVER other `plugins/*` or `domains/*`**) |
 
 ### Intra-Domain Layers (`domains/<id>/`)
@@ -103,10 +103,10 @@ Violating any invariant below causes immediate pipeline failure (`L0–L6`) or c
 
 ### CLI & MCP Reference
 - **CLI (or MCP equivalents `lasagna_check`, `lasagna_ctx`, `lasagna_promote`, `lasagna_sweep`, `lasagna_contract_diff`, `lasagna_contract_pin`):**
-  - `lasagna check [--scope global|<dom>|app:<id>|wave:<P>] [--base <ref>] [--tokens] [--strict] [--format tty|agent-json|sarif] [--output <path>] [--page N --limit K] [--all|--units-page N]`
+  - `lasagna check [--scope global|<dom>|app:<id>|wave:<P>] [--base <ref>] [--tokens] [--strict] [--no-fail-fast] [--format tty|agent-json|sarif] [--output <path>] [--page N --limit K] [--all|--units-page N]`
   - `lasagna ctx <dom> | --contracts-all [--layer <L>] [--tier auto|full|sigs|used] [--budget] [--cursor <id>]`
   - `lasagna domain add <ids>... [--layout flat|dir] [--lang <id>]`
-  - `lasagna contract <add|extract|codegen|diff|pin> ...`
+  - `lasagna contract <add|extract|codegen|diff|pin> [--allow-contract-change] ...`
   - `lasagna promote <dom> <P> | --wave <P> [--dry-run] [--sign]`
   - `lasagna demote <dom> <P> --soft [--cascade] | --restore [--force] --reason <text> [--sign]`
   - `lasagna sweep [--scope <dom>] [--restore <quarantine-id>]`
@@ -114,56 +114,20 @@ Violating any invariant below causes immediate pipeline failure (`L0–L6`) or c
 
 ---
 
-## 5. Lifecycle Playbooks (`P0 → P4`) & Progressive Stubbing
+## 5. Progressive Stubbing & Concrete Code Patterns
 
-LASAGNA builds **top-down (`contracts → flow → core → adapters → apps`)** and compiles green at every phase from `P1` onward via **loud, typed sentinels**.
+LASAGNA builds **top-down (`contracts → flow → core → adapters → apps`)** and compiles green at every phase from `P1` onward via **loud, typed sentinels**. Active phase gates, write rules, and AST rules live in Section 1 (`lifecycle.phase_overrides`).
 
 ### End-to-End Playbooks
 - **Greenfield New Domain:** `lasagna domain add <dom>` (`P0`) → `promote <dom> P1 --sign` → author pure `contracts/<dom>/*` → `promote <dom> P2` → write complete `flow/` + loud `core/` stubs + `adapters/fakes/*` + `*.smoke.*`/`*.flow.*` → `promote <dom> P3` → replace stubs with pure `core/` + `>=2` concrete `adapters/` + unit/prop/integration tests → `promote <dom> P4 --sign`.
 - **Brownfield Unit:** Check current `phase` via `lasagna check` / `REPO_MAP.md` → extract contracts (`contract extract`) if still entangled → keep legacy interop in `adapters/` behind `ports/` → burn `.lasagna/baseline.json` debt to `0` before `P3` → promote sequentially (`P0 → P1 → P2 → P3 → P4`).
 
-### Concrete Rules & Code Patterns per Phase (Cumulative: `P_k` inherits `P0..P_k`)
-
-#### `P0` — Discovery & Boundaries (Metadata Only)
-- **Writable:** `manifest.yaml`, `AGENT.md` (via CLI only). **ALL source code forbidden (`Exit 6`).**
-- **Do:** Declare acyclic `depends_on`, disjoint `owns_tables`/`owns_events`/`owns_routes`, and `layout`.
-- **Don't:** Create `flow/`, `core/`, `adapters/`, or `.gitkeep` / empty files.
-
-#### `P1` — Contract Definition (Pure Wire Signatures Only)
-- **Writable:** `contracts/<dom>/**`. Domain internals & `apps/**` **forbidden**.
-- **Do:** Define pure ADTs, interfaces/traits, typed domain errors, events, and nominal newtypes (`struct OrderId(String);` / branded type). Compiles clean via L4.
-- **Don't:** Write function bodies, `if`/`match`/default impls (`NoBranchingOrDefaults`), `f64`/floats for money (`NoLossyPrimitives`), `any`/`dyn Any`, transparent aliases (`❌ type UserId = string;` → `✅ branded/newtype`), or `#[serde(alias)]` (`NoWireAliases`).
-
-#### `P2` — Skeleton, Flow & Progressive Stubbing (Compilable Loud Stubs)
-- **Writable:** `{unit_root}/**`, `apps/**` (DevFlagged only). Contracts: **Additive Only** (breaking edits = **Exit 2**).
-- **Do:**
-  - `flow/`: **0 stubs**, full orchestration, shallow cognitive complexity, bounded error types (`❌ anyhow::Error` / stringified errors → `✅ typed domain Error enum`), batch port calls outside loops (`NoIoInLoops`).
-  - `core/`: Loud typed sentinels ONLY from Section 1 (`stub_sentinels`), tagged `// stub-until: P3`, max `max_stubs_per_file` per file (`✅ todo!("calc_tax") // stub-until: P3`).
-  - `adapters/fakes/*`: Cover 100% of local `ports/` and declared `quarantined_fakes` so `*.smoke.*` and `*.flow.*` execute end-to-end.
-- **Don't:** Use silent fallbacks (`❌ return Ok(true);`, `❌ catch (_) {}`), trivial single-hop pass-through wrappers (`PROXY_HOP_SLOP`), or `0-LOC` placeholders.
-
-#### `P3` — Pure Core & Concrete Adapters (Zero Stubs, Real I/O)
-- **Writable:** `{unit_root}/**`, `apps/**` (Staging). **`contracts/*` LOCKED.**
-- **Do:**
-  - Eliminate **100% of stubs** (`ZeroStubs`) across `flow/core/adapters`.
-  - `core/`: Pure value-in/value-out functions only. Pass resolved values in (no `SystemTime::now()`, `rand`, `env`, `fs`, `net`, `static mut`, `unwrap()`, or trait/closure ports).
-  - `ports/`: Implement `>= min_adapter_implementations` real concrete adapters (fakes don't count—if only 1 impl is needed, inline the port to avoid `SPECULATIVE_ABSTRACTION`).
-  - `adapters/`: Explicit `LIMIT` on queries (`NoUnboundedQueries`), timeouts/bounded retries on I/O (`RequireBoundedIo`), idempotency keys on mutating handlers (`RequireIdempotentMutations`), static low-cardinality metric/span keys (`NoHighCardinalityLabels`), zero `println!`/`console.log`/`dbg!`, zero insecure TLS/CORS `*`.
-  - Burn baselined debt to `0` (`FreezeBaseline`). Pass `*.unit.*`, `*.prop.*`, `*.integration.*` with zero fakes in integration paths and zero shared mutable test state.
-
-#### `P4` — Cutover & Production Hardening (`Promote --dry-run` Checklist)
-`lasagna check` inspects **current phase only** (zero lookahead). Before running `lasagna promote <unit> P4 --sign`, clear ALL 11 P4 hardening gates:
-1. **Zero Pragmas (`ZeroPragmas`):** Delete every `// lasagna-ignore` and fix the underlying issue.
-2. **BFS Reachability (`RequireReachabilityBfs`):** Every file must be reachable from `apps/*`, `contracts/*`, or declared dynamic entrypoints (test-only modules = `RESIDUAL_ZOMBIE_FILE`, **Exit 5**).
-3. **Rule-of-3 Clones (`RuleOfThreeClones`):** Extract duplicated utility subtrees (`>=3` domains) into `packages/*`.
-4. **Dead Code & Deps (`ZeroDeadExports`, `ZeroUnusedDeps`):** Remove unused exports and manifest dependencies.
-5. **Single-File `dir` Collapse (`StrictSingleFileDir`):** Collapse 1-file `dir` layers (outside exempt layers) to `flat` or split cohesively.
-6. **Phantom Ownership (`ZeroPhantomOwnership`):** Remove unused `owns_*` claims from `manifest.yaml` or wire their AST emitters/consumers.
-7. **Pinned Dependencies (`RequirePinnedDependencies`):** Replace `^`, `~`, `*`, `latest` in `Cargo.toml`/`package.json`/`go.mod` with exact versions.
-8. **Expand-and-Contract DDL (`EnforceExpandAndContractDdl`):** Never single-step `DROP COLUMN`/`RENAME COLUMN` in migrations; use multi-step expand/dual-write/backfill/drop.
-9. **No Stale Feature Flags (`NoStaleFeatureFlags`):** Remove dead cutover toggles.
-10. **Strict Compiler & Full Tests:** `L4 --strict` and `L5` `["*"]` green.
-11. **Cryptographic Approval:** Supply `--sign` (authorized via `.lasagna/allowed_signers`).
+### Layer Code Patterns (Cumulative: `P_k` enforces union of `P0..P_k`)
+- **Contracts (`contracts/<dom>/*`):** Pure ADTs, interfaces/traits, typed domain errors, events, nominal newtypes (`✅ struct OrderId(String);` · `❌ type UserId = string;`), zero bodies (`NoBranchingOrDefaults`), zero `f32`/`f64` for money (`NoLossyPrimitives`), zero `any`/`dyn Any`, zero `#[serde(alias)]` (`NoWireAliases`).
+- **Flow (`flow/`):** Full orchestration, zero stubs, shallow cognitive complexity, typed domain errors (`❌ anyhow::Error` / stringified errors), batch port calls outside loops (`NoIoInLoops`).
+- **Core (`core/`):** While stubbed (`StubOnlyWithSentinel`), use ONLY Section 1 `stub_sentinels` tagged `// stub-until: P<n>` (`✅ todo!("calc_tax") // stub-until: P3`; `❌ return Ok(true);`, `❌ catch (_) {}`, `PROXY_HOP_SLOP`). Once pure (`PureOnly`), value-in/value-out only: pass time/rand/config as args; zero I/O, `unwrap()`, or trait/closure ports.
+- **Ports & Adapters (`ports/`, `adapters/`):** Fakes in `adapters/fakes/*` cover local ports + `quarantined_fakes` during smoke/flow phases. Concrete adapters enforce explicit `LIMIT` (`NoUnboundedQueries`), timeouts/bounded retries (`RequireBoundedIo`), idempotency keys (`RequireIdempotentMutations`), static low-cardinality telemetry keys (`NoHighCardinalityLabels`), zero debug prints, zero insecure TLS/CORS `*`. Under `RequireMinPortImplementations`, inline single-impl ports instead of keeping speculative abstractions.
+- **Production Hardening (`Promote --dry-run`):** `lasagna check` evaluates **current phase only** (zero lookahead). Before promoting to final hardening, clear `ZeroPragmas`, `RequireReachabilityBfs`, `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `StrictSingleFileDir`, `ZeroPhantomOwnership`, `RequirePinnedDependencies`, `EnforceExpandAndContractDdl`, `NoStaleFeatureFlags`, `L4 --strict`, `L5 ["*"]`, and `--sign` (authorized via `.lasagna/allowed_signers`).
 
 ---
 
@@ -199,8 +163,8 @@ Precedence under `--no-fail-fast`: **`7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`**.
 | **0** | `L0–L6` | Pass | Proceed, or preview next gate with `lasagna promote <dom> <P+1> --dry-run` |
 | **7** | `L0` / Plugin | Lockfile/SHA/ABI mismatch, disk write fault, plugin timeout | Run `lasagna plugin doctor` or `lasagna plugin fetch --frozen` |
 | **6** | `L0` / `L6` | `HARD_LOCK_TAMPER`, `BOUNDARY_LOCK_VIOLATION`, out-of-scope write | **STOP.** Run `lasagna sweep` (moves violating files safely to `.lasagna/quarantine/`; restore via `sweep --restore <id>`) |
-| **3** | `L3` | DAG cycle, cross-domain import, `LEGACY_IMPORT_CONTAGION`, impure `core/`, `IO_IN_LOOP`, SQL/sink violation, `ABI_PIN_MISMATCH`, P4 AST gate | Run `lasagna ctx <dom> --layer <L>` and fix AST/purity violation (never `lasagna-ignore` non-suppressible rules) |
+| **3** | `L3` | DAG cycle, cross-domain import, `LEGACY_IMPORT_CONTAGION`, impure `core/`, `IO_IN_LOOP`, SQL/sink violation, `ABI_PIN_MISMATCH`, clone/export AST gate | Run `lasagna ctx <dom> --layer <L>` and fix AST/purity violation (never `lasagna-ignore` non-suppressible rules) |
 | **2** | `L3` / `L6` | `CONTRACT_DRIFT_DETECTED`, blast radius, missing `--sign`, `NoWireAliases`, `FreezeBaseline`, `EnforceExpandAndContractDdl` | Run `lasagna contract diff --base HEAD~1`, fork `v2` / `demote --cascade`, burn baseline, or ask user for `--sign` |
-| **1** | `L1` | Unmapped file, `0-LOC`, `.gitkeep`, `LEGACY_EXPANSION_FORBIDDEN`, banned stem/`*_v2`, transparent primitive alias, YAML strict error | Delete empty/banned files (`lasagna sweep`), use newtypes, move new code out of `legacy_paths` |
+| **1** | `L1` / `L3` | Unmapped file, `0-LOC`, `.gitkeep`, `LEGACY_EXPANSION_FORBIDDEN`, banned stem/`*_v2`, transparent primitive alias, unpinned deps, phantom `owns_*`, YAML strict error | Delete empty/banned files (`lasagna sweep`), use newtypes, pin deps, prune phantom `owns_*`, move new code out of `legacy_paths` |
 | **5** | `L4` / `L5` | Compiler error (`tsc`/`cargo`/`go`/`mypy`), red tests, `RESIDUAL_ZOMBIE_FILE`, fakes in integration tests | Fix compiler/test errors or wire/delete unreachable zombie modules |
-| **4** | `L2` | `TOKEN_CAP` overflow, `ctx` overflow, `NO_SILENT_SLOP`, debug noise, insecure shortcut, expired/invalid pragma | Split file below effective BPE cap, delete slop/expired pragmas, or scope `lasagna ctx --layer <L>` |
+| **4** | `L2` / `L3` | `TOKEN_CAP` overflow, `ctx` overflow, `NO_SILENT_SLOP`, debug noise, insecure shortcut, expired/invalid pragma | Split file below effective BPE cap, delete slop/expired pragmas, or scope `lasagna ctx --layer <L>` |

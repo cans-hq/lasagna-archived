@@ -3,7 +3,6 @@
 # Contract: Zero-Runtime · Polyglot Dev/CI Governance Kernel · Tier 1 Cascade
 # Cohesion: Spatial (What/Where) · Temporal (When) · Behavioral (Execution) · Kernel
 # ==============================================================================
-version: "1.0"
 schema_version: 1
 
 # ==============================================================================
@@ -50,7 +49,6 @@ topology:
   dir_required_loc: 800                # 500–800 LOC warns; >800 LOC mandates `dir` layout
   max_loc_per_unit: 8000               # Exceeding -> TOPOLOGY_SPLIT_REQUIRED
   reject_zero_loc_files: true          # 0-LOC file placeholders strictly banned; fails L1
-  reject_empty_layers: true            # In `dir` layout, 0-file layer dirs -> TOPOLOGY_EMPTY_LAYER
 
   yaml_strict:
     deny_unknown_fields: true
@@ -60,7 +58,7 @@ topology:
   # Structural capacity limits (Evaluated on populated layers; strict escalation via lifecycle)
   file_limits:
     dir_layer:
-      min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER; 1 = warn (error via StrictSingleFileDir)
+      min: 2                           # 0 = TOPOLOGY_EMPTY_LAYER (L1); 1 = warn (error at P4 via StrictSingleFileDir)
       min_exempt_layers: [ports, assets, tests, adapters]
       max: 8                           # Per implementation dir layer (flow, core, adapters)
     unit_impl_max: 16                  # Combined flow + core + ports + adapters ceiling
@@ -70,7 +68,7 @@ topology:
   units:
     # Workspace root mappings: Maps folder globs to unit kinds or dynamic manifest resolution
     unit_roots:
-      "domains/*": { kind: domain }
+      "domains/*": { from_manifest: true }
       "crates/*": { from_manifest: true }
       "packages/*": { from_manifest: true }
       "apps/*": { kind: app }
@@ -145,11 +143,9 @@ contracts:
   modes:
     consumer_driven:
       max_dependents: 4
-      require_consumer_tests: true      # Consumer domains must supply contract suites
     hub_and_spoke:
       max_dependents: unlimited
       require_additive_only: true       # Zero deprecations/removals allowed at P2+
-      enforce_abi_compat_depth: 3       # Must maintain backward compat across 3 git minor tags
     domain_federated:
       max_dependents: 8
 
@@ -180,8 +176,7 @@ reachability:
   # Automatic: Any unit with kind: app or kind: contract is a production root,
   # whether it lives in apps/web, crates/api, or packages/billing-contract
   production_unit_kinds: [app, contract]
-  # Physical path fallbacks for unmanaged/legacy entrypoints lacking manifest.yaml
-  extra_production_roots: ["legacy/**"]
+  extra_production_roots: []
   test_roots: ["*/tests/**"]
   honor_dynamic_entrypoints: true      # Uses manifest.reachability.entrypoint for dynamic/hybrid units
   external_roots: {}                   # Polyrepo sibling contract roots: { alias: "../repo/contracts" }
@@ -212,13 +207,8 @@ ast_rules:                             # Pure thresholds & parameters (phase gat
     scope_layer: core
     min_domains: 3
     min_ast_nodes: 40
-    non_error_default_action: warn     # Escalates to error when PhaseSpec includes RuleOfThreeClones
-
-  flow_constraints:
-    max_cognitive: 8                   # Cognitive Complexity <= 8 (replaces rigid cyclomatic limit)
 
   anti_slop:
-    max_stubs_per_file: 5
     pragma_until_semantics: exclusive
     max_pragma_horizon_phases: 1
     non_suppressible_rules:
@@ -238,9 +228,6 @@ ast_rules:                             # Pure thresholds & parameters (phase gat
       - [auth, authentication, signin]
       - [api, endpoint, route]
       - [db, database, storage]
-
-  speculative_abstractions:
-    min_adapter_implementations: 2
 
 # ==============================================================================
 # 4. TEMPORAL LIFECYCLE ENGINE (WHEN RULES ACTIVATE: PHASE SCHEDULE)
@@ -263,22 +250,23 @@ lifecycle:
         - { target: "**", kind: ZeroCrossDomainImports }
         - { target: "**", kind: NoPreShipCompatShims }
         - { target: "**", kind: NoWireAliases }
-      ci_plan: { l1_l6_scope: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
+      ci_plan: { stages: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P1:
       approval: Signed
       write_rules:
         - { target: "contracts/{unit}/**", access: Writable } # Types, IDLs, Errors, Events ONLY. Zero bodies.
+        - { target: "Cargo.toml|package.json|pnpm-workspace.yaml|go.mod|go.work|pyproject.toml", access: Writable }
         - { target: "domains/**|apps/**", access: Forbidden }
       ast_rules:
-        - { target: "contracts/*/idl/**", kind: NoFunctionBodies }
-        - { target: "contracts/**", kind: NoBranchingOrDefaults }
-        - { target: "contracts/**", kind: NoUntypedEscapeHatches }
-        - { target: "contracts/**", kind: NoLossyPrimitives }
-        - { target: "contracts/**", kind: NoTransparentTypeAliases }
+        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoFunctionBodies }
+        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoBranchingOrDefaults }
+        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoUntypedEscapeHatches }
+        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoLossyPrimitives }
+        - { target: "contracts/**", exclude: "contracts/*/tests/**|contracts/*/gen/**", kind: NoTransparentTypeAliases }
         - { target: "**", kind: NoWireAliases }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
+      ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P2:
       approval: Auto
@@ -297,7 +285,7 @@ lifecycle:
         - { target: "**", kind: NoWireAliases }
         - { target: "tests/**", kind: RequireDeterministicTests }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
+      ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.smoke.*", "*.flow.*"], app_mount_policy: DevFlagged, strict: false }
 
     P3:
       approval: Auto
@@ -326,7 +314,7 @@ lifecycle:
         - { target: "**", kind: FreezeBaseline }
         - { target: "**", kind: NoWireAliases }
       quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
-      ci_plan: { l1_l6_scope: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.unit.*", "*.prop.*", "*.integration.*"], app_mount_policy: Staging, strict: false }
+      ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["*.unit.*", "*.prop.*", "*.integration.*"], app_mount_policy: Staging, strict: false }
 
     P4:
       approval: Signed
@@ -347,13 +335,12 @@ lifecycle:
         - { target: "**", kind: NoStaleFeatureFlags }
         - { target: "**", kind: StrictSingleFileDir }
       quarantine: { min_upstream_phase: P4, allow_fake_fallback: false }
-      ci_plan: { l1_l6_scope: [1, 2, 3, 4, 5, 6], test_globs: ["*"], app_mount_policy: Production, strict: true }
+      ci_plan: { stages: [1, 2, 3, 4, 5, 6], test_globs: ["*"], app_mount_policy: Production, strict: true }
 
 # ==============================================================================
 # 5. BEHAVIORAL CONTAINMENT, HARNESS SYNC & SWEEP (EXECUTION INTEGRITY)
 # ==============================================================================
 containment:
-  worktree_fencing: true
   isolation:
     env_scrub: ["LD_*", "DYLD_*", "NODE_OPTIONS", "PYTHONPATH", "RUSTFLAGS"]
 
@@ -512,6 +499,7 @@ plugins:
     - ctx-bpe
     - sync-harnesses
     - cmd-scaffolder
+    - codegen-idl
 
   external_enabled:                    # URIs, SHA-256 & capabilities live strictly in lasagna.lock
     - id: rule-sql-lint
@@ -547,12 +535,6 @@ telemetry:
   mcp:
     transport: stdio                   # stdio | sse
     sse_bind: "127.0.0.1:7420"
-
-  granularity:
-    trace_pipeline_layers: true
-    trace_per_file_ast: false
-    log_active_pragmas_as_findings: true
-    capture_pre_sweep_diff_hash: true
 
   audit_log: .lasagna/audit/events.jsonl
   allowed_signers: .lasagna/allowed_signers
