@@ -1,3 +1,16 @@
+//! Plugin wire protocol: JSON-RPC 2.0 payloads over stdio.
+//!
+//! **P1 stdio freeze:** the typed payload families in this module cover
+//! exactly `RulePlugin` (`BatchRuleEvalRequest` / `BatchRuleEvalResponse`)
+//! and `CommandPlugin` (`CommandExecRequest` / `CommandExecResponse`) — the
+//! two hook families permitted to execute out-of-process under
+//! `plugins.sandbox` (batch JSON-RPC stdio dispatch for `rule-*` and `cmd-*`).
+//! The remaining five hook families (`LanguagePlugin`, `LifecyclePlugin`,
+//! `ContextPlugin`, `SyncPlugin`, `CodegenPlugin`) are in-process hooks for
+//! statically compiled built-ins; no stdio payload family is defined for them
+//! at P1. Introducing one later is an additive ABI change that MUST extend
+//! the `PluginManifest` handshake hooks first.
+
 use std::path::PathBuf;
 
 use kernel_ir::idl::config::ResolvedGlobalConfig;

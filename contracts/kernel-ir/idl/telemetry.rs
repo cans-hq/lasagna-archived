@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::lifecycle::PhaseId;
+use super::lifecycle::{ApprovalPolicy, PhaseId};
 use super::module_ir::LineColSpan;
 use super::workspace::{ContractId, DomainId, LayerKind, UnitId, UnitKind};
 
@@ -12,9 +12,10 @@ use super::workspace::{ContractId, DomainId, LayerKind, UnitId, UnitKind};
 pub enum Severity {
     Error,
     Warning,
+    Info,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub rule_id: String,
     pub severity: Severity,
@@ -26,6 +27,7 @@ pub struct Diagnostic {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FooterStatus {
     Pass,
     PhaseIncomplete,
@@ -38,13 +40,38 @@ pub enum FooterStatus {
     BreakingContractDrift,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentAction {
-    pub command: String,
-    pub reason: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentActionKind {
+    Inspect,
+    Context,
+    Remediate,
+    Promote,
+    Demote,
+    Sweep,
+    Paginate,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpActionRef {
+    pub tool: String,
+    pub args: serde_json::Value,
+}
+
+/// Screen-facing remediation action (`AgentAction` in
+/// `docs/examples/screens/screen-envelope.schema.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAction {
+    pub id: String,
+    pub kind: AgentActionKind,
+    pub label: Option<String>,
+    pub safe_auto: bool,
+    pub requires_approval: Option<ApprovalPolicy>,
+    pub argv: Vec<String>,
+    pub mcp: Option<McpActionRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckStateFooter {
     pub exit_code: u8,
     pub status: FooterStatus,
@@ -52,15 +79,19 @@ pub struct CheckStateFooter {
     pub next_actions: Vec<AgentAction>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `ExecutionScope` def in `screen-envelope.schema.json`:
+/// `{"kind": "global"|"wave"|"domain"|"app", "target": "..."}`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ExecutionScope {
     Global,
-    Wave(PhaseId),
-    Domain(DomainId),
-    App(String),
+    Wave { target: String },
+    Domain { target: String },
+    App { target: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LayerStatus {
     Pass,
     Warn,
@@ -68,57 +99,65 @@ pub enum LayerStatus {
     Skip,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PhaseStatus {
     Complete,
-    Incomplete { errors: u32, warnings: u32 },
-    DriftWarn(u32),
+    Incomplete,
+    DriftWarn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerHealth {
+    Complete,
+    Stubbed,
+    Blocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LayerHealth {
-    Complete,
-    Stubbed { count: u32 },
-    Blocked { errors: u32 },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnitPhaseStatus {
     pub unit: UnitId,
     pub kind: UnitKind,
     pub current_phase: PhaseId,
     pub phase_status: PhaseStatus,
+    pub errors: Option<u32>,
+    pub warnings: Option<u32>,
     pub layer_health: BTreeMap<LayerKind, LayerHealth>,
     pub boundary_locks: Vec<String>,
-    pub stubs: (u32, u32),
-    pub max_tokens: (u32, u32),
-    pub dirty_files: u32,
+    pub stubs_allowed: Option<u32>,
+    pub stubs_illegal: Option<u32>,
+    pub drill_down: Option<AgentAction>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PragmaStatus {
     pub file: PathBuf,
     pub line: u32,
     pub until: PhaseId,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PinStatus {
     Nominal,
-    Mismatch { pinned: String, live: String },
+    Mismatch,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrossPhaseCoupling {
     pub consumer: UnitId,
     pub consumer_phase: PhaseId,
     pub dependency: ContractId,
     pub dependency_phase: PhaseId,
     pub pin_status: PinStatus,
+    pub pinned_abi_hash: Option<String>,
+    pub live_abi_hash: Option<String>,
     pub fake_adapter: Option<PathBuf>,
+    pub fake_drops_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticPage {
     pub page: u32,
     pub total_pages: u32,
@@ -127,19 +166,195 @@ pub struct DiagnosticPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenWarnEntry {
+    pub file: PathBuf,
+    pub tokens: u32,
+    pub cap: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HygieneReport {
-    pub token_warn_files: Vec<(PathBuf, u32, u32)>,
+    pub token_warn_files: Vec<TokenWarnEntry>,
     pub active_pragmas: Vec<PragmaStatus>,
     pub baseline_debt_count: u32,
     pub is_baseline_frozen: bool,
-    pub dirty_files: Vec<PathBuf>,
+    pub dirty_files_count: u32,
     pub hard_lock_violations: u32,
     pub zero_loc_violations: u32,
     pub scope_violations: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitSummary {
+    pub total: u32,
+    pub failing: u32,
+    pub drifting: u32,
+    pub nominal_hidden: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BypassReason {
+    FileOutput,
+    Sarif,
+}
+
+/// `PaginationState` def in `screen-envelope.schema.json` (tagged by `mode`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PaginationState {
+    PageLimit {
+        page: u32,
+        limit: u32,
+        total_pages: u32,
+        total_items: u32,
+        bypassed: bool,
+        bypass_reason: Option<BypassReason>,
+        next_argv: Option<Vec<String>>,
+    },
+    Cursor {
+        cursor: Option<String>,
+        next_cursor: Option<String>,
+        has_more: bool,
+        tokens_used: Option<u32>,
+        tokens_budget: Option<u32>,
+        next_argv: Option<Vec<String>>,
+    },
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PipelineLayer {
+    L0,
+    L1,
+    L2,
+    L3,
+    L4,
+    L5,
+    L6,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenLocation {
+    pub file: String,
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenOccurrence {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub symbol: Option<String>,
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenItemKind {
+    Diagnostic,
+    CtxChunk,
+    ContractDiff,
+    TransitionStep,
+    ArtifactMutation,
+    PluginStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenItem {
+    pub item_id: String,
+    pub kind: ScreenItemKind,
+    pub rule_id: Option<String>,
+    pub severity: Option<Severity>,
+    pub exit_code: Option<u8>,
+    pub pipeline_layer: Option<PipelineLayer>,
+    pub unit: Option<String>,
+    pub phase: Option<String>,
+    pub next_phase: Option<String>,
+    pub location: Option<ScreenLocation>,
+    pub boundary_locks: Option<Vec<String>>,
+    pub tokens: Option<u32>,
+    pub hash_before: Option<String>,
+    pub hash_after: Option<String>,
+    pub summary: String,
+    pub content: Option<String>,
+    pub evidence: Option<serde_json::Value>,
+    pub actions: Vec<AgentAction>,
+    pub occurrences: Vec<ScreenOccurrence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScreenId {
+    #[serde(rename = "init.receipt")]
+    InitReceipt,
+    #[serde(rename = "preset.list")]
+    PresetList,
+    #[serde(rename = "preset.receipt")]
+    PresetReceipt,
+    #[serde(rename = "domain.add.receipt")]
+    DomainAddReceipt,
+    #[serde(rename = "contract.add.receipt")]
+    ContractAddReceipt,
+    #[serde(rename = "contract.extract.receipt")]
+    ContractExtractReceipt,
+    #[serde(rename = "contract.codegen.report")]
+    ContractCodegenReport,
+    #[serde(rename = "contract.diff.report")]
+    ContractDiffReport,
+    #[serde(rename = "contract.pin.receipt")]
+    ContractPinReceipt,
+    #[serde(rename = "check.global")]
+    CheckGlobal,
+    #[serde(rename = "check.scoped")]
+    CheckScoped,
+    #[serde(rename = "ctx.pack")]
+    CtxPack,
+    #[serde(rename = "sweep.receipt")]
+    SweepReceipt,
+    #[serde(rename = "demote.plan")]
+    DemotePlan,
+    #[serde(rename = "promote.plan")]
+    PromotePlan,
+    #[serde(rename = "promote.receipt")]
+    PromoteReceipt,
+    #[serde(rename = "plugin.list_doctor")]
+    PluginListDoctor,
+    #[serde(rename = "plugin.receipt")]
+    PluginReceipt,
+    #[serde(rename = "plugin.dynamic_cmd")]
+    PluginDynamicCmd,
+}
+
+/// `LasagnaAgentScreenEnvelope` from `docs/examples/screens/screen-envelope.schema.json`,
+/// the uniform agent-json output contract for all report/diagnostic/context/mutation screens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LasagnaAgentScreenEnvelope {
+    pub schema_version: String,
+    pub screen_id: ScreenId,
+    pub command: String,
+    pub trace_id: String,
+    pub git_ref: Option<String>,
+    pub git_sha: Option<String>,
+    pub offline: Option<bool>,
+    pub elapsed_ms: Option<u64>,
+    pub cache_hit_pct: Option<f64>,
+    pub scope: ExecutionScope,
+    pub exit_code: u8,
+    pub layer_health: Option<[LayerStatus; 7]>,
+    pub phase_posture: Option<BTreeMap<PhaseId, u32>>,
+    pub units: Option<Vec<UnitPhaseStatus>>,
+    pub unit_summary: Option<UnitSummary>,
+    pub cross_phase_edges: Option<Vec<CrossPhaseCoupling>>,
+    pub hygiene: Option<HygieneReport>,
+    pub pagination: Option<PaginationState>,
+    pub truncated: Option<bool>,
+    pub items: Vec<ScreenItem>,
+    pub footer: Option<CheckStateFooter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckReport {
     pub trace_id: [u8; 16],
     pub scope: ExecutionScope,
@@ -151,6 +366,17 @@ pub struct CheckReport {
     pub hygiene: HygieneReport,
     pub footer: CheckStateFooter,
     pub exit_code: u8,
+    pub unit_summary: Option<UnitSummary>,
+    pub pagination: Option<PaginationState>,
+    #[serde(default)]
+    pub truncated: bool,
+    pub git_ref: Option<String>,
+    pub git_sha: Option<String>,
+    #[serde(default)]
+    pub offline: bool,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    pub cache_hit_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

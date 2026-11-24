@@ -16,8 +16,10 @@ owns:
   - codegen-plugin-abi
   - command-plugin-abi
 depends_on:
+  # sha256 over contracts/kernel-ir/lib.rs + idl/{config,lifecycle,module_ir,telemetry,workspace}.rs
+  # (sorted file order, raw bytes) at the P1 surface — replaces the pre-ship dummy pin.
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+    pinned_abi_hash: "c40c556a9119809ca996ce0f774761dd3573185d3c83853443931394d50ec554"
 phase_anchors:
   P0: "9deeb56dc70330d5f7e027891c8b5fbfbfabcb67"
 published_anchor: null

@@ -11,6 +11,7 @@ use super::telemetry::Severity;
 use super::workspace::{ContractTopologyMode, LayoutOverride, LayerKind, UnitKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedGlobalConfig {
     pub schema_version: u32,
     pub topology: TopologyConfig,
@@ -30,18 +31,21 @@ pub struct ResolvedGlobalConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UnitRootRule {
     pub kind: Option<UnitKind>,
     pub from_manifest: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SymlinkConfig {
     pub enabled: bool,
     pub scope: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirLayerLimits {
     pub min: u16,
     pub min_exempt_layers: Vec<LayerKind>,
@@ -49,6 +53,7 @@ pub struct DirLayerLimits {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileLimitsConfig {
     pub dir_layer: DirLayerLimits,
     pub contract_max: u16,
@@ -56,6 +61,7 @@ pub struct FileLimitsConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NamingConfig {
     pub flat_pattern: String,
     pub fakes_dir: String,
@@ -63,6 +69,7 @@ pub struct NamingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UnitDefaultConfig {
     pub allowed_layers: Vec<LayerKind>,
     pub max_depth: Option<u32>,
@@ -71,6 +78,7 @@ pub struct UnitDefaultConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct YamlStrictConfig {
     pub deny_unknown_fields: bool,
     pub reject_duplicate_keys: bool,
@@ -78,6 +86,7 @@ pub struct YamlStrictConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UnitsTopologyConfig {
     pub unit_roots: BTreeMap<String, UnitRootRule>,
     pub core: Vec<String>,
@@ -85,17 +94,20 @@ pub struct UnitsTopologyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CodegenExemptionConfig {
     pub paths: Vec<String>,
     pub bypass_depth: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExemptionsConfig {
     pub codegen: Option<CodegenExemptionConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TopologyConfig {
     pub max_depth: u32,
     pub enforce_strict_whitelist: bool,
@@ -133,12 +145,14 @@ pub enum MaxDependents {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContractModePolicy {
     pub max_dependents: Option<MaxDependents>,
     pub require_additive_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContractsGlobalConfig {
     pub default_mode: ContractTopologyMode,
     pub default_max_dependents: u32,
@@ -147,6 +161,7 @@ pub struct ContractsGlobalConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NamespaceLocksConfig {
     pub tables: bool,
     pub cache_prefix: bool,
@@ -157,6 +172,7 @@ pub struct NamespaceLocksConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ForbiddenTargetRule {
     pub source: String,
     pub pattern: String,
@@ -165,6 +181,7 @@ pub struct ForbiddenTargetRule {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NamespacesConfig {
     pub enforce_ownership: bool,
     pub locks: NamespaceLocksConfig,
@@ -172,6 +189,7 @@ pub struct NamespacesConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReachabilityConfig {
     pub production_unit_kinds: Vec<UnitKind>,
     pub extra_production_roots: Vec<String>,
@@ -181,6 +199,7 @@ pub struct ReachabilityConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenCapsConfig {
     pub per_file: u32,
     pub agent_spec: u32,
@@ -190,6 +209,7 @@ pub struct TokenCapsConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContextPackingConfig {
     pub default_tier: String,
     pub tier_fallback: bool,
@@ -200,6 +220,7 @@ pub struct ContextPackingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenBudgetConfig {
     pub tokenizer: String,
     pub warn_threshold: f32,
@@ -208,6 +229,7 @@ pub struct TokenBudgetConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PhaseSpecDelta {
     pub approval: Option<ApprovalPolicy>,
     pub escalate_signed_if: Option<Vec<ApprovalEscalationTrigger>>,
@@ -219,6 +241,7 @@ pub struct PhaseSpecDelta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LifecycleConfig {
     pub plugin: String,
     pub preset: String,
@@ -229,23 +252,27 @@ pub struct LifecycleConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IsolationConfig {
     pub env_scrub: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NegativeInvariantsConfig {
     pub required: bool,
     pub anchor: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SyncTarget {
     pub file: PathBuf,
     pub strategy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SyncConfig {
     pub fence_begin: String,
     pub fence_end: String,
@@ -253,6 +280,7 @@ pub struct SyncConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SweepConfig {
     pub non_destructive: bool,
     pub quarantine_dir: PathBuf,
@@ -261,6 +289,7 @@ pub struct SweepConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContainmentConfig {
     pub isolation: IsolationConfig,
     pub negative_invariants: NegativeInvariantsConfig,
@@ -270,6 +299,7 @@ pub struct ContainmentConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RemotePluginsConfig {
     pub allowed_schemes: Vec<String>,
     pub require_immutable_rev: bool,
@@ -279,11 +309,13 @@ pub struct RemotePluginsConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SandboxConfig {
     pub stdio_process_timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExternalPluginConfig {
     pub id: String,
     pub runtime: String,
@@ -291,6 +323,7 @@ pub struct ExternalPluginConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PluginsConfig {
     pub lockfile: PathBuf,
     pub index_cache: PathBuf,
@@ -301,6 +334,7 @@ pub struct PluginsConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineConfig {
     pub fail_fast: bool,
     pub l4_l5_max_workers: String,
@@ -309,6 +343,7 @@ pub struct PipelineConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlatformConfig {
     pub cache_dir: PathBuf,
     pub hash_algorithm: String,
@@ -317,12 +352,14 @@ pub struct PlatformConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpConfig {
     pub transport: String,
     pub sse_bind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TelemetryConfig {
     pub default_format: ReportFormat,
     pub sarif_taxonomies: Vec<String>,

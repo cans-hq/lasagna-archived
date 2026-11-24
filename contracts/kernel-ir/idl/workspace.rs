@@ -17,6 +17,7 @@ pub struct DomainId(pub String);
 pub struct ContractId(pub String);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceSnapshot {
     pub schema_version: u32,
     pub repo_root: PathBuf,
@@ -85,6 +86,7 @@ pub struct LockedPlugin {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ControlFiles {
     pub agent_md_path: PathBuf,
     pub agent_md_bytes: u64,
@@ -159,6 +161,7 @@ pub enum DiscoveryMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReachabilitySpec {
     pub discovery: DiscoveryMode,
     pub entrypoint: Option<PathBuf>,
@@ -172,6 +175,7 @@ pub struct ExportedConstant {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContractState {
     pub id: ContractId,
     pub owner_domain: DomainId,
@@ -209,6 +213,7 @@ pub enum LayoutOverride {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContractEpochPin {
     pub contract_id: ContractId,
     pub external_root: Option<String>,
@@ -217,12 +222,14 @@ pub struct ContractEpochPin {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockfilePresetEntry {
     pub source: String,
     pub sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockfilePluginEntry {
     pub source: String,
     pub runtime: Option<String>,
@@ -234,6 +241,7 @@ pub struct LockfilePluginEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockfileManifest {
     pub schema_version: u32,
     pub presets: BTreeMap<String, LockfilePresetEntry>,
@@ -241,6 +249,7 @@ pub struct LockfileManifest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BaselineEntry {
     pub rule_id: String,
     pub file: PathBuf,
@@ -248,12 +257,14 @@ pub struct BaselineEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BaselineFile {
     pub schema_version: u32,
     pub entries: Vec<BaselineEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IndexedCommandSpec {
     pub name: String,
     pub about: String,
@@ -263,24 +274,28 @@ pub struct IndexedCommandSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PluginIndex {
     pub schema_version: u32,
     pub commands: Vec<IndexedCommandSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenBudgetOverride {
     pub per_file: Option<u32>,
     pub agent_spec: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LayerCapSpec {
     pub max_loc_per_unit: Option<u32>,
     pub max_files_per_layer: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DomainManifest {
     pub id: DomainId,
     pub kind: Option<UnitKind>,

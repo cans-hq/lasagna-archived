@@ -11,6 +11,7 @@ pub enum ApprovalEscalationTrigger {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuarantineSpec {
     pub min_upstream_phase: Option<PhaseId>,
     pub allow_fake_fallback: bool,
@@ -25,6 +26,7 @@ pub enum MountPolicy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LifecycleSchema {
     pub plugin_id: String,
     pub initial_phase: PhaseId,
@@ -32,6 +34,7 @@ pub struct LifecycleSchema {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PhaseSpec {
     pub id: PhaseId,
     pub rank: u32,
@@ -46,6 +49,7 @@ pub struct PhaseSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfiguredRule {
     pub rule_id: RuleId,
     pub target: String,
@@ -58,6 +62,7 @@ pub struct ConfiguredRule {
 pub struct RuleId(pub String);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CiPhasePlan {
     pub stages: Vec<u8>,
     pub test_globs: Vec<String>,
@@ -80,6 +85,7 @@ pub enum WriteAccess {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WriteRule {
     pub target: String,
     pub access: WriteAccess,
@@ -89,6 +95,7 @@ pub struct WriteRule {
 pub struct LayerGlob(pub String);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapabilitySpec {
     pub fs_read: Vec<String>,
     pub fs_write: Vec<String>,
