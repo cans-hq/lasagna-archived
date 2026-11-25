@@ -97,8 +97,8 @@ topology:
       allowed_layers: [flow, core, ports, adapters, tests]
       layout: dir
     plugin:
-      allowed_layers: [core, assets, tests]
-      layout: dir
+      allowed_layers: [flow, core, ports, adapters, assets, tests]
+      layout: { flow: flat, core: dir, ports: flat, adapters: dir, assets: dir, tests: dir }
     contract:
       allowed_layers: [idl, gen, tests]
       layout: dir
@@ -172,11 +172,11 @@ namespaces:
     # Strangler protection: Governed units MUST NOT import unprincipled legacy code
     - source: "domains/**"
       pattern: "legacy/**"
-      except: ["domains/*/adapters/**"] # Only adapters may touch legacy shims via local ports
+      except: ["domains/*/adapters/**", "plugins/*/adapters/**"] # Only adapters may touch legacy shims via local ports
       severity: error
-    - source: "domains/*/flow/**"
+    - source: "domains/*/flow/**|plugins/*/flow/**"
       pattern: "adapters/fakes/**"
-      except: ["domains/*/tests/**"]
+      except: ["domains/*/tests/**", "plugins/*/tests/**"]
       severity: error
 
 reachability:
@@ -244,7 +244,7 @@ lifecycle:
       write_rules:
         - { target: "contracts/{unit}/**", access: Writable } # Types, IDLs, Errors, Events ONLY. Zero bodies.
         - { target: "Cargo.toml|package.json|pnpm-workspace.yaml|go.mod|go.work|pyproject.toml", access: Writable }
-        - { target: "domains/**|apps/**", access: Forbidden }
+        - { target: "domains/**|plugins/**|apps/**", access: Forbidden }
       rules:
         - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
         - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
@@ -265,9 +265,9 @@ lifecycle:
         - { rule_id: "rule-dag-purity/max-cognitive-complexity", target: "flow/**", params: { max: 8 } }
         - { rule_id: "rule-dag-purity/no-error-erasure", target: "flow/**" }
         - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/stub-only-core", target: "core/**", non_inheritable: true }
-        - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**" }
-        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**", params: { max: 5 } }
+        - { rule_id: "rule-dag-purity/stub-only-impl", target: "core/**|adapters/**|routes/**|workers/**|wiring/**", non_inheritable: true }
+        - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**|adapters/**|routes/**|workers/**|wiring/**" }
+        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**|adapters/**|routes/**|workers/**|wiring/**", params: { max: 5 } }
         - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
         - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
         - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
@@ -282,7 +282,7 @@ lifecycle:
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/{unit}/**|apps/**", access: Writable }
       rules:
-        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**|core/**|adapters/**" }
+        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**|core/**|adapters/**|routes/**|workers/**|wiring/**" }
         - { rule_id: "rule-dag-purity/pure-only", target: "core/**" }
         - { rule_id: "rule-dag-purity/require-pure-value-signatures", target: "core/**" }
         - { rule_id: "rule-dag-purity/no-premature-caching", target: "core/**" }
@@ -295,11 +295,11 @@ lifecycle:
         - { rule_id: "rule-dag-purity/no-unbounded-queries", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/require-idempotent-mutations", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/no-high-cardinality-labels", target: "adapters/**" }
-        - { rule_id: "rule-dag-purity/no-debug-noise", target: "adapters/**|core/**" }
+        - { rule_id: "rule-dag-purity/no-debug-noise", target: "adapters/**|core/**|routes/**|workers/**|wiring/**" }
         - { rule_id: "rule-dag-purity/no-insecure-dev-shortcuts", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/no-shared-mutable-test-state", target: "tests/**" }
         - { rule_id: "rule-dag-purity/require-behavioral-contract-pass", target: "**" }
-        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**" }
+        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**|plugins/*/tests/**" }
         - { rule_id: "rule-topology/freeze-baseline", target: "**" }
         - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
       quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }

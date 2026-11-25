@@ -1,3 +1,5 @@
+#[path = "rule-topology.flow.rs"]
+mod flow;
 mod core;
 
 use kernel_ir::idl::module_ir::ParsedModule;
@@ -8,11 +10,9 @@ use serde_json::Value;
 pub struct RuleTopologyPlugin;
 
 impl RulePlugin for RuleTopologyPlugin {
-    fn target_layer(&self) -> PipelineLayer {
-        PipelineLayer::L1
-    }
+    fn target_layer(&self) -> PipelineLayer { PipelineLayer::L1 }
 
-    fn evaluate(&self, _batch: &[ParsedModule], _cfg: &Value) -> Vec<Diagnostic> {
-        todo!("evaluate topology whitelist rules over module batch")
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+        flow::evaluate_batch(batch, cfg)
     }
 }

@@ -4,8 +4,8 @@ language: rust
 contract_mode: consumer
 implements: contracts.plugin-abi
 reachability: { discovery: static }
-allowed_layers: [core, assets, tests]
-layout: dir
+allowed_layers: [flow, core, ports, adapters, assets, tests]
+layout: { flow: flat, core: dir, ports: flat, adapters: dir, assets: dir, tests: dir }
 phase: P2
 owns: [strict-idl-codegen]
 depends_on:

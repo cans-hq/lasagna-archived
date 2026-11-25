@@ -38,7 +38,7 @@
 
 ### Active Workspace Posture (`{{ workspace.mode }}`)
 {% if workspace.mode == "greenfield" %}
-- **Mode: GREENFIELD.** Zero legacy debt. Every new domain starts at `P0`, locks pure contracts at `P1`, stubs `flow/core/fakes` at `P2`, implements pure `core` + concrete `adapters` at `P3`, and hardens at `P4`.
+- **Mode: GREENFIELD.** Zero legacy debt. Every unit starts at `P0`, locks pure contracts at `P1`, completes `flow/` with loud sentinel stubs only across all non-`flow/` layers (`core/`, `adapters/`, `apps/*`) at `P2`, implements pure `core/` + concrete/fake `adapters/` + staging `apps/*` at `P3`, and hardens at `P4`.
 {% else %}
 - **Mode: BROWNFIELD (Strangler + Day-1 Green Baseline).**
   - Adopted units carry `manifest.yaml` `phase` (`P1–P4`) and `phase_anchors`.
@@ -64,14 +64,15 @@ Every tracked file MUST sit in an allowed macro-unit, `root_allowlist`, or `lega
 | `platform/*` | Cross-cutting infra (telemetry, cache, auth, config) | **None** | `packages/*`, `contracts/*` |
 | `packages/*` | Pure generic primitives (`Money`, `Result`, algorithms) | **None** | Other `packages/*` (zero domain logic) |
 | `infra/*` | IaC, Dockerfiles, Helm, SQL DDL migrations | **None** | None (deployment specs only) |
-| `plugins/*` | Extension units (if enabled in `topology.units`) | Extension-only | `contracts/*` (**NEVER other `plugins/*` or `domains/*`**) |
+| `plugins/*` | Extension units (if enabled in `topology.units`) | Extension-only (`flow/core/ports/adapters/tests` + `assets`, same `P0–P4` rules) | `contracts/*`, `packages/*` (**NEVER other `plugins/*` or `domains/*`**) |
 
-### Intra-Domain Layers (`domains/<id>/`)
+### Intra-Unit Layers (`domains/<id>/`, `plugins/<id>/`)
 1. `flow/` — Use-case orchestration ONLY (`core/` + `ports/` calls). Keep branching shallow; **zero** business arithmetic, regex, SQL, HTTP, error erasure, or port calls inside loops (`NoIoInLoops`).
 2. `core/` — **Functional Core.** Pure value-to-value transforms ONLY. Zero I/O, time, rand, env, fs, net, `static mut`, `unsafe`, `eval`, or state-capturing closures/trait-object ports.
 3. `ports/` — External boundary interfaces only (DB, network, queue, clock, FS, legacy). Pure in-memory ports are banned. `P3+` mandates `>= 1` production adapter and `>= 1` contract-verified fake in `adapters/fakes/`.
 4. `adapters/` — **Imperative Shell.** DB/HTTP/queue I/O + `adapters/fakes/*`. Must declare `owns_*` / `reads_tables` in `manifest.yaml`. Config injected as typed structs (never read `env` directly).
-5. `tests/` — Tiered suites (`*.unit.*`, `*.prop.*`, `*.integration.*`, `*.e2e.*`), authored strictly at `P4`. Behavioral contract suites live in `contracts/<id>/tests/` (`P3+`) and delivery smoke suites in `apps/**` (`P3+`). Zero tests exist in `P0–P2`.
+5. `assets/` *(plugins only)* — Static tree-sitter `.scm` queries, templates, and schemas.
+6. `tests/` — Tiered suites (`*.unit.*`, `*.prop.*`, `*.integration.*`, `*.e2e.*`), authored strictly at `P4`. Behavioral contract suites live in `contracts/<id>/tests/` (`P3+`) and delivery smoke suites in `apps/**` (`P3+`). Zero tests exist in `P0–P2`.
 
 ### Unit Control Metadata
 - **`AGENT.md` Placement:** Mandatory on `domain` and `kernel` units (`<= {{ token_budget.caps.agent_spec }}` BPE, requires `## Negative Invariants`); optional on `app`, `plugin`, and `platform` (`<= {{ token_budget.caps.agent_spec_slim }}` BPE); **strictly forbidden** on `contract`, `package`, and `infra` units (`Exit 1: REDUNDANT_AGENT_SPEC`).
@@ -116,14 +117,15 @@ Violating any invariant below causes immediate pipeline failure (`L0–L6`) or c
 LASAGNA builds **top-down (`contracts → flow → core → adapters → apps`)** and compiles green at every phase from `P1` onward via **loud, typed sentinels**. Active phase gates, write rules, and AST rules live in Section 1 (`lifecycle.phase_overrides`).
 
 ### End-to-End Playbooks
-- **Greenfield New Domain:** `lasagna domain add <dom>` (`P0`) → `promote <dom> P1 --sign` → author pure `contracts/<dom>/*` (0 bodies, 0 tests) → `promote <dom> P2` → write complete `flow/` + `core/` typed signatures with loud `todo!()`/`NotImplemented` stubs only + `adapters/fakes/*` (0 tests anywhere) → `promote <dom> P3` → implement pure `core/` + `>=1` production and `>=1` fake `adapters/` + `contracts/<dom>/tests/*` + `apps/*` smoke suites → `promote <dom> P4 --sign` → author domain `tests/` (`*.unit.*`, `*.prop.*`, `*.integration.*`).
+- **Greenfield New Unit (`domain` / `plugin`):** `lasagna domain add <dom>` (`P0`) → `promote <dom> P1 --sign` → author pure `contracts/<dom>/*` (for `owned` domains; `consumer` plugins bind `implements: contracts/<abi>`) with 0 bodies and 0 tests → `promote <dom> P2` → write complete `flow/` orchestration ONLY; every other executable layer (`core/`, `adapters/`, `adapters/fakes/*`, `apps/*` `routes/`/`workers/`/`wiring/`) MUST contain typed signatures with loud `todo!()`/`NotImplemented` stubs only (0 implementation outside `flow/`, 0 tests anywhere) → `promote <dom> P3` → implement pure `core/` + `>=1` production and `>=1` fake `adapters/` + `apps/*` staging wiring + `contracts/<dom>/tests/*` + `apps/*` smoke suites → `promote <dom> P4 --sign` → author unit `tests/` (`*.unit.*`, `*.prop.*`, `*.integration.*`).
 - **Brownfield Unit:** Check current `phase` via `lasagna check` / `REPO_MAP.md` → extract contracts (`contract extract`) if still entangled → keep legacy interop in `adapters/` behind `ports/` → burn `.lasagna/baseline.json` debt to `0` before `P3` → promote sequentially (`P0 → P1 → P2 → P3 → P4`).
 
 ### Layer Code Patterns (Cumulative: `P_k` enforces union of `P0..P_k`)
 - **Contracts (`contracts/<dom>/*`):** Pure ADTs, interfaces/traits, typed domain errors, events, nominal newtypes (`✅ struct OrderId(String);` · `❌ type UserId = string;`), zero bodies (`NoBranchingOrDefaults`), zero `f32`/`f64` for money (`NoLossyPrimitives`), zero `any`/`dyn Any`, zero `#[serde(alias)]` (`NoWireAliases`).
 - **Flow (`flow/`):** Full orchestration, zero stubs, shallow cognitive complexity, typed domain errors (`❌ anyhow::Error` / stringified errors), batch port calls outside loops (`NoIoInLoops`).
-- **Core (`core/`):** At `P2` (`stub-only-core`), every `core/` function MUST be a typed signature with a single loud sentinel body (`✅ todo!("calc_tax")`; zero logic/branching). While stubbed, use ONLY Section 1 `stub_sentinels` (`❌ return Ok(true);`, `❌ catch (_) {}`, `PROXY_HOP_SLOP`). Once pure at `P3+` (`PureOnly`), value-in/value-out only: pass time/rand/config as args; zero I/O, `unwrap()`, or trait/closure ports.
-- **Ports & Adapters (`ports/`, `adapters/`):** Fakes in `adapters/fakes/*` cover local ports + `quarantined_fakes` during smoke/flow phases. Concrete adapters enforce `LIMIT` or unique/PK `WHERE` predicates (`NoUnboundedQueries`), bounded loops (`.chunks()`, `0..N`, cursor pagination) under `NoIoInLoops`, timeouts (`RequireBoundedIo`), idempotency keys (`RequireIdempotentMutations`), low-cardinality telemetry (`NoHighCardinalityLabels`), zero debug prints, zero insecure TLS/CORS `*`. Under `RequireValidPortBoundaries`, every port must wrap external I/O with `>= 1` production adapter and `>= 1` fake.
+- **P2 Non-Flow Stub Law (`stub-only-impl`):** At `P2`, `flow/` is the ONLY executable layer permitted real logic. Every function in `core/`, `adapters/` (including `adapters/fakes/*`), and `apps/*` (`routes/`, `workers/`, `wiring/`) MUST be a typed signature with a single loud sentinel body (`✅ todo!("calc_tax")`; zero logic, I/O, or branching). Use ONLY Section 1 `stub_sentinels` (`❌ return Ok(true);`, `❌ catch (_) {}`, `PROXY_HOP_SLOP`).
+- **Core (`core/` at `P3+`):** Pure value-in/value-out only (`PureOnly`): pass time/rand/config as args; zero I/O, `unwrap()`, or trait/closure ports.
+- **Ports & Adapters (`ports/`, `adapters/` at `P3+`):** Fakes in `adapters/fakes/*` cover local ports + `quarantined_fakes`. Concrete adapters enforce `LIMIT` or unique/PK `WHERE` predicates (`NoUnboundedQueries`), bounded loops (`.chunks()`, `0..N`, cursor pagination) under `NoIoInLoops`, timeouts (`RequireBoundedIo`), idempotency keys (`RequireIdempotentMutations`), low-cardinality telemetry (`NoHighCardinalityLabels`), zero debug prints, zero insecure TLS/CORS `*`. Under `RequireValidPortBoundaries`, every port must wrap external I/O with `>= 1` production adapter and `>= 1` fake.
 - **Production Hardening (`Promote --dry-run`):** `lasagna check` evaluates **current phase only** (zero lookahead). Before promoting to final hardening, clear `ZeroStubs`, `ZeroBaselinedDebt`, `MaxPragmasPerUnit(3)` (`approved_by:` attribution on survivors), `RequireReachabilityBfs`, `RuleOfThreeClones`, `ZeroDeadExports`, `ZeroUnusedDeps`, `StrictSingleFileDir`, `ZeroPhantomOwnership`, `RequirePinnedDependencies`, `EnforceExpandAndContractDdl`, `NoStaleFeatureFlags`, `L4 --strict`, `L5 ["*"]`, and `--sign` (authorized via `.lasagna/allowed_signers`).
 
 ---

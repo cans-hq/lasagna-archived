@@ -4,10 +4,7 @@ use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, QuarantineManifest, 
 use kernel_ir::idl::workspace::DomainManifest;
 use plugin_abi::idl::hooks::{PluginErr, ScopeVerifyHook};
 
-use crate::flow::guard_scope::{
-    read_dirty_paths, read_head_sha, verify_l0_hard_locks, verify_l6_scope_and_locks_batch,
-    ContainmentError, ContainmentPorts,
-};
+use crate::flow::guard_scope::ContainmentPorts;
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 
 #[derive(Debug, Default)]
@@ -103,36 +100,27 @@ impl SignerVerifyPort for SshSignerAdapter {
 pub struct GixScopeHook;
 
 impl ScopeVerifyHook for GixScopeHook {
-    fn verify_l0_hard_locks(&self, root: &Path, hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr> {
-        let ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
-        verify_l0_hard_locks(root, hard_locks, &ports).map_err(err_to_plugin)
+    fn verify_l0_hard_locks(&self, _root: &Path, _hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr> {
+        todo!("verify L0 hard locks via gix worktree adapter")
     }
 
     fn verify_l6_scope_batch(
         &self,
-        root: &Path,
-        scope: &ExecutionScope,
-        units: &[UnitScopeSpec],
-        legacy_paths: &[PathBuf],
+        _root: &Path,
+        _scope: &ExecutionScope,
+        _units: &[UnitScopeSpec],
+        _legacy_paths: &[PathBuf],
     ) -> Result<Vec<Diagnostic>, PluginErr> {
-        let ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
-        verify_l6_scope_and_locks_batch(root, scope, units, legacy_paths, &ports).map_err(err_to_plugin)
+        todo!("verify L6 scope batch via gix worktree adapter")
     }
 
-    fn dirty_paths(&self, root: &Path, _base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
-        let ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
-        read_dirty_paths(root, &ports).map_err(err_to_plugin)
+    fn dirty_paths(&self, _root: &Path, _base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
+        todo!("read dirty paths via gix worktree adapter")
     }
 
-    fn head_metadata(&self, root: &Path) -> Result<(String, String), PluginErr> {
-        let ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
-        let sha = read_head_sha(root, &ports).map_err(err_to_plugin)?;
-        Ok(("HEAD".into(), sha))
+    fn head_metadata(&self, _root: &Path) -> Result<(String, String), PluginErr> {
+        todo!("read HEAD metadata via gix worktree adapter")
     }
-}
-
-fn err_to_plugin(e: ContainmentError) -> PluginErr {
-    PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") }
 }
 
 pub fn gix_containment_ports<'a>(

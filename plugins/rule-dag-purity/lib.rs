@@ -1,4 +1,9 @@
+#[path = "rule-dag-purity.flow.rs"]
+mod flow;
+#[path = "rule-dag-purity.ports.rs"]
+mod ports;
 mod core;
+pub mod adapters;
 
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::{ContractDiffReport, Diagnostic, PipelineLayer};
@@ -10,22 +15,13 @@ pub struct RuleDagPurityPlugin;
 
 impl ContractDiffHook for RuleDagPurityPlugin {
     fn diff_contracts(
-        &self,
-        _base_ref: &str,
-        _target: Option<&str>,
-        _allow_contract_change: bool,
-        _snap: &WorkspaceSnapshot,
+        &self, base_ref: &str, target: Option<&str>, allow_contract_change: bool, snap: &WorkspaceSnapshot,
     ) -> ContractDiffReport {
-        todo!("compute branch-aware contract diff report")
+        flow::diff_contracts(base_ref, target, allow_contract_change, snap, &adapters::gix_diff::GixContractDiffAdapter)
     }
 }
 
 impl RulePlugin for RuleDagPurityPlugin {
-    fn target_layer(&self) -> PipelineLayer {
-        PipelineLayer::L3
-    }
-
-    fn evaluate(&self, _batch: &[ParsedModule], _cfg: &Value) -> Vec<Diagnostic> {
-        todo!("evaluate DAG and purity rules over module batch")
-    }
+    fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate(batch, cfg) }
 }

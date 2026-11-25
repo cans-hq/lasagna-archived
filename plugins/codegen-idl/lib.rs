@@ -1,4 +1,9 @@
+#[path = "codegen-idl.flow.rs"]
+mod flow;
+#[path = "codegen-idl.ports.rs"]
+mod ports;
 mod core;
+pub mod adapters;
 
 use std::path::Path;
 
@@ -8,11 +13,8 @@ use plugin_abi::idl::hooks::{CodegenPlugin, PluginErr};
 pub struct CodegenIdlPlugin;
 
 impl CodegenPlugin for CodegenIdlPlugin {
-    fn compile_idl(&self, _idl_path: &Path, _out_dir: &Path, _strict: bool) -> Result<CodegenReport, PluginErr> {
-        todo!("compile IDL to typed bindings")
+    fn compile_idl(&self, idl_path: &Path, out_dir: &Path, strict: bool) -> Result<CodegenReport, PluginErr> {
+        flow::compile_idl(idl_path, out_dir, strict, &adapters::os_idl_compiler::OsIdlCompilerAdapter)
     }
-
-    fn supported_idls(&self) -> Vec<String> {
-        core::registry::SUPPORTED.iter().map(|s| (*s).into()).collect()
-    }
+    fn supported_idls(&self) -> Vec<String> { flow::supported_idls() }
 }

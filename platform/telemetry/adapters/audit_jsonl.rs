@@ -6,20 +6,18 @@ use kernel_ir::idl::telemetry::{
     PaginationState, ScreenId, ScreenPayload, TelemetryError, TelemetrySink, TraceSpan,
 };
 
-use crate::core::{footer, sarif};
-
 #[derive(Debug, Clone)]
 pub struct JsonlTelemetrySink {
     pub audit_log_path: PathBuf,
 }
 
 impl JsonlTelemetrySink {
-    pub fn new(audit_log_path: PathBuf) -> Self {
-        Self { audit_log_path }
+    pub fn new(_audit_log_path: PathBuf) -> Self {
+        todo!("construct JsonlTelemetrySink")
     }
 
     pub fn new_trace_id() -> [u8; 16] {
-        *uuid::Uuid::now_v7().as_bytes()
+        todo!("generate UUIDv7 trace_id")
     }
 
     pub fn emit_footer(&self, _footer: &CheckStateFooter) -> Result<String, TelemetryError> {
@@ -37,69 +35,53 @@ impl JsonlTelemetrySink {
         todo!("strip ANSI, bound size, and atomically persist report file")
     }
 
-    pub fn footer_target_is_stderr(format: &str, is_file_sink: bool) -> bool {
-        is_file_sink || format == "agent-json" || format == "sarif"
+    pub fn footer_target_is_stderr(_format: &str, _is_file_sink: bool) -> bool {
+        todo!("resolve footer sink target")
     }
 
     pub fn resolve_pagination(
-        page: u32,
-        limit: Option<u32>,
-        total_pages: u32,
-        total_items: u32,
-        format: &str,
-        is_file_sink: bool,
-        cfg: &PaginationConfig,
+        _page: u32,
+        _limit: Option<u32>,
+        _total_pages: u32,
+        _total_items: u32,
+        _format: &str,
+        _is_file_sink: bool,
+        _cfg: &PaginationConfig,
     ) -> PaginationResolution {
-        footer::resolve_pagination_policy(page, limit, total_pages, total_items, format, is_file_sink, cfg)
+        todo!("resolve pagination policy")
     }
 
-    pub fn apply_pagination(state: &mut Option<PaginationState>, res: &PaginationResolution) {
-        footer::apply_pagination_state(state, res);
+    pub fn apply_pagination(_state: &mut Option<PaginationState>, _res: &PaginationResolution) {
+        todo!("apply pagination state")
     }
 
     pub fn render_check_output(
-        report: &CheckReport,
-        screen_id: ScreenId,
-        format: &str,
-        taxonomies: &[String],
+        _report: &CheckReport,
+        _screen_id: ScreenId,
+        _format: &str,
+        _taxonomies: &[String],
     ) -> Result<String, TelemetryError> {
-        match format {
-            "agent-json" => {
-                let env = footer::check_report_to_envelope(report, "lasagna check", screen_id);
-                footer::render_agent_json(&env)
-            }
-            "sarif" => sarif::render_sarif_2_1_0(report, &report.diagnostics_page.items, taxonomies),
-            _ => Ok(footer::render_tty_hud(report)),
-        }
+        todo!("render CheckReport in tty/agent-json/sarif")
     }
 
     pub fn render_screen_output(
-        payload: &ScreenPayload<'_>,
-        command: &str,
-        screen_id: ScreenId,
-        format: &str,
+        _payload: &ScreenPayload<'_>,
+        _command: &str,
+        _screen_id: ScreenId,
+        _format: &str,
     ) -> Result<String, TelemetryError> {
-        match format {
-            "agent-json" => {
-                let env = footer::screen_to_envelope(payload, command, screen_id);
-                footer::render_agent_json(&env)
-            }
-            _ => Ok(footer::render_tty_screen(payload)),
-        }
+        todo!("render ScreenPayload in tty/agent-json")
     }
 
     pub fn render_envelope_output(
-        envelope: &LasagnaAgentScreenEnvelope,
-        format: &str,
+        _envelope: &LasagnaAgentScreenEnvelope,
+        _format: &str,
     ) -> Result<String, TelemetryError> {
-        match format {
-            "agent-json" => footer::render_agent_json(envelope),
-            _ => Ok(footer::render_tty_envelope(envelope)),
-        }
+        todo!("render LasagnaAgentScreenEnvelope")
     }
 
-    pub fn render_footer(footer_val: &CheckStateFooter) -> String {
-        footer::render_tty_footer(footer_val)
+    pub fn render_footer(_footer_val: &CheckStateFooter) -> String {
+        todo!("render TTY state footer")
     }
 
     fn append_jsonl<T: serde::Serialize>(&self, _record: &T) {

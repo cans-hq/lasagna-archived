@@ -75,8 +75,8 @@ topology:
       allowed_layers: [flow, core, ports, adapters, tests]
       layout: dir
     plugin:
-      allowed_layers: [core, assets, tests]
-      layout: dir
+      allowed_layers: [flow, core, ports, adapters, assets, tests]
+      layout: { flow: flat, core: dir, ports: flat, adapters: dir, assets: dir, tests: dir }
     contract:
       allowed_layers: [idl, gen, tests]
       layout: dir
@@ -127,9 +127,9 @@ namespaces:
     env: true
     reject_phantom_claims: true
   forbidden_targets:
-    - source: "domains/*/flow/**"
+    - source: "domains/*/flow/**|plugins/*/flow/**"
       pattern: "adapters/fakes/**"
-      except: ["domains/*/tests/**"]
+      except: ["domains/*/tests/**", "plugins/*/tests/**"]
       severity: error
 
 reachability:
@@ -209,9 +209,9 @@ lifecycle:
         - { rule_id: "rule-dag-purity/max-cognitive-complexity", target: "flow/**", params: { max: 8 } }
         - { rule_id: "rule-dag-purity/no-error-erasure", target: "flow/**" }
         - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/stub-only-core", target: "core/**", non_inheritable: true }
-        - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**" }
-        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**", params: { max: 15 } }
+        - { rule_id: "rule-dag-purity/stub-only-impl", target: "core/**|adapters/**|routes/**|workers/**|wiring/**", non_inheritable: true }
+        - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**|adapters/**|routes/**|workers/**|wiring/**" }
+        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**|adapters/**|routes/**|workers/**|wiring/**", params: { max: 15 } }
         - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
         - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
@@ -223,14 +223,14 @@ lifecycle:
         - { target: "{unit_root}/**", access: Writable }
         - { target: "apps/**", access: Writable }
       rules:
-        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**|core/**|adapters/**" }
+        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**|core/**|adapters/**|routes/**|workers/**|wiring/**" }
         - { rule_id: "rule-dag-purity/pure-only", target: "core/**" }
         - { rule_id: "rule-dag-purity/require-pure-value-signatures", target: "core/**" }
         - { rule_id: "rule-dag-purity/require-valid-port-boundaries", target: "ports/**" }
         - { rule_id: "rule-dag-purity/enforce-namespace-ownership", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/require-bounded-io", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/require-behavioral-contract-pass", target: "**" }
-        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**" }
+        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**|plugins/*/tests/**" }
         - { rule_id: "rule-topology/freeze-baseline", target: "**" }
       quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
       ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["contracts/*/tests/**", "*.smoke.*"], app_mount_policy: Staging, strict: false }

@@ -40,8 +40,8 @@ bootstrap-verify:
                 echo "FAIL: $u is $phase (P0-P2 forbids tests)"; exit 1; \
             fi; \
         fi; \
-        if [ "$phase" != "P4" ] && echo "$u" | grep -q '^domains/' && [ -d "$u/tests" ]; then \
-            echo "FAIL: $u is $phase (domain tests/ forbidden below P4)"; exit 1; \
+        if [ "$phase" != "P4" ] && echo "$u" | grep -qE '^(domains|plugins)/' && [ -d "$u/tests" ]; then \
+            echo "FAIL: $u is $phase (unit tests/ forbidden below P4)"; exit 1; \
         fi; \
     done
     @for u in domains/*; do \
@@ -70,7 +70,7 @@ bootstrap-verify:
         $raw = Get-Content -Raw $m; if ($raw -notmatch '(?m)^phase:\s*(\S+)') { throw "FAIL: missing phase in $m" }; \
         if ($Matches[1] -eq 'P0' -and (Get-ChildItem -Path $u.FullName -Recurse -File -Include *.rs,*.ts,*.tsx,*.go,*.py)) { throw "FAIL: $($u.FullName) is P0 but contains code files" }; \
         if ($Matches[1] -in @('P0','P1','P2') -and (Get-ChildItem -Path $u.FullName -Recurse -File | Where-Object { $_.FullName -match '[/\\]tests[/\\]|\.(test|tests|smoke|unit|prop|integration)\.|_test\.' })) { throw "FAIL: $($u.FullName) is $($Matches[1]) (P0-P2 forbids tests)" }; \
-        if ($Matches[1] -ne 'P4' -and $u.Parent.Name -eq 'domains' -and (Test-Path (Join-Path $u.FullName 'tests'))) { throw "FAIL: $($u.FullName) forbids domain tests/ below P4" }; \
+        if ($Matches[1] -ne 'P4' -and ($u.Parent.Name -in @('domains','plugins')) -and (Test-Path (Join-Path $u.FullName 'tests'))) { throw "FAIL: $($u.FullName) forbids unit tests/ below P4" }; \
     }
     @foreach ($d in Get-ChildItem -Directory domains) { \
         $a = Join-Path $d.FullName 'AGENT.md'; if (-not (Test-Path $a)) { throw "FAIL: missing AGENT.md in $($d.FullName)" }; \

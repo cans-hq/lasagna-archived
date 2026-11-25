@@ -2,17 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
-use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
+use kernel_ir::idl::module_ir::{DomainGraph, ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::{
     CheckOptions, CheckReport, Diagnostic, LayerStatus, PipelineLayer, TraceSpan,
 };
 use kernel_ir::idl::workspace::{BaselineFile, UnitId, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{HookBundle, ScopeVerifyHook};
 
-use crate::core::stage_plan::{
-    apply_baseline_ratchet, build_check_report, build_repo_map_markdown, compute_affected_units,
-    filter_modules_by_units, prune_resolved_baseline, scoped_unit_ids, split_l1_l2_l3_health,
+use crate::core::report_plan::{
+    apply_baseline_ratchet, build_check_report, build_repo_map_markdown, prune_resolved_baseline,
+    split_l1_l2_l3_health,
 };
+use crate::core::stage_plan::{compute_affected_units, filter_modules_by_units, scoped_unit_ids};
 use crate::flow::stage_dispatch::{
     collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_l2_static,
     run_l3_static, run_l4_compiler, run_l5_tests, run_l6_containment,
@@ -142,6 +143,35 @@ fn emit_check_span(telemetry: Option<&dyn kernel_ir::idl::telemetry::TelemetrySi
     });
 }
 
+fn run_static_stages(
+    root: &Path,
+    opts: &CheckOptions,
+    ports: &PipelinePorts<'_>,
+    hooks: &HookBundle<'_>,
+    snap: &WorkspaceSnapshot,
+    cache: Option<&dyn ModuleCacheHook>,
+    health: &mut [LayerStatus; 7],
+    all_diags: &mut Vec<Diagnostic>,
+) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, PipelineLayer), PipelineError> {
+    let unit_ids = scoped_unit_ids(snap, &opts.scope);
+    let light = filter_modules_by_units(&ports.reader.collect_modules(snap)?, &unit_ids);
+    let l1_l2 = run_l1_l2_static(hooks, &light, snap);
+    let [l1, l2, _] = split_l1_l2_l3_health(&l1_l2);
+    health[1] = l1;
+    health[2] = l2;
+    all_diags.extend(l1_l2);
+    if opts.fail_fast && has_errors(all_diags) {
+        let stop = if l1 == LayerStatus::Fail { PipelineLayer::L1 } else { PipelineLayer::L2 };
+        return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, stop));
+    }
+    let (all_mods, hit_pct) = collect_cst_modules(ports, hooks, snap, cache)?;
+    let modules = filter_modules_by_units(&all_mods, &unit_ids);
+    let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
+    health[3] = split_l1_l2_l3_health(&l3_diags)[2];
+    all_diags.extend(l3_diags);
+    Ok((modules, graph, hit_pct, PipelineLayer::L3))
+}
+
 pub fn execute_check_full(
     root: &Path,
     opts: &CheckOptions,
@@ -162,25 +192,10 @@ pub fn execute_check_full(
     let baseline = ports.reader.load_baseline(root)?;
     let (git_ref, git_sha) = read_head_meta(root, scope_guard)?;
     let affected_units = resolve_affected(root, opts, &snap, scope_guard)?;
-    let unit_ids = scoped_unit_ids(&snap, &opts.scope);
-    let light_modules = filter_modules_by_units(&ports.reader.collect_modules(&snap)?, &unit_ids);
-    let l1_l2_diags = run_l1_l2_static(hooks, &light_modules, &snap);
-    let [l1, l2, _] = split_l1_l2_l3_health(&l1_l2_diags);
-    health[1] = l1;
-    health[2] = l2;
-    all_diags.extend(l1_l2_diags);
+    let (modules, graph, cache_hit_pct, stop_layer) =
+        run_static_stages(root, opts, ports, hooks, &snap, cache, &mut health, &mut all_diags)?;
     if opts.fail_fast && has_errors(&all_diags) {
-        let stop = if l1 == LayerStatus::Fail { PipelineLayer::L1 } else { PipelineLayer::L2 };
-        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, None, Some(stop)));
-    }
-    let (all_modules, cache_hit_pct) = collect_cst_modules(ports, hooks, &snap, cache)?;
-    let modules = filter_modules_by_units(&all_modules, &unit_ids);
-    let (l3_diags, graph) = run_l3_static(root, hooks, &modules, &snap)?;
-    let [_, _, l3] = split_l1_l2_l3_health(&l3_diags);
-    health[3] = l3;
-    all_diags.extend(l3_diags);
-    if opts.fail_fast && has_errors(&all_diags) {
-        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L3)));
+        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(stop_layer)));
     }
 
     let l4_diags = run_l4_compiler(ports, hooks, &snap, &modules, &graph, affected_units.as_ref())?;
