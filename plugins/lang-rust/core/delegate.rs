@@ -17,3 +17,7 @@ pub fn cargo_contract_test_spec(_contract: &ContractState) -> Option<CompilerSpe
 pub fn eval_rust_semantics(_input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     todo!("evaluate Rust semantic purity, loop IO, and port boundaries") // stub-until: P3
 }
+
+pub fn cargo_unit_test_spec(_unit: &UnitState, _globs: &[String]) -> Option<CompilerSpec> {
+    todo!("build cargo test spec for unit/app smoke and tiered tests")
+}

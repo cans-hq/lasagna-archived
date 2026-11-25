@@ -9,9 +9,9 @@ use domain_containment::adapters::gix_worktree::{
 use domain_containment::flow::guard_scope::{
     check_out_of_scope_output, run_sweep_report, sync_harness_files, ContainmentError,
 };
-use domain_containment::flow::transition::{execute_demote, execute_promote, PromoteOutcome};
+use domain_containment::flow::transition::{execute_demote, execute_promote, execute_promote_wave, PromoteOutcome};
 use domain_pipeline::adapters::fs_workspace::{
-    os_pipeline_ports, FsWorkspaceReader, OsDelegateRunner, RayonTreeSitterPool,
+    os_pipeline_ports, FsWorkspaceReader, FsWorkspaceWriter, OsDelegateRunner, RayonTreeSitterPool,
 };
 use domain_pipeline::flow::run_check::{
     collect_workspace_modules, execute_check_full, load_workspace_snapshot,
@@ -25,7 +25,7 @@ use domain_plugin_registry::flow::discover::{
 use domain_sandbox::adapters::stdio_sandbox::{os_sandbox_ports, OsStdioSandbox};
 use domain_sandbox::flow::dispatch_cmd::run_cmd_plugin;
 use domain_sandbox::flow::dispatch_rule::run_rule_plugin_batch;
-use kernel_ir::idl::config::PaginationConfig;
+use kernel_ir::idl::config::{PaginationConfig, ReportFormat, ReportingConfig, StateFooterSink, TelemetryConfig};
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, CapabilitySpec, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule};
 use kernel_ir::idl::telemetry::{
@@ -147,6 +147,10 @@ struct SandboxedRulePlugin<'a> {
 }
 
 impl RulePlugin for SandboxedRulePlugin<'_> {
+    fn target_layer(&self) -> PipelineLayer {
+        PipelineLayer::L3
+    }
+
     fn evaluate(&self, batch: &[ParsedModule], cfg: &serde_json::Value) -> Vec<Diagnostic> {
         match run_rule_plugin_batch(
             &self.bin_path,
@@ -190,8 +194,27 @@ fn kernel_lock_path(root: &Path) -> PathBuf {
 fn load_snap_opt(root: &Path) -> Option<WorkspaceSnapshot> {
     let reader = FsWorkspaceReader;
     let runner = OsDelegateRunner;
-    let ports = os_pipeline_ports(&reader, &runner, None);
+    let ports = os_pipeline_ports(&reader, &runner, None, None);
     load_workspace_snapshot(root, &ports).ok()
+}
+
+fn effective_format<'a>(cli_fmt: Option<&'a str>, tel: Option<&TelemetryConfig>) -> &'a str {
+    if let Some(f) = cli_fmt {
+        return f;
+    }
+    match tel.map(|t| t.default_format) {
+        Some(ReportFormat::AgentJson) => "agent-json",
+        Some(ReportFormat::Sarif) => "sarif",
+        _ => "tty",
+    }
+}
+
+fn effective_output<'a>(cli_out: Option<&'a str>, rep: Option<&'a ReportingConfig>) -> Option<&'a str> {
+    cli_out.or_else(|| rep.and_then(|r| r.output.as_deref()))
+}
+
+fn effective_allow_oos(cli_allow: bool, rep: Option<&ReportingConfig>) -> bool {
+    cli_allow || rep.is_some_and(|r| r.allow_out_of_scope)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -208,21 +231,25 @@ pub fn run_check_command(
     frozen: bool,
     all: bool,
     units_page: u32,
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
     page: u32,
     limit: Option<u32>,
 ) -> ExitCode {
     let trace_id = JsonlTelemetrySink::new_trace_id();
-    let resolved_out = resolve_output_path(output_path, "check", &scope, trace_id, format);
-    let is_file_sink = resolved_out.is_some();
     let snap_opt = load_snap_opt(root);
     let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let format = effective_format(cli_format, cfg_ref.map(|c| &c.telemetry));
+    let rep_cfg = cfg_ref.map(|c| &c.reporting);
+    let out_raw = effective_output(output_path, rep_cfg);
+    let tmpl = rep_cfg.map(|r| r.filename_template.as_str()).unwrap_or("report-{command}-{scope}-{trace_id}.{ext}");
+    let resolved_out = resolve_output_path(out_raw, "check", &scope, trace_id, format, tmpl);
+    let is_file_sink = resolved_out.is_some();
     let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
     let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
     if let Some(out) = resolved_out.as_deref() {
-        if let Some(code) = enforce_output_containment(out, &out_dir, &hard_locks, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(out, &out_dir, &hard_locks, effective_allow_oos(allow_out_of_scope, rep_cfg)) {
             return code;
         }
     }
@@ -291,7 +318,7 @@ pub fn run_check_command(
     };
     let opts = CheckOptions {
         scope,
-        fail_fast,
+        fail_fast: fail_fast && cfg_ref.is_none_or(|c| c.pipeline.fail_fast),
         strict,
         base_ref,
         page,
@@ -307,7 +334,8 @@ pub fn run_check_command(
         prune_reason,
         hard_control_locks: hard_locks,
     };
-    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, Some(&RayonTreeSitterPool));
+    let writer = FsWorkspaceWriter;
+    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, Some(&RayonTreeSitterPool), (!no_sync).then_some(&writer));
     let scope_hook = GixScopeHook;
 
     match execute_check_full(root, &opts, &p_ports, &hooks, Some(&scope_hook), Some(&cache)) {
@@ -340,7 +368,12 @@ pub fn run_check_command(
             } else {
                 println!("{body}");
             }
-            if JsonlTelemetrySink::footer_target_is_stderr(format, is_file_sink) {
+            let to_stderr = match rep_cfg.map(|r| r.state_footer).unwrap_or(StateFooterSink::Auto) {
+                StateFooterSink::Stderr => true,
+                StateFooterSink::Stdout => is_file_sink,
+                StateFooterSink::Auto => JsonlTelemetrySink::footer_target_is_stderr(format, is_file_sink),
+            };
+            if to_stderr {
                 if let Ok(json) = serde_json::to_string(&report.footer) {
                     eprintln!("{json}");
                 }
@@ -357,27 +390,31 @@ pub fn run_sweep_command(
     root: &Path,
     scope: ExecutionScope,
     restore: Option<&str>,
-    _force: bool,
-    _reason: Option<&str>,
-    format: &str,
+    force: bool,
+    reason: Option<&str>,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
     let trace_id = JsonlTelemetrySink::new_trace_id();
     let snap_opt = load_snap_opt(root);
     let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let format = effective_format(cli_format, cfg_ref.map(|c| &c.telemetry));
     let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
+    let rep_cfg = cfg_ref.map(|c| &c.reporting);
+    let out_raw = effective_output(output_path, rep_cfg);
     let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
-    if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, allow_out_of_scope) {
+    if let Some(out) = out_raw.filter(|p| *p != "-") {
+        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, effective_allow_oos(allow_out_of_scope, rep_cfg)) {
             return code;
         }
     }
     let qdir = cfg_ref.map(|c| root.join(&c.containment.sweep.quarantine_dir)).unwrap_or_else(|| root.join(".lasagna/quarantine"));
     let patterns = cfg_ref.map(|c| c.containment.sweep.auto_purge_patterns.as_slice()).unwrap_or(&[]);
+    let sink = JsonlTelemetrySink::new(cfg_ref.map(|c| root.join(&c.telemetry.audit_log)).unwrap_or_else(|| root.join(".lasagna/audit/events.jsonl")));
     let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
-    match run_sweep_report(root, &kernel_lock_path(root), &qdir, &scope, patterns, restore, trace_id, &c_ports) {
-        Ok(report) => emit_screen_report(&ScreenPayload::Sweep(&report), "lasagna sweep", ScreenId::SweepReceipt, format, output_path, report.exit_code),
+    match run_sweep_report(root, &kernel_lock_path(root), &qdir, &scope, patterns, restore, trace_id, &c_ports, force, reason, Some(&sink)) {
+        Ok(report) => emit_screen_report(&ScreenPayload::Sweep(&report), "lasagna sweep", ScreenId::SweepReceipt, format, out_raw, &scope, trace_id, report.exit_code, rep_cfg),
         Err(_) => ExitCode::from(7),
     }
 }
@@ -391,40 +428,66 @@ pub fn run_promote_command(
     dry_run: bool,
     sign: bool,
     sig: Option<&str>,
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
     let trace_id = JsonlTelemetrySink::new_trace_id();
     let started = Instant::now();
-    let (Some(uid), Some(ph)) = (unit_id, phase) else { return ExitCode::from(1) };
     let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
-    if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
+    let format = effective_format(cli_format, Some(&snap.config.telemetry));
+    let rep_cfg = Some(&snap.config.reporting);
+    let out_raw = effective_output(output_path, rep_cfg);
+    if let Some(out) = out_raw.filter(|p| *p != "-") {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, effective_allow_oos(allow_out_of_scope, rep_cfg)) {
             return code;
         }
     }
-    let Some(unit) = snap.units.values().find(|u| u.manifest.id.0 == uid) else { return ExitCode::from(1) };
     let builtins = BuiltinPlugins::default();
     let Some(lc) = builtins.lifecycle(&snap.config.lifecycle.plugin) else { return ExitCode::from(7) };
     let graph = build_runtime_domain_graph(root, &snap, &builtins);
     let sink = JsonlTelemetrySink::new(root.join(&snap.config.telemetry.audit_log));
     let opts = PromoteOpts { wave: wave.map(|w| PhaseId(w.into())), dry_run };
     let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
+    if unit_id.is_none() {
+        let Some(target_w) = wave.or(phase) else { return ExitCode::from(1) };
+        return match execute_promote_wave(root, &kernel_lock_path(root), &PhaseId(target_w.into()), &opts, sign, sig.map(Path::new), lc, &graph, &snap, &c_ports, Some(&sink), builtins.sync(&snap.config.plugins.builtin_enabled)) {
+            Ok(outcomes) => match outcomes.into_iter().last() {
+                Some(PromoteOutcome { plan, signer }) => {
+                    let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, plan, dry_run, signer, Vec::new(), 0);
+                    let sid = if dry_run { ScreenId::PromotePlan } else { ScreenId::PromoteReceipt };
+                    emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", sid, format, out_raw, &ExecutionScope::Wave { target: target_w.into() }, trace_id, 0, rep_cfg)
+                }
+                None => ExitCode::from(0),
+            },
+            Err(ContainmentError::PromoteGateBlocked { plan, blockers, exit_code }) => {
+                let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, dry_run, None, blockers, exit_code);
+                emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, out_raw, &ExecutionScope::Wave { target: target_w.into() }, trace_id, exit_code, rep_cfg)
+            }
+            Err(ContainmentError::PromoteSignatureDenied { plan, reason }) => {
+                let sig_diag = missing_sig_diag(PathBuf::from("manifest.yaml"), &plan.unit.0, &plan.from_phase, &reason, &format!("lasagna promote --wave {} --sign", plan.to_phase.0));
+                let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, dry_run, None, vec![sig_diag], 2);
+                emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, out_raw, &ExecutionScope::Wave { target: target_w.into() }, trace_id, 2, rep_cfg)
+            }
+            Err(_) => ExitCode::from(7),
+        };
+    }
+    let (Some(uid), Some(ph)) = (unit_id, phase) else { return ExitCode::from(1) };
+    let Some(unit) = snap.units.values().find(|u| u.manifest.id.0 == uid) else { return ExitCode::from(1) };
     match execute_promote(root, &kernel_lock_path(root), unit, &PhaseId(ph.into()), &opts, sign, sig.map(Path::new), lc, &graph, &snap, &c_ports, Some(&sink), builtins.sync(&snap.config.plugins.builtin_enabled)) {
         Ok(PromoteOutcome { plan, signer }) => {
             let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, plan, dry_run, signer, Vec::new(), 0);
             let sid = if dry_run { ScreenId::PromotePlan } else { ScreenId::PromoteReceipt };
-            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", sid, format, output_path, 0)
+            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", sid, format, out_raw, &ExecutionScope::Domain { target: uid.into() }, trace_id, 0, rep_cfg)
         }
         Err(ContainmentError::PromoteGateBlocked { plan, blockers, exit_code }) => {
             let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, dry_run, None, blockers, exit_code);
-            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, output_path, exit_code)
+            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, out_raw, &ExecutionScope::Domain { target: uid.into() }, trace_id, exit_code, rep_cfg)
         }
         Err(ContainmentError::PromoteSignatureDenied { plan, reason }) => {
             let sig_diag = missing_sig_diag(unit.root_dir.join("manifest.yaml"), &plan.unit.0, &plan.from_phase, &reason, &format!("lasagna promote {} {} --sign", plan.unit.0, plan.to_phase.0));
             let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, dry_run, None, vec![sig_diag], 2);
-            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, output_path, 2)
+            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, out_raw, &ExecutionScope::Domain { target: uid.into() }, trace_id, 2, rep_cfg)
         }
         Err(_) => ExitCode::from(7),
     }
@@ -475,15 +538,18 @@ pub fn run_demote_command(
     forced: bool,
     sign: bool,
     sig: Option<&str>,
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
     let trace_id = JsonlTelemetrySink::new_trace_id();
     let started = Instant::now();
     let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
-    if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
+    let format = effective_format(cli_format, Some(&snap.config.telemetry));
+    let rep_cfg = Some(&snap.config.reporting);
+    let out_raw = effective_output(output_path, rep_cfg);
+    if let Some(out) = out_raw.filter(|p| *p != "-") {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, effective_allow_oos(allow_out_of_scope, rep_cfg)) {
             return code;
         }
     }
@@ -502,16 +568,16 @@ pub fn run_demote_command(
     match execute_demote(root, &kernel_lock_path(root), unit, &target, &opts, approval_for(&unit.manifest.phase), approval_for(&target), sign, sig.map(Path::new), lc, &graph, &snap, &c_ports, Some(&sink), builtins.sync(&snap.config.plugins.builtin_enabled)) {
         Ok(plan) => {
             let report = demote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, plan, soft, cascade, false, Vec::new(), reason, 0);
-            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, output_path, 0)
+            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, out_raw, &ExecutionScope::Domain { target: unit_id.into() }, trace_id, 0, rep_cfg)
         }
         Err(ContainmentError::DemoteGateBlocked { plan, blockers, exit_code }) => {
             let report = demote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, soft, cascade, true, blockers, reason, exit_code);
-            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, output_path, exit_code)
+            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, out_raw, &ExecutionScope::Domain { target: unit_id.into() }, trace_id, exit_code, rep_cfg)
         }
         Err(ContainmentError::DemoteSignatureDenied { plan, reason: sig_err }) => {
             let sig_diag = missing_sig_diag(unit.root_dir.join("manifest.yaml"), &plan.unit.0, &plan.from_phase, &sig_err, &format!("lasagna demote {} {} --soft --cascade --reason {} --sign", plan.unit.0, plan.to_phase.0, reason));
             let report = demote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, soft, cascade, true, vec![sig_diag], reason, 2);
-            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, output_path, 2)
+            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, out_raw, &ExecutionScope::Domain { target: unit_id.into() }, trace_id, 2, rep_cfg)
         }
         Err(_) => ExitCode::from(7),
     }
@@ -576,7 +642,7 @@ pub fn run_ctx_command(
     tier: &str,
     budget: bool,
     cursor: Option<&str>,
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
@@ -584,12 +650,15 @@ pub fn run_ctx_command(
         return ExitCode::from(1);
     }
     let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
-    if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
+    let format = effective_format(cli_format, Some(&snap.config.telemetry));
+    let rep_cfg = snap.config.reporting.clone();
+    let out_raw = effective_output(output_path, Some(&rep_cfg));
+    if let Some(out) = out_raw.filter(|p| *p != "-") {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&rep_cfg.output_dir), &snap.config.containment.hard_control_locks, effective_allow_oos(allow_out_of_scope, Some(&rep_cfg))) {
             return code;
         }
     }
-    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, None);
+    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, None, None);
     let Ok(modules) = collect_workspace_modules(&snap, &p_ports) else { return ExitCode::from(7) };
     let builtins = BuiltinPlugins::default();
     let Some(ctx_plugin) = builtins.ctx(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
@@ -612,7 +681,7 @@ pub fn run_ctx_command(
         contracts: snap.contracts.into_values().collect(),
     };
     match ctx_plugin.serialize(&slice) {
-        Ok(report) => emit_screen_report(&ScreenPayload::Ctx(&report), "lasagna ctx", ScreenId::CtxPack, format, output_path, report.exit_code),
+        Ok(report) => emit_screen_report(&ScreenPayload::Ctx(&report), "lasagna ctx", ScreenId::CtxPack, format, out_raw, &report.scope, report.trace_id, report.exit_code, Some(&rep_cfg)),
         Err(_) => ExitCode::from(4),
     }
 }
@@ -632,18 +701,17 @@ pub fn run_init_command(
     args: &[String],
     yes: bool,
     is_tty: bool,
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
-    if is_tty && !yes && format == "tty" {
-        return run_init_wizard_tui(root);
+    if is_tty && !yes && cli_format.unwrap_or("tty") == "tty" {
+        run_init_wizard_tui();
     }
-    run_scaffold_command(root, args, format, output_path, allow_out_of_scope)
+    run_scaffold_command(root, args, cli_format, output_path, allow_out_of_scope)
 }
 
-fn run_init_wizard_tui(root: &Path) -> ExitCode {
-    let _ = root;
+fn run_init_wizard_tui() {
     if let Ok(mut term) = ratatui::try_init() {
         let _ = term.draw(|frame| {
             let area = frame.area();
@@ -651,26 +719,29 @@ fn run_init_wizard_tui(root: &Path) -> ExitCode {
         });
         ratatui::restore();
     }
-    ExitCode::from(0)
 }
 
 pub fn run_scaffold_command(
     root: &Path,
     args: &[String],
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let trace_id = JsonlTelemetrySink::new_trace_id();
     let is_init = args.first().map(String::as_str) == Some("init");
     let snap_opt = load_snap_opt(root);
     if !is_init && snap_opt.is_none() {
         return ExitCode::from(7);
     }
     let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let rep_cfg = cfg_ref.map(|c| &c.reporting);
+    let format = effective_format(cli_format, cfg_ref.map(|c| &c.telemetry));
     let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
     let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
-    if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, allow_out_of_scope) {
+    let out_raw = effective_output(output_path, rep_cfg);
+    if let Some(out) = out_raw.filter(|p| *p != "-") {
+        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, effective_allow_oos(allow_out_of_scope, rep_cfg)) {
             return code;
         }
     }
@@ -682,18 +753,18 @@ pub fn run_scaffold_command(
     if let Ok(bytes) = sink.0.lock() {
         if is_init {
             if let Ok(report) = serde_json::from_slice::<InitReport>(&bytes) {
-                return emit_screen_report(&ScreenPayload::Init(&report), "lasagna init", ScreenId::InitReceipt, format, output_path, report.exit_code);
+                return emit_screen_report(&ScreenPayload::Init(&report), "lasagna init", ScreenId::InitReceipt, format, out_raw, &ExecutionScope::Global, trace_id, report.exit_code, rep_cfg);
             }
         }
         if let Ok(receipt) = serde_json::from_slice::<ActionReceiptReport>(&bytes) {
-            return emit_screen_report(&ScreenPayload::ActionReceipt(&receipt), &receipt.command, receipt.screen_id, format, output_path, receipt.exit_code);
+            return emit_screen_report(&ScreenPayload::ActionReceipt(&receipt), &receipt.command, receipt.screen_id, format, out_raw, &receipt.scope, trace_id, receipt.exit_code, rep_cfg);
         }
         if let Ok(env) = serde_json::from_slice::<LasagnaAgentScreenEnvelope>(&bytes) {
             if let Ok(body) = JsonlTelemetrySink::render_envelope_output(&env, format) {
                 let atomic = cfg_ref.map(|c| c.reporting.atomic_write).unwrap_or(true);
                 let parents = cfg_ref.map(|c| c.reporting.create_parent_dirs).unwrap_or(true);
                 let max_bytes = cfg_ref.map(|c| c.reporting.max_bytes).unwrap_or(10_485_760);
-                if let Some(path) = output_path.filter(|p| *p != "-") {
+                if let Some(path) = out_raw.filter(|p| *p != "-") {
                     let _ = JsonlTelemetrySink::write_report_atomic(Path::new(path), &body, format == "tty", atomic, parents, max_bytes);
                 } else {
                     println!("{body}");
@@ -707,13 +778,17 @@ pub fn run_scaffold_command(
 pub fn run_contract_command(
     root: &Path,
     args: &[String],
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let trace_id = JsonlTelemetrySink::new_trace_id();
     let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
-    if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
+    let format = effective_format(cli_format, Some(&snap.config.telemetry));
+    let rep_cfg = Some(&snap.config.reporting);
+    let out_raw = effective_output(output_path, rep_cfg);
+    if let Some(out) = out_raw.filter(|p| *p != "-") {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, effective_allow_oos(allow_out_of_scope, rep_cfg)) {
             return code;
         }
     }
@@ -724,7 +799,7 @@ pub fn run_contract_command(
                 let strict = args.iter().any(|a| a == "--strict");
                 let Some(cg) = builtins.codegen(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
                 return match cg.compile_idl(&root.join(idl), &root.join("contracts"), strict) {
-                    Ok(report) => emit_screen_report(&ScreenPayload::Codegen(&report), "lasagna contract codegen", ScreenId::ContractCodegenReport, format, output_path, report.exit_code),
+                    Ok(report) => emit_screen_report(&ScreenPayload::Codegen(&report), "lasagna contract codegen", ScreenId::ContractCodegenReport, format, out_raw, &ExecutionScope::Global, trace_id, report.exit_code, rep_cfg),
                     Err(_) => ExitCode::from(1),
                 };
             }
@@ -735,12 +810,12 @@ pub fn run_contract_command(
             let target = args.get(1).filter(|s| !s.starts_with('-')).map(String::as_str);
             let Some(diff_hook) = builtins.contract_diff(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
             let report = diff_hook.diff_contracts(base, target, allow, &snap);
-            return emit_screen_report(&ScreenPayload::ContractDiff(&report), "lasagna contract diff", ScreenId::ContractDiffReport, format, output_path, report.exit_code);
+            return emit_screen_report(&ScreenPayload::ContractDiff(&report), "lasagna contract diff", ScreenId::ContractDiffReport, format, out_raw, &ExecutionScope::Global, trace_id, report.exit_code, rep_cfg);
         }
         Some("add" | "extract" | "pin") => {
             let mut full = vec!["contract".into()];
             full.extend(args.iter().cloned());
-            return run_scaffold_command(root, &full, format, output_path, allow_out_of_scope);
+            return run_scaffold_command(root, &full, cli_format, output_path, allow_out_of_scope);
         }
         _ => {}
     }
@@ -750,7 +825,7 @@ pub fn run_contract_command(
 pub fn run_plugin_command(
     root: &Path,
     args: &[String],
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
@@ -760,7 +835,7 @@ pub fn run_plugin_command(
     let download_dir = cfg_ref.map(|c| root.join(&c.plugins.remote.download_dir)).unwrap_or_else(|| root.join(".lasagna/cache/sources"));
     let reg_ports = fs_registry_ports(&FsRegistryStore, None);
     match args.first().map(String::as_str) {
-        Some("doctor") | Some("list") | None => run_plugin_doctor(root, format, output_path, allow_out_of_scope),
+        Some("doctor") | Some("list") | None => run_plugin_doctor(root, cli_format, output_path, allow_out_of_scope),
         Some("fetch") => match verify_locked_plugins(&lockfile, &download_dir, &reg_ports) {
             Ok(_) => ExitCode::from(0),
             Err(_) => ExitCode::from(7),
@@ -771,17 +846,20 @@ pub fn run_plugin_command(
 
 pub fn run_plugin_doctor(
     root: &Path,
-    format: &str,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
     let trace_id = JsonlTelemetrySink::new_trace_id();
     let snap_opt = load_snap_opt(root);
     let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let rep_cfg = cfg_ref.map(|c| &c.reporting);
+    let format = effective_format(cli_format, cfg_ref.map(|c| &c.telemetry));
     let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
     let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
-    if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, allow_out_of_scope) {
+    let out_raw = effective_output(output_path, rep_cfg);
+    if let Some(out) = out_raw.filter(|p| *p != "-") {
+        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, effective_allow_oos(allow_out_of_scope, rep_cfg)) {
             return code;
         }
     }
@@ -792,7 +870,7 @@ pub fn run_plugin_doctor(
     let reg_ports = fs_registry_ports(&FsRegistryStore, None);
     let probes: Vec<PluginProbeResult> = Vec::new();
     match doctor_locked_plugins(&lockfile, &download_dir, KERNEL_ABI_VERSION, timeout_ms, scrub_count, "lasagna plugin fetch --frozen", trace_id, &probes, &reg_ports) {
-        Ok(report) => emit_screen_report(&ScreenPayload::PluginDoctor(&report), "lasagna plugin doctor", ScreenId::PluginListDoctor, format, output_path, report.exit_code),
+        Ok(report) => emit_screen_report(&ScreenPayload::PluginDoctor(&report), "lasagna plugin doctor", ScreenId::PluginListDoctor, format, out_raw, &ExecutionScope::Global, trace_id, report.exit_code, rep_cfg),
         Err(_) => ExitCode::from(7),
     }
 }
@@ -801,11 +879,18 @@ pub fn run_mcp_command(stdio: bool, sse: Option<&str>) -> ExitCode {
     let Ok(exe) = std::env::current_exe() else { return ExitCode::from(7) };
     let mcp_bin = exe.with_file_name(format!("lasagna-mcp{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = std::process::Command::new(mcp_bin);
-    if stdio {
-        cmd.arg("--stdio");
-    }
     if let Some(addr) = sse {
         cmd.args(["--sse", addr]);
+    } else if stdio {
+        cmd.arg("--stdio");
+    } else if let Some(snap) = load_snap_opt(Path::new(".")) {
+        if snap.config.telemetry.mcp.transport == "sse" {
+            cmd.args(["--sse", &snap.config.telemetry.mcp.sse_bind]);
+        } else {
+            cmd.arg("--stdio");
+        }
+    } else {
+        cmd.arg("--stdio");
     }
     match cmd.status() {
         Ok(status) => ExitCode::from(status.code().unwrap_or(7) as u8),
@@ -853,7 +938,7 @@ fn build_runtime_domain_graph(root: &Path, snap: &WorkspaceSnapshot, builtins: &
         sync: None,
         contract_diff: builtins.contract_diff(enabled),
     };
-    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, None);
+    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, None, None);
     let modules = collect_workspace_modules(snap, &p_ports).unwrap_or_default();
     run_l1_to_l3_static(root, &hooks, &modules, snap)
         .map(|(_, g)| g)
@@ -872,7 +957,7 @@ fn sync_check_harnesses(root: &Path, snap: &WorkspaceSnapshot, sync: &dyn SyncPl
     sync_harness_files(&updates, &c_ports).map_err(|_| ())
 }
 
-fn resolve_output_path(raw: Option<&str>, cmd: &str, scope: &ExecutionScope, trace_id: [u8; 16], format: &str) -> Option<PathBuf> {
+fn resolve_output_path(raw: Option<&str>, cmd: &str, scope: &ExecutionScope, trace_id: [u8; 16], format: &str, template: &str) -> Option<PathBuf> {
     let out = raw.filter(|p| *p != "-")?;
     let p = Path::new(out);
     if out.ends_with(['/', std::path::MAIN_SEPARATOR]) || p.is_dir() {
@@ -882,7 +967,14 @@ fn resolve_output_path(raw: Option<&str>, cmd: &str, scope: &ExecutionScope, tra
         };
         let ext = match format { "agent-json" => "json", "sarif" => "sarif", _ => "txt" };
         let tid: String = trace_id[..4].iter().map(|b| format!("{b:02x}")).collect();
-        return Some(p.join(format!("report-{cmd}-{scope_label}-{tid}.{ext}")));
+        let rendered = template
+            .replace("{command}", cmd)
+            .replace("{scope}", scope_label)
+            .replace("{trace_id}", &tid)
+            .replace("{phase}", "active")
+            .replace("{timestamp}", "0")
+            .replace("{ext}", ext);
+        return Some(p.join(rendered));
     }
     Some(p.to_path_buf())
 }
@@ -894,19 +986,27 @@ fn enforce_output_containment(out: &Path, out_dir: &Path, hard_locks: &[String],
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_screen_report(
     payload: &ScreenPayload<'_>,
     command: &str,
     screen_id: ScreenId,
     format: &str,
     output_path: Option<&str>,
+    scope: &ExecutionScope,
+    trace_id: [u8; 16],
     exit_code: u8,
+    rep_cfg: Option<&ReportingConfig>,
 ) -> ExitCode {
     let Ok(body) = JsonlTelemetrySink::render_screen_output(payload, command, screen_id, format) else {
         return ExitCode::from(7);
     };
-    if let Some(path) = output_path.filter(|p| *p != "-") {
-        if JsonlTelemetrySink::write_report_atomic(Path::new(path), &body, format == "tty", true, true, 10_485_760).is_err() {
+    let tmpl = rep_cfg.map(|r| r.filename_template.as_str()).unwrap_or("report-{command}-{scope}-{trace_id}.{ext}");
+    if let Some(path) = resolve_output_path(output_path, command.strip_prefix("lasagna ").unwrap_or(command), scope, trace_id, format, tmpl) {
+        let atomic = rep_cfg.is_none_or(|r| r.atomic_write);
+        let parents = rep_cfg.is_none_or(|r| r.create_parent_dirs);
+        let max_bytes = rep_cfg.map(|r| r.max_bytes).unwrap_or(10_485_760);
+        if JsonlTelemetrySink::write_report_atomic(&path, &body, format == "tty", atomic, parents, max_bytes).is_err() {
             return ExitCode::from(7);
         }
     } else {

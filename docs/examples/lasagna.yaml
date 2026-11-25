@@ -246,8 +246,8 @@ lifecycle:
         - { target: "Cargo.toml|package.json|pnpm-workspace.yaml|go.mod|go.work|pyproject.toml", access: Writable }
         - { target: "domains/**|apps/**", access: Forbidden }
       rules:
-        - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/gen/**" }
-        - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/gen/**" }
+        - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
+        - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
         - { rule_id: "rule-dag-purity/no-untyped-escape-hatches", target: "contracts/**", exclude: "contracts/*/gen/**" }
         - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
         - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
@@ -265,7 +265,7 @@ lifecycle:
         - { rule_id: "rule-dag-purity/max-cognitive-complexity", target: "flow/**", params: { max: 8 } }
         - { rule_id: "rule-dag-purity/no-error-erasure", target: "flow/**" }
         - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/stub-only-core", target: "core/**" }
+        - { rule_id: "rule-dag-purity/stub-only-core", target: "core/**", non_inheritable: true }
         - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**" }
         - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**", params: { max: 5 } }
         - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }

@@ -10,14 +10,16 @@ use kernel_ir::idl::workspace::{BaselineFile, UnitId, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{HookBundle, ScopeVerifyHook};
 
 use crate::core::stage_plan::{
-    apply_baseline_ratchet, build_check_report, compute_affected_units, filter_modules_by_units,
-    scoped_unit_ids, split_l1_l2_l3_health,
+    apply_baseline_ratchet, build_check_report, build_repo_map_markdown, compute_affected_units,
+    filter_modules_by_units, prune_resolved_baseline, scoped_unit_ids, split_l1_l2_l3_health,
 };
 use crate::flow::stage_dispatch::{
-    collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_to_l3_static,
-    run_l4_compiler, run_l5_tests, run_l6_containment,
+    collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_l2_static,
+    run_l3_static, run_l4_compiler, run_l5_tests, run_l6_containment,
 };
-use crate::ports::workspace_io::{CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort};
+use crate::ports::workspace_io::{
+    CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PipelineError {
@@ -42,6 +44,7 @@ pub struct PipelinePorts<'a> {
     pub(crate) reader: &'a dyn WorkspaceReaderPort,
     pub(crate) runner: &'a dyn DelegateRunnerPort,
     pub(crate) cst_pool: Option<&'a dyn CstPoolPort>,
+    pub(crate) writer: Option<&'a dyn WorkspaceWriterPort>,
 }
 
 pub fn load_workspace_snapshot(root: &Path, ports: &PipelinePorts<'_>) -> Result<WorkspaceSnapshot, PipelineError> {
@@ -91,6 +94,9 @@ fn resolve_affected(
     snap: &WorkspaceSnapshot,
     scope_guard: Option<&dyn ScopeVerifyHook>,
 ) -> Result<Option<BTreeSet<UnitId>>, PipelineError> {
+    if !snap.config.pipeline.affected_pruning {
+        return Ok(None);
+    }
     let Some(base) = &opts.base_ref else {
         return Ok(None);
     };
@@ -99,6 +105,41 @@ fn resolve_affected(
         None => Vec::new(),
     };
     Ok(Some(compute_affected_units(snap, &dirty).into_iter().map(UnitId).collect()))
+}
+
+fn read_head_meta(
+    root: &Path,
+    scope_guard: Option<&dyn ScopeVerifyHook>,
+) -> Result<(Option<String>, Option<String>), PipelineError> {
+    match scope_guard {
+        Some(g) => g.head_metadata(root).map(|(r, s)| (Some(r), Some(s))).map_err(|e| PipelineError::LockTamper(e.message)),
+        None => Ok((None, None)),
+    }
+}
+
+fn persist_pass_artifacts(
+    root: &Path,
+    opts: &CheckOptions,
+    snap: &WorkspaceSnapshot,
+    baseline: &BaselineFile,
+    all_diags: &[Diagnostic],
+    writer: Option<&dyn WorkspaceWriterPort>,
+) -> Result<(), PipelineError> {
+    if has_errors(all_diags) { return Ok(()); }
+    let Some(w) = writer else { return Ok(()); };
+    if opts.prune_baseline {
+        w.write_baseline(root, &prune_resolved_baseline(baseline, all_diags))?;
+    }
+    Ok(w.write_repo_map(root, &build_repo_map_markdown(snap), opts.strict)?)
+}
+
+fn emit_check_span(telemetry: Option<&dyn kernel_ir::idl::telemetry::TelemetrySink>, trace_id: [u8; 16], elapsed_ms: u64) {
+    let Some(sink) = telemetry else { return };
+    sink.record_span(TraceSpan {
+        trace_id, span_id: [0u8; 8], parent_span_id: None,
+        operation: "pipeline.check".into(), start_ns: 0,
+        duration_ns: elapsed_ms.saturating_mul(1_000_000), attributes: BTreeMap::new(),
+    });
 }
 
 pub fn execute_check_full(
@@ -118,21 +159,26 @@ pub fn execute_check_full(
     }
 
     let snap = ports.reader.load_snapshot(root)?;
-    let baseline = ports.reader.load_baseline(root).unwrap_or(BaselineFile { schema_version: 1, entries: Vec::new() });
-    let (git_ref, git_sha) = scope_guard
-        .and_then(|g| g.head_metadata(root).ok())
-        .map(|(r, s)| (Some(r), Some(s)))
-        .unwrap_or((None, None));
+    let baseline = ports.reader.load_baseline(root)?;
+    let (git_ref, git_sha) = read_head_meta(root, scope_guard)?;
     let affected_units = resolve_affected(root, opts, &snap, scope_guard)?;
-    let (all_modules, cache_hit_pct) = collect_cst_modules(ports, hooks, &snap, cache)?;
     let unit_ids = scoped_unit_ids(&snap, &opts.scope);
-    let modules = filter_modules_by_units(&all_modules, &unit_ids);
-    let (static_diags, graph) = run_l1_to_l3_static(root, hooks, &modules, &snap)?;
-    let [l1, l2, l3] = split_l1_l2_l3_health(&static_diags);
+    let light_modules = filter_modules_by_units(&ports.reader.collect_modules(&snap)?, &unit_ids);
+    let l1_l2_diags = run_l1_l2_static(hooks, &light_modules, &snap);
+    let [l1, l2, _] = split_l1_l2_l3_health(&l1_l2_diags);
     health[1] = l1;
     health[2] = l2;
+    all_diags.extend(l1_l2_diags);
+    if opts.fail_fast && has_errors(&all_diags) {
+        let stop = if l1 == LayerStatus::Fail { PipelineLayer::L1 } else { PipelineLayer::L2 };
+        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, None, Some(stop)));
+    }
+    let (all_modules, cache_hit_pct) = collect_cst_modules(ports, hooks, &snap, cache)?;
+    let modules = filter_modules_by_units(&all_modules, &unit_ids);
+    let (l3_diags, graph) = run_l3_static(root, hooks, &modules, &snap)?;
+    let [_, _, l3] = split_l1_l2_l3_health(&l3_diags);
     health[3] = l3;
-    all_diags.extend(static_diags);
+    all_diags.extend(l3_diags);
     if opts.fail_fast && has_errors(&all_diags) {
         return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L3)));
     }
@@ -151,19 +197,8 @@ pub fn execute_check_full(
     let l6_diags = run_l6_containment(root, &opts.scope, &snap, scope_guard)?;
     health[6] = layer_status_from(&l6_diags);
     all_diags.extend(l6_diags);
+    persist_pass_artifacts(root, opts, &snap, &baseline, &all_diags, ports.writer)?;
     let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, None);
-
-    if let Some(sink) = hooks.telemetry {
-        sink.record_span(TraceSpan {
-            trace_id: opts.trace_id,
-            span_id: [0u8; 8],
-            parent_span_id: None,
-            operation: "pipeline.check".into(),
-            start_ns: 0,
-            duration_ns: report.elapsed_ms.saturating_mul(1_000_000),
-            attributes: BTreeMap::new(),
-        });
-    }
-
+    emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
     Ok(report)
 }

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, PhaseId};
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::telemetry::{
-    ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext, TelemetrySink,
-    TransitionAuditDetail, TransitionKind,
+    ActorIdentity, ArtifactRef, AuditCategory, AuditEvent, AuditOutcome, RepoContext,
+    TelemetrySink, TransitionAuditDetail, TransitionKind,
 };
 use kernel_ir::idl::workspace::{UnitId, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
@@ -79,6 +79,64 @@ pub fn execute_promote(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn execute_promote_wave(
+    root: &Path,
+    lock_path: &Path,
+    target: &PhaseId,
+    opts: &PromoteOpts,
+    sign_requested: bool,
+    sig_path: Option<&Path>,
+    lifecycle: &dyn LifecyclePlugin,
+    graph: &DomainGraph,
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+    telemetry: Option<&dyn TelemetrySink>,
+    sync: Option<&dyn SyncPlugin>,
+) -> Result<Vec<PromoteOutcome>, ContainmentError> {
+    let mut planned = Vec::new();
+    let mut outcomes = Vec::new();
+    for unit in snap.units.values() {
+        if &unit.manifest.phase == target { continue; }
+        let plan = lifecycle.plan_promote(unit, target, opts, graph, snap).map_err(|b| ContainmentError::PromoteGateBlocked {
+            plan: Box::new(b.plan), blockers: b.blockers, exit_code: b.exit_code,
+        })?;
+        let signer = if plan.requires_signature && !opts.dry_run {
+            Some(verify_sig_or_deny(root, sign_requested, sig_path, &unit.manifest.id.0, snap, ports)
+                .map_err(|reason| ContainmentError::PromoteSignatureDenied { plan: Box::new(plan.clone()), reason })?)
+        } else { None };
+        outcomes.push(PromoteOutcome { plan: plan.clone(), signer });
+        planned.push((unit, plan));
+    }
+    if !opts.dry_run && !planned.is_empty() {
+        commit_promote_wave(root, lock_path, target, &planned, lifecycle, snap, ports, telemetry, sync)?;
+    }
+    Ok(outcomes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_promote_wave(
+    root: &Path, lock_path: &Path, target: &PhaseId, planned: &[(&UnitState, TransitionPlan)],
+    lifecycle: &dyn LifecyclePlugin, snap: &WorkspaceSnapshot, ports: &ContainmentPorts<'_>,
+    telemetry: Option<&dyn TelemetrySink>, sync: Option<&dyn SyncPlugin>,
+) -> Result<(), ContainmentError> {
+    ports.worktree.acquire_lock(lock_path)?;
+    let sha = ports.worktree.head_sha(root).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
+    let updates: Vec<_> = planned.iter().flat_map(|(u, _)| lifecycle.build_transition_manifests(u, target, &sha, &[], false, snap)).collect();
+    ports.signer.write_manifests_batch(&updates).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
+    if let Some(sp) = sync {
+        if let Err(e) = sync_repo_harnesses(root, snap, None, sp, ports.worktree) {
+            let _ = ports.worktree.release_lock(lock_path);
+            return Err(e);
+        }
+    }
+    let _ = ports.worktree.release_lock(lock_path);
+    for (unit, plan) in planned {
+        emit_transition_audit(telemetry, TransitionKind::Promote, unit, &plan.from_phase, &plan.to_phase, Vec::new(), None, None, None, false, None);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn commit_promote(
     root: &Path,
     lock_path: &Path,
@@ -92,23 +150,43 @@ fn commit_promote(
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<(), ContainmentError> {
     ports.worktree.acquire_lock(lock_path)?;
-    let sha = ports.worktree.head_sha(root)?;
+    let sha = ports.worktree.head_sha(root).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
     let updates = lifecycle.build_transition_manifests(unit, target, &sha, &[], false, snap);
-    ports.signer.write_manifests_batch(&updates)?;
-    ports.worktree.release_lock(lock_path)?;
+    ports.signer.write_manifests_batch(&updates).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
+    if let Err(err) = finish_promote_post_write(root, snap, unit, target, plan, &sha, lifecycle, ports.worktree, sync) {
+        let rollback: Vec<_> = updates.iter().filter_map(|(p, _)| snap.units.values().find(|u| u.root_dir.join("manifest.yaml") == *p).map(|u| (p.clone(), u.manifest.clone()))).collect();
+        let _ = ports.signer.write_manifests_batch(&rollback);
+        let _ = ports.worktree.release_lock(lock_path);
+        return Err(err);
+    }
+    let _ = ports.worktree.release_lock(lock_path);
+    emit_transition_audit(telemetry, TransitionKind::Promote, unit, &plan.from_phase, &plan.to_phase, Vec::new(), None, None, None, false, None);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_promote_post_write(
+    root: &Path,
+    snap: &WorkspaceSnapshot,
+    unit: &UnitState,
+    target: &PhaseId,
+    plan: &TransitionPlan,
+    sha: &str,
+    lifecycle: &dyn LifecyclePlugin,
+    worktree: &dyn WorktreePort,
+    sync: Option<&dyn SyncPlugin>,
+) -> Result<(), ContainmentError> {
     if let Some(sp) = sync {
-        sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, ports.worktree)?;
+        sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, worktree)?;
     }
     lifecycle
         .on_transitioned(TransitionEvent {
             unit: plan.unit.clone(),
             from_phase: plan.from_phase.clone(),
             to_phase: plan.to_phase.clone(),
-            anchor_sha: sha,
+            anchor_sha: sha.into(),
         })
-        .map_err(|e| ContainmentError::GitFault(e.message))?;
-    emit_transition_audit(telemetry, TransitionKind::Promote, unit, &plan.from_phase, &plan.to_phase, Vec::new(), None, None);
-    Ok(())
+        .map_err(|e| ContainmentError::GitFault(e.message))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -138,17 +216,47 @@ pub fn execute_demote(
         })?;
     let needs_sig = plan.requires_signature
         || required_demote_approval(current_approval, target_approval) == ApprovalPolicy::Signed;
-    if needs_sig {
-        verify_sig_or_deny(root, sign_requested, sig_path, &unit.manifest.id.0, snap, ports)
+    let signer = if needs_sig {
+        Some(verify_sig_or_deny(root, sign_requested, sig_path, &unit.manifest.id.0, snap, ports)
             .map_err(|reason| ContainmentError::DemoteSignatureDenied {
                 plan: Box::new(plan.clone()),
                 reason,
-            })?;
-    }
+            })?)
+    } else {
+        None
+    };
     ports.worktree.acquire_lock(lock_path)?;
+    let (kind, pre_hash, cascade) = match run_demote_locked(root, lock_path, unit, target, opts, &plan, lifecycle, snap, ports, sync) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = ports.worktree.release_lock(lock_path);
+            return Err(e);
+        }
+    };
+    let _ = ports.worktree.release_lock(lock_path);
+    emit_transition_audit(
+        telemetry, kind, unit, &plan.from_phase, &plan.to_phase, plan.cascaded_domains.clone(),
+        plan.restore_anchor_sha.clone(), pre_hash, Some(opts.reason.clone()), opts.forced, signer,
+    );
+    Ok(plan)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_demote_locked(
+    root: &Path,
+    lock_path: &Path,
+    unit: &UnitState,
+    target: &PhaseId,
+    opts: &DemoteOpts,
+    plan: &DemotionPlan,
+    lifecycle: &dyn LifecyclePlugin,
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+    sync: Option<&dyn SyncPlugin>,
+) -> Result<(TransitionKind, Option<[u8; 32]>, bool), ContainmentError> {
     let (kind, pre_hash, cascade) = match opts.mode {
         DemoteMode::Restore => {
-            let hash = execute_restore_checkout(root, unit, opts, &plan, ports.worktree, lock_path)?;
+            let hash = execute_restore_checkout(root, unit, opts, plan, ports.worktree, lock_path)?;
             (TransitionKind::DemoteRestore, hash, false)
         }
         DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade),
@@ -156,7 +264,6 @@ pub fn execute_demote(
     let sha = ports.worktree.head_sha(root)?;
     let updates = lifecycle.build_transition_manifests(unit, target, &sha, &plan.cascaded_domains, cascade, snap);
     ports.signer.write_manifests_batch(&updates)?;
-    ports.worktree.release_lock(lock_path)?;
     if let Some(sp) = sync {
         sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, ports.worktree)?;
     }
@@ -167,17 +274,7 @@ pub fn execute_demote(
         anchor_sha: sha,
     })
     .map_err(|e| ContainmentError::GitFault(e.message))?;
-    emit_transition_audit(
-        telemetry,
-        kind,
-        unit,
-        &plan.from_phase,
-        &plan.to_phase,
-        plan.cascaded_domains.clone(),
-        plan.restore_anchor_sha.clone(),
-        pre_hash,
-    );
-    Ok(plan)
+    Ok((kind, pre_hash, cascade))
 }
 
 fn sync_repo_harnesses(
@@ -237,20 +334,26 @@ fn emit_transition_audit(
     cascaded_domains: Vec<kernel_ir::idl::workspace::DomainId>,
     restored_from_sha: Option<String>,
     pre_restore_diff_hash: Option<[u8; 32]>,
+    reason: Option<String>,
+    forced: bool,
+    signer: Option<String>,
 ) {
     let Some(sink) = telemetry else { return };
+    let artifacts = pre_restore_diff_hash
+        .map(|h| vec![ArtifactRef { path: unit.root_dir.clone(), pre_blake3: Some(h), post_blake3: None }])
+        .unwrap_or_default();
     sink.record_audit(AuditEvent {
         event_id: [0u8; 16],
         timestamp_utc_ns: 0,
         trace_id: [0u8; 16],
         span_id: [0u8; 8],
-        actor: ActorIdentity { key_fingerprint: None },
+        actor: ActorIdentity { key_fingerprint: signer },
         repo_state: RepoContext { repo_id: String::new(), branch: String::new(), head_sha: String::new(), worktree: String::new(), lock_hash: [0u8; 32] },
         category: AuditCategory::LifecycleTransition(kind),
         outcome: AuditOutcome::Allow,
         exit_code: 0,
-        forced: false,
-        reason: None,
+        forced,
+        reason,
         target_domain: Some(unit.manifest.id.clone()),
         transition: Some(TransitionAuditDetail {
             from_phase: from_phase.clone(),
@@ -261,6 +364,6 @@ fn emit_transition_audit(
             pre_restore_diff_hash,
         }),
         supply_chain: None,
-        artifacts: Vec::new(),
+        artifacts,
     });
 }

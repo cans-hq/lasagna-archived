@@ -13,3 +13,7 @@ pub fn go_test_contract_spec(_contract: &ContractState) -> Option<CompilerSpec> 
 pub fn eval_go_semantics(_input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     todo!("evaluate Go semantic diagnostics") // stub-until: P3
 }
+
+pub fn go_unit_test_spec(_unit: &UnitState, _globs: &[String]) -> Option<CompilerSpec> {
+    todo!("build go test spec for unit/app smoke and tiered tests")
+}

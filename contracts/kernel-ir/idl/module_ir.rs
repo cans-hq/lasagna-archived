@@ -80,6 +80,8 @@ pub struct ParsedModule {
     pub layer: Option<LayerKind>,
     pub blake3_hash: [u8; 32],
     pub bpe_tokens: u32,
+    pub has_impl_bodies: bool,
+    pub is_fake_adapter: bool,
     pub exports: Vec<ExportedSymbol>,
     pub raw_imports: Vec<RawImport>,
     pub pragmas: Vec<InlinePragma>,

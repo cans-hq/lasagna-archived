@@ -57,6 +57,8 @@ pub struct ConfiguredRule {
     #[serde(default)]
     pub exclude: Option<String>,
     #[serde(default)]
+    pub non_inheritable: bool,
+    #[serde(default)]
     pub params: serde_json::Value,
 }
 

@@ -98,6 +98,39 @@ pub fn verify_locked_plugins(
     Ok(manifest)
 }
 
+fn evaluate_doctor_row(
+    id: &str,
+    entry: &kernel_ir::idl::workspace::LockfilePluginEntry,
+    sha_ok: bool,
+    actual: &str,
+    abi_version: &str,
+    probes: &[PluginProbeResult],
+) -> (bool, &'static str, String) {
+    let uri_ok = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
+    if !uri_ok {
+        return (false, "MUTABLE_SOURCE_URI", format!("MUTABLE_SOURCE_URI (`{}`)", entry.source));
+    }
+    if !sha_ok {
+        return (false, "LOCKFILE_SHA_MISMATCH", format!("LOCKFILE_SHA_MISMATCH (locked {} != cached {actual})", entry.sha256));
+    }
+    if entry.capabilities.net || entry.capabilities.fs_write.iter().any(|g| g == "**") {
+        return (false, "CAPABILITY_DENIED", "CAPABILITY_DENIED (requested `net: true` or `fs_write: [\"**\"]`)".into());
+    }
+    if let Some(pf) = probes.iter().find(|p| p.id == id && p.rule_id.is_some()) {
+        let msg = pf.diagnostic.clone().unwrap_or_default();
+        return (false, "PLUGIN_SANDBOX_FAULT", msg);
+    }
+    (true, "", format!("abi: {abi_version} · verified"))
+}
+
+fn push_preset_rows(manifest: &LockfileManifest, rows: &mut Vec<PluginHealthRow>) {
+    for (id, entry) in &manifest.presets {
+        let passed = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
+        let diagnostic = if passed { format!("sha256: {} verified", entry.sha256) } else { "MUTABLE_SOURCE_URI".into() };
+        rows.push(PluginHealthRow { id: id.clone(), runtime: "preset".into(), passed, diagnostic });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn doctor_locked_plugins(
     lockfile_path: &Path,
@@ -112,45 +145,13 @@ pub fn doctor_locked_plugins(
 ) -> Result<PluginDoctorReport, RegistryError> {
     let started = Instant::now();
     let manifest = ports.store.read_lockfile(lockfile_path)?;
-    let mut rows = Vec::new();
-    let mut faults = Vec::new();
-    for (id, entry) in &manifest.presets {
-        let passed = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
-        rows.push(PluginHealthRow {
-            id: id.clone(),
-            runtime: "preset".into(),
-            passed,
-            diagnostic: if passed { format!("sha256: {} verified", entry.sha256) } else { "MUTABLE_SOURCE_URI".into() },
-        });
-    }
-    let batch: Vec<_> = manifest
-        .plugins
-        .iter()
-        .map(|(id, e)| (id.clone(), plugin_binary_path(download_dir, id), e.sha256.clone()))
-        .collect();
+    let (mut rows, mut faults) = (Vec::new(), Vec::new());
+    push_preset_rows(&manifest, &mut rows);
+    let batch: Vec<_> = manifest.plugins.iter().map(|(id, e)| (id.clone(), plugin_binary_path(download_dir, id), e.sha256.clone())).collect();
     let verified = ports.store.verify_artifacts_batch(&batch)?;
     for ((id, entry), (_, sha_ok, actual)) in manifest.plugins.iter().zip(verified) {
-        let uri_ok = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
-        let cap_denied = entry.capabilities.net || entry.capabilities.fs_write.iter().any(|g| g == "**");
-        let probe_fail = probes.iter().find(|p| &p.id == id && p.rule_id.is_some());
-        let passed = uri_ok && sha_ok && !cap_denied && probe_fail.is_none();
-        let (rule_id, msg) = if !uri_ok {
-            ("MUTABLE_SOURCE_URI", format!("MUTABLE_SOURCE_URI (`{}`)", entry.source))
-        } else if !sha_ok {
-            ("LOCKFILE_SHA_MISMATCH", format!("LOCKFILE_SHA_MISMATCH (locked {} != cached {actual})", entry.sha256))
-        } else if cap_denied {
-            ("CAPABILITY_DENIED", "CAPABILITY_DENIED (requested `net: true` or `fs_write: [\"**\"]`)".into())
-        } else if let Some(pf) = probe_fail {
-            (pf.rule_id.as_deref().unwrap_or("PLUGIN_SANDBOX_FAULT"), pf.diagnostic.clone().unwrap_or_default())
-        } else {
-            ("", format!("abi: {abi_version} · verified"))
-        };
-        rows.push(PluginHealthRow {
-            id: id.clone(),
-            runtime: entry.runtime.clone().unwrap_or_else(|| "stdio".into()),
-            passed,
-            diagnostic: msg.clone(),
-        });
+        let (passed, rule_id, msg) = evaluate_doctor_row(id, entry, sha_ok, &actual, abi_version, probes);
+        rows.push(PluginHealthRow { id: id.clone(), runtime: entry.runtime.clone().unwrap_or_else(|| "stdio".into()), passed, diagnostic: msg.clone() });
         if !passed {
             faults.push(Diagnostic {
                 rule_id: rule_id.into(),

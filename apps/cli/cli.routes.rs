@@ -66,8 +66,8 @@ enum Commands {
         no_sync: bool,
         #[arg(long)]
         frozen: bool,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
         #[arg(long)]
         all: bool,
         #[arg(long, default_value_t = 1)]
@@ -82,8 +82,8 @@ enum Commands {
         force: bool,
         #[arg(long)]
         reason: Option<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Ctx {
         unit: Option<String>,
@@ -97,8 +97,8 @@ enum Commands {
         budget: bool,
         #[arg(long)]
         cursor: Option<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Promote {
         unit: Option<String>,
@@ -111,8 +111,8 @@ enum Commands {
         sign: bool,
         #[arg(long)]
         sig: Option<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Demote {
         unit: String,
@@ -131,8 +131,8 @@ enum Commands {
         sign: bool,
         #[arg(long)]
         sig: Option<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Init {
         #[arg(long)]
@@ -151,28 +151,28 @@ enum Commands {
         domain: Option<String>,
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Domain {
         args: Vec<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Contract {
         args: Vec<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Preset {
         args: Vec<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Plugin {
         args: Vec<String>,
-        #[arg(long, default_value = "tty")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
     },
     Mcp {
         #[arg(long)]
@@ -219,7 +219,7 @@ fn main() -> ExitCode {
             frozen,
             all,
             units_page,
-            &format,
+            format.as_deref(),
             cli.output.output.as_deref(),
             cli.output.allow_out_of_scope_write,
             cli.pagination.page,
@@ -232,7 +232,7 @@ fn main() -> ExitCode {
             restore.as_deref(),
             force,
             reason.as_deref(),
-            &format,
+            format.as_deref(),
             cli.output.output.as_deref(),
             cli.output.allow_out_of_scope_write,
         ),
@@ -249,7 +249,7 @@ fn main() -> ExitCode {
                 &tier,
                 budget,
                 cursor.as_deref(),
-                &format,
+                format.as_deref(),
                 cli.output.output.as_deref(),
                 cli.output.allow_out_of_scope_write,
             )
@@ -262,7 +262,7 @@ fn main() -> ExitCode {
             dry_run,
             sign,
             sig.as_deref(),
-            &format,
+            format.as_deref(),
             cli.output.output.as_deref(),
             cli.output.allow_out_of_scope_write,
         ),
@@ -276,7 +276,7 @@ fn main() -> ExitCode {
             force,
             sign,
             sig.as_deref(),
-            &format,
+            format.as_deref(),
             cli.output.output.as_deref(),
             cli.output.allow_out_of_scope_write,
         ),
@@ -295,7 +295,7 @@ fn main() -> ExitCode {
                 &args,
                 yes,
                 std::io::stdout().is_terminal(),
-                &format,
+                format.as_deref(),
                 cli.output.output.as_deref(),
                 cli.output.allow_out_of_scope_write,
             )
@@ -306,7 +306,7 @@ fn main() -> ExitCode {
             wiring::run_scaffold_command(
                 Path::new("."),
                 &full,
-                &format,
+                format.as_deref(),
                 cli.output.output.as_deref(),
                 cli.output.allow_out_of_scope_write,
             )
@@ -314,16 +314,16 @@ fn main() -> ExitCode {
         Commands::Contract { args, format } => wiring::run_contract_command(
             Path::new("."),
             &args,
-            &format,
+            format.as_deref(),
             cli.output.output.as_deref(),
             cli.output.allow_out_of_scope_write,
         ),
         Commands::Preset { args, format } => {
             let mut full = vec!["preset".into()];
             full.extend(args);
-            wiring::run_scaffold_command(Path::new("."), &full, &format, cli.output.output.as_deref(), cli.output.allow_out_of_scope_write)
+            wiring::run_scaffold_command(Path::new("."), &full, format.as_deref(), cli.output.output.as_deref(), cli.output.allow_out_of_scope_write)
         }
-        Commands::Plugin { args, format } => wiring::run_plugin_command(Path::new("."), &args, &format, cli.output.output.as_deref(), cli.output.allow_out_of_scope_write),
+        Commands::Plugin { args, format } => wiring::run_plugin_command(Path::new("."), &args, format.as_deref(), cli.output.output.as_deref(), cli.output.allow_out_of_scope_write),
         Commands::Mcp { stdio, sse } => {
             if cli.output.output.is_some() || cli.pagination.page != 1 || cli.pagination.limit.is_some() {
                 eprintln!("parse error: report/pagination flags are rejected on `lasagna mcp`");

@@ -13,3 +13,7 @@ pub fn pytest_contract_spec(_contract: &ContractState) -> Option<CompilerSpec> {
 pub fn eval_python_semantics(_input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     todo!("evaluate Python semantic diagnostics") // stub-until: P3
 }
+
+pub fn pytest_unit_test_spec(_unit: &UnitState, _globs: &[String]) -> Option<CompilerSpec> {
+    todo!("build pytest spec for unit/app smoke and tiered tests")
+}

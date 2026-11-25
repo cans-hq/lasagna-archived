@@ -6,7 +6,9 @@ use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, PluginErr, ScopeVerifyHook};
 
 use crate::flow::run_check::PipelinePorts;
-use crate::ports::workspace_io::{CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort};
+use crate::ports::workspace_io::{
+    CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
+};
 
 pub struct FakeWorkspaceReader {
     pub snapshot: WorkspaceSnapshot,
@@ -34,11 +36,11 @@ pub struct FakeDelegateRunner {
 }
 
 impl DelegateRunnerPort for FakeDelegateRunner {
-    fn run_compilers_batch(&self, _specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
+    fn run_compilers_batch(&self, _specs: &[CompilerSpec], _max_workers: usize) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
         todo!("fake run compiler batch")
     }
 
-    fn run_tests_batch(&self, _specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
+    fn run_tests_batch(&self, _specs: &[CompilerSpec], _max_workers: usize) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
         todo!("fake run test batch")
     }
 }
@@ -92,10 +94,25 @@ pub fn fake_pipeline_ports<'a>(
     reader: &'a FakeWorkspaceReader,
     runner: &'a FakeDelegateRunner,
     cst_pool: Option<&'a FakeCstPool>,
+    writer: Option<&'a FakeWorkspaceWriter>,
 ) -> PipelinePorts<'a> {
     PipelinePorts {
         reader,
         runner,
         cst_pool: cst_pool.map(|p| p as &dyn CstPoolPort),
+        writer: writer.map(|w| w as &dyn WorkspaceWriterPort),
+    }
+}
+
+#[derive(Default)]
+pub struct FakeWorkspaceWriter;
+
+impl WorkspaceWriterPort for FakeWorkspaceWriter {
+    fn write_repo_map(&self, _root: &Path, _content: &str, _strict: bool) -> Result<(), WorkspaceIoError> {
+        todo!("fake write REPO_MAP.md")
+    }
+
+    fn write_baseline(&self, _root: &Path, _baseline: &BaselineFile) -> Result<(), WorkspaceIoError> {
+        todo!("fake write baseline.json")
     }
 }

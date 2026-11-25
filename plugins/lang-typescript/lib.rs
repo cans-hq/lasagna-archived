@@ -42,4 +42,8 @@ impl LanguagePlugin for LangTypeScriptPlugin {
     fn behavioral_test_cmd(&self, _contract: &ContractState) -> Option<CompilerSpec> {
         todo!("build vitest contract test spec")
     }
+
+    fn unit_test_cmd(&self, unit: &UnitState, globs: &[String]) -> Option<CompilerSpec> {
+        core::delegate::vitest_unit_test_spec(unit, globs)
+    }
 }

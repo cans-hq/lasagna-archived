@@ -6,7 +6,7 @@ use kernel_ir::idl::lifecycle::{ApprovalPolicy, LifecycleSchema, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
 use kernel_ir::idl::telemetry::{
     CascadeImpactRow, CodegenReport, CommitLedgerEntry, ContextPackReport, ContractDiffReport, Diagnostic,
-    ExecutionScope, GateCheckItem, MutabilityShift, TelemetrySink, UnitScopeSpec,
+    ExecutionScope, GateCheckItem, MutabilityShift, PipelineLayer, TelemetrySink, UnitScopeSpec,
 };
 use kernel_ir::idl::workspace::{
     ContractId, ContractState, DomainId, DomainManifest, LayerKind, UnitId, UnitState,
@@ -61,9 +61,11 @@ pub trait LanguagePlugin: Send + Sync {
     fn semantic_analyzer_cmd(&self, unit: &UnitState) -> Option<CompilerSpec>;
     fn evaluate_semantics(&self, input: &SemanticEvalInput<'_>) -> Vec<Diagnostic>;
     fn behavioral_test_cmd(&self, contract: &ContractState) -> Option<CompilerSpec>;
+    fn unit_test_cmd(&self, unit: &UnitState, globs: &[String]) -> Option<CompilerSpec>;
 }
 
 pub trait RulePlugin: Send + Sync {
+    fn target_layer(&self) -> PipelineLayer;
     fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic>;
 }
 

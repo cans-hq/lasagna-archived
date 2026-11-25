@@ -3,8 +3,9 @@ use std::time::Instant;
 
 use kernel_ir::idl::lifecycle::PhaseSpec;
 use kernel_ir::idl::telemetry::{
-    Diagnostic, ExecutionScope, QuarantineEntry, QuarantineManifest, SweepArtifactRow, SweepReport,
-    SweepViolationKind, UnitScopeSpec,
+    ActorIdentity, ArtifactRef, AuditCategory, AuditEvent, AuditOutcome, Diagnostic,
+    ExecutionScope, QuarantineEntry, QuarantineManifest, RepoContext, SweepArtifactRow,
+    SweepReport, SweepViolationKind, TelemetrySink, UnitScopeSpec,
 };
 use plugin_abi::idl::hooks::{DemotionPlan, TransitionPlan};
 
@@ -152,15 +153,16 @@ pub fn run_sweep_batch(
     ports: &ContainmentPorts<'_>,
 ) -> Result<QuarantineManifest, ContainmentError> {
     ports.worktree.acquire_lock(lock_path)?;
-    let targets = if candidates.is_empty() {
-        let dirty = ports.worktree.dirty_files(root)?;
-        plan_sweep_targets(&dirty, scope, auto_purge_patterns).quarantine_targets
+    let res = if candidates.is_empty() {
+        ports.worktree.dirty_files(root).and_then(|dirty| {
+            let t = plan_sweep_targets(&dirty, scope, auto_purge_patterns).quarantine_targets;
+            ports.worktree.move_to_quarantine(root, &t, quarantine_dir)
+        })
     } else {
-        candidates.to_vec()
+        ports.worktree.move_to_quarantine(root, candidates, quarantine_dir)
     };
-    let result = ports.worktree.move_to_quarantine(root, &targets, quarantine_dir);
-    ports.worktree.release_lock(lock_path)?;
-    Ok(result?)
+    let _ = ports.worktree.release_lock(lock_path);
+    Ok(res?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -173,6 +175,9 @@ pub fn run_sweep_report(
     restore_id: Option<&str>,
     trace_id: [u8; 16],
     ports: &ContainmentPorts<'_>,
+    force: bool,
+    reason: Option<&str>,
+    telemetry: Option<&dyn TelemetrySink>,
 ) -> Result<SweepReport, ContainmentError> {
     let started = Instant::now();
     let base_sha = ports.worktree.head_sha(root)?;
@@ -189,6 +194,7 @@ pub fn run_sweep_report(
     let total_bytes: u64 = manifest.entries.iter().map(|e| e.bytes).sum();
     let tamper_detected = rows.iter().any(|r| r.violation == SweepViolationKind::HardLockTamper);
     let exit_code = if tamper_detected { 6 } else { 0 };
+    emit_sweep_audit(telemetry, trace_id, &base_sha, exit_code, force, reason, &manifest.entries);
     Ok(SweepReport {
         trace_id,
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -205,6 +211,40 @@ pub fn run_sweep_report(
         exit_code,
         next_actions: Vec::new(),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_sweep_audit(
+    telemetry: Option<&dyn TelemetrySink>,
+    trace_id: [u8; 16],
+    head_sha: &str,
+    exit_code: u8,
+    forced: bool,
+    reason: Option<&str>,
+    entries: &[QuarantineEntry],
+) {
+    let Some(sink) = telemetry else { return };
+    let artifacts = entries
+        .iter()
+        .map(|e| ArtifactRef { path: e.original_path.clone(), pre_blake3: Some(e.pre_blake3), post_blake3: None })
+        .collect();
+    sink.record_audit(AuditEvent {
+        event_id: [0u8; 16],
+        timestamp_utc_ns: 0,
+        trace_id,
+        span_id: [0u8; 8],
+        actor: ActorIdentity { key_fingerprint: None },
+        repo_state: RepoContext { repo_id: String::new(), branch: String::new(), head_sha: head_sha.into(), worktree: String::new(), lock_hash: [0u8; 32] },
+        category: AuditCategory::ContainmentViolation,
+        outcome: if exit_code == 6 { AuditOutcome::Deny } else { AuditOutcome::Revert },
+        exit_code,
+        forced,
+        reason: reason.map(String::from),
+        target_domain: None,
+        transition: None,
+        supply_chain: None,
+        artifacts,
+    });
 }
 
 fn classify_entry_kind(reason: &str) -> SweepViolationKind {

@@ -20,8 +20,8 @@ pub trait WorkspaceReaderPort: Send + Sync {
 }
 
 pub trait DelegateRunnerPort: Send + Sync {
-    fn run_compilers_batch(&self, specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, WorkspaceIoError>;
-    fn run_tests_batch(&self, specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, WorkspaceIoError>;
+    fn run_compilers_batch(&self, specs: &[CompilerSpec], max_workers: usize) -> Result<Vec<Diagnostic>, WorkspaceIoError>;
+    fn run_tests_batch(&self, specs: &[CompilerSpec], max_workers: usize) -> Result<Vec<Diagnostic>, WorkspaceIoError>;
 }
 
 pub trait CstPoolPort: Send + Sync {
@@ -31,4 +31,9 @@ pub trait CstPoolPort: Send + Sync {
         grammars: &[LanguageGrammar],
         cache: Option<&dyn ModuleCacheHook>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError>;
+}
+
+pub trait WorkspaceWriterPort: Send + Sync {
+    fn write_repo_map(&self, root: &Path, content: &str, strict: bool) -> Result<(), WorkspaceIoError>;
+    fn write_baseline(&self, root: &Path, baseline: &BaselineFile) -> Result<(), WorkspaceIoError>;
 }

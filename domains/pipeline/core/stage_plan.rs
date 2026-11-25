@@ -6,7 +6,7 @@ use kernel_ir::idl::telemetry::{
     CheckOptions, CheckReport, Diagnostic, DiagnosticPage, ExecutionScope, LayerStatus,
     PipelineLayer, UnitScopeSpec,
 };
-use kernel_ir::idl::workspace::{BaselineFile, UnitId, UnitState, WorkspaceSnapshot};
+use kernel_ir::idl::workspace::{BaselineFile, ContractId, UnitId, UnitState, WorkspaceSnapshot};
 
 pub fn compute_affected_units(_snap: &WorkspaceSnapshot, _dirty: &[String]) -> Vec<String> {
     todo!("reverse topological closure on DomainGraph") // stub-until: P3
@@ -41,6 +41,30 @@ pub fn unit_scope_specs(_snap: &WorkspaceSnapshot) -> Vec<UnitScopeSpec> {
 
 pub fn phase_rule_config(_snap: &WorkspaceSnapshot, _graph: &DomainGraph, _phase: &PhaseId) -> serde_json::Value {
     todo!("serialize phase-scoped rule evaluation config")
+}
+
+pub fn global_rule_config(_snap: &WorkspaceSnapshot, _graph: &DomainGraph) -> serde_json::Value {
+    todo!("serialize workspace snapshot, per-unit phase rules, and graph for single-batch rule eval")
+}
+
+pub fn resolve_max_workers(_spec: &str) -> usize {
+    todo!("parse l4_l5_max_workers (integer or num_cpus/2) bounded >= 1")
+}
+
+pub fn extract_published_contracts(_snap: &WorkspaceSnapshot) -> BTreeSet<ContractId> {
+    todo!("collect ContractIds where published_anchor is Some")
+}
+
+pub fn unit_test_globs(_snap: &WorkspaceSnapshot, _unit: &UnitState) -> Vec<String> {
+    todo!("resolve active PhaseSpec.ci_plan.test_globs for unit")
+}
+
+pub fn build_repo_map_markdown(_snap: &WorkspaceSnapshot) -> String {
+    todo!("render deterministic REPO_MAP.md from WorkspaceSnapshot")
+}
+
+pub fn prune_resolved_baseline(_baseline: &BaselineFile, _diags: &[Diagnostic]) -> BaselineFile {
+    todo!("prune baseline entries no longer matching active diagnostics")
 }
 
 pub fn apply_baseline_ratchet(

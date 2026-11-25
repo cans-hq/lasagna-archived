@@ -13,3 +13,7 @@ pub fn vitest_contract_spec(_contract: &ContractState) -> Option<CompilerSpec> {
 pub fn eval_ts_semantics(_input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     todo!("evaluate TS semantic diagnostics") // stub-until: P3
 }
+
+pub fn vitest_unit_test_spec(_unit: &UnitState, _globs: &[String]) -> Option<CompilerSpec> {
+    todo!("build vitest/playwright spec for unit/app smoke and tiered tests")
+}

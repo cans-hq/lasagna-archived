@@ -1,10 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
-use kernel_ir::idl::telemetry::Diagnostic;
-use kernel_ir::idl::workspace::WorkspaceSnapshot;
+use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer};
+use kernel_ir::idl::workspace::{UnitId, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{HookBundle, LanguageGrammar, LifecycleEvalInput, SemanticEvalInput};
+use crate::core::stage_plan::{extract_published_contracts, global_rule_config, unit_stage_enabled};
 
 pub fn collect_grammars(hooks: &HookBundle<'_>) -> Vec<LanguageGrammar> {
     hooks.languages.iter().map(|l| l.grammar()).collect()
@@ -22,15 +23,24 @@ pub fn resolve_all_imports(
         .collect()
 }
 
+fn is_l1_l2(layer: PipelineLayer) -> bool {
+    matches!(layer, PipelineLayer::L1 | PipelineLayer::L2)
+}
+
 pub fn eval_rules_batch(
     hooks: &HookBundle<'_>,
     modules: &[ParsedModule],
     graph: &DomainGraph,
     snap: &WorkspaceSnapshot,
-    phase: &PhaseId,
+    l1_l2_only: bool,
 ) -> Vec<Diagnostic> {
-    let cfg = crate::core::stage_plan::phase_rule_config(snap, graph, phase);
-    hooks.rules.iter().flat_map(|r| r.evaluate(modules, &cfg)).collect()
+    let cfg = global_rule_config(snap, graph);
+    hooks
+        .rules
+        .iter()
+        .filter(|r| is_l1_l2(r.target_layer()) == l1_l2_only)
+        .flat_map(|r| r.evaluate(modules, &cfg))
+        .collect()
 }
 
 pub fn eval_lifecycle(
@@ -52,10 +62,14 @@ pub fn eval_semantics_all(
     graph: &DomainGraph,
     compiler_diags: &[Diagnostic],
     snap: &WorkspaceSnapshot,
+    affected_units: Option<&BTreeSet<UnitId>>,
 ) -> Vec<Diagnostic> {
-    let published = Default::default();
+    let published = extract_published_contracts(snap);
     let mut diags = Vec::new();
-    for unit in snap.units.values() {
+    for (uid, unit) in &snap.units {
+        if affected_units.is_some_and(|a| !a.contains(uid)) || !unit_stage_enabled(snap, unit, 4) {
+            continue;
+        }
         let input = SemanticEvalInput {
             unit,
             modules,

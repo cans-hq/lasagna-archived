@@ -42,4 +42,8 @@ impl LanguagePlugin for LangGoPlugin {
     fn behavioral_test_cmd(&self, _contract: &ContractState) -> Option<CompilerSpec> {
         todo!("build go contract test spec")
     }
+
+    fn unit_test_cmd(&self, unit: &UnitState, globs: &[String]) -> Option<CompilerSpec> {
+        core::delegate::go_unit_test_spec(unit, globs)
+    }
 }
