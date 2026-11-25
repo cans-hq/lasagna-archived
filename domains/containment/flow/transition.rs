@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kernel_ir::idl::lifecycle::{ApprovalPolicy, PhaseId};
+use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::telemetry::{
     ActorIdentity, ArtifactRef, AuditCategory, AuditEvent, AuditOutcome, RepoContext,
@@ -20,6 +21,16 @@ use crate::ports::git_containment::WorktreePort;
 pub struct PromoteOutcome {
     pub plan: TransitionPlan,
     pub signer: Option<String>,
+}
+
+fn phase_rank(snap: &WorkspaceSnapshot, id: &PhaseId) -> Option<u32> {
+    snap.lifecycle_schema.phases.iter().find(|p| &p.id == id).map(|p| p.rank)
+}
+
+fn phase_approval(snap: &WorkspaceSnapshot, id: &PhaseId) -> kernel_ir::idl::lifecycle::ApprovalPolicy {
+    snap.lifecycle_schema.phases.iter().find(|p| &p.id == id)
+        .map(|p| p.approval)
+        .unwrap_or(kernel_ir::idl::lifecycle::ApprovalPolicy::Signed)
 }
 
 fn verify_sig_or_deny(
@@ -93,19 +104,26 @@ pub fn execute_promote_wave(
     telemetry: Option<&dyn TelemetrySink>,
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<Vec<PromoteOutcome>, ContainmentError> {
+    let target_rank = phase_rank(snap, target).unwrap_or(u32::MAX);
     let mut planned = Vec::new();
     let mut outcomes = Vec::new();
     for unit in snap.units.values() {
-        if &unit.manifest.phase == target { continue; }
+        if phase_rank(snap, &unit.manifest.phase).is_some_and(|r| r >= target_rank) { continue; }
         let plan = lifecycle.plan_promote(unit, target, opts, graph, snap).map_err(|b| ContainmentError::PromoteGateBlocked {
             plan: Box::new(b.plan), blockers: b.blockers, exit_code: b.exit_code,
         })?;
-        let signer = if plan.requires_signature && !opts.dry_run {
-            Some(verify_sig_or_deny(root, sign_requested, sig_path, &unit.manifest.id.0, snap, ports)
-                .map_err(|reason| ContainmentError::PromoteSignatureDenied { plan: Box::new(plan.clone()), reason })?)
-        } else { None };
-        outcomes.push(PromoteOutcome { plan: plan.clone(), signer });
         planned.push((unit, plan));
+    }
+    let wave_signer = if !opts.dry_run {
+        if let Some((_, first_sig_plan)) = planned.iter().find(|(_, p)| p.requires_signature) {
+            let label = format!("wave:{}", target.0);
+            Some(verify_sig_or_deny(root, sign_requested, sig_path, &label, snap, ports)
+                .map_err(|reason| ContainmentError::PromoteSignatureDenied { plan: Box::new(first_sig_plan.clone()), reason })?)
+        } else { None }
+    } else { None };
+    for (_, plan) in &planned {
+        let signer = if plan.requires_signature { wave_signer.clone() } else { None };
+        outcomes.push(PromoteOutcome { plan: plan.clone(), signer });
     }
     if !opts.dry_run && !planned.is_empty() {
         commit_promote_wave(root, lock_path, target, &planned, lifecycle, snap, ports, telemetry, sync)?;
@@ -120,16 +138,35 @@ fn commit_promote_wave(
     telemetry: Option<&dyn TelemetrySink>, sync: Option<&dyn SyncPlugin>,
 ) -> Result<(), ContainmentError> {
     ports.worktree.acquire_lock(lock_path)?;
-    let sha = ports.worktree.head_sha(root).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
-    let updates: Vec<_> = planned.iter().flat_map(|(u, _)| lifecycle.build_transition_manifests(u, target, &sha, &[], false, snap)).collect();
-    ports.signer.write_manifests_batch(&updates).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
-    if let Some(sp) = sync {
-        if let Err(e) = sync_repo_harnesses(root, snap, None, sp, ports.worktree) {
-            let _ = ports.worktree.release_lock(lock_path);
-            return Err(e);
+    let res: Result<(), ContainmentError> = (|| {
+        let sha = ports.worktree.head_sha(root)?;
+        let updates: Vec<_> = planned.iter().flat_map(|(u, _)| lifecycle.build_transition_manifests(u, target, &sha, &[], false, snap)).collect();
+        ports.signer.write_manifests_batch(&updates)?;
+        let post = (|| -> Result<(), ContainmentError> {
+            if let Some(sp) = sync {
+                let overrides: BTreeMap<_, _> = planned.iter()
+                    .map(|(u, _)| (u.manifest.id.clone(), target.clone()))
+                    .collect();
+                sync_repo_harnesses(root, snap, &overrides, sp, ports.worktree)?;
+            }
+            for (_, plan) in planned {
+                lifecycle.on_transitioned(TransitionEvent {
+                    unit: plan.unit.clone(), from_phase: plan.from_phase.clone(),
+                    to_phase: plan.to_phase.clone(), anchor_sha: sha.clone(),
+                }).map_err(|e| ContainmentError::GitFault(e.message))?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = post {
+            let rollback: Vec<_> = updates.iter().filter_map(|(p, _)| snap.units.values().find(|u| u.root_dir.join("manifest.yaml") == *p).map(|u| (p.clone(), u.manifest.clone()))).collect();
+            ports.signer.write_manifests_batch(&rollback)?;
+            return Err(err);
         }
-    }
-    let _ = ports.worktree.release_lock(lock_path);
+        Ok(())
+    })();
+    let lock_res = ports.worktree.release_lock(lock_path);
+    res?;
+    lock_res?;
     for (unit, plan) in planned {
         emit_transition_audit(telemetry, TransitionKind::Promote, unit, &plan.from_phase, &plan.to_phase, Vec::new(), None, None, None, false, None);
     }
@@ -150,16 +187,20 @@ fn commit_promote(
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<(), ContainmentError> {
     ports.worktree.acquire_lock(lock_path)?;
-    let sha = ports.worktree.head_sha(root).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
-    let updates = lifecycle.build_transition_manifests(unit, target, &sha, &[], false, snap);
-    ports.signer.write_manifests_batch(&updates).inspect_err(|_| { let _ = ports.worktree.release_lock(lock_path); })?;
-    if let Err(err) = finish_promote_post_write(root, snap, unit, target, plan, &sha, lifecycle, ports.worktree, sync) {
-        let rollback: Vec<_> = updates.iter().filter_map(|(p, _)| snap.units.values().find(|u| u.root_dir.join("manifest.yaml") == *p).map(|u| (p.clone(), u.manifest.clone()))).collect();
-        let _ = ports.signer.write_manifests_batch(&rollback);
-        let _ = ports.worktree.release_lock(lock_path);
-        return Err(err);
-    }
-    let _ = ports.worktree.release_lock(lock_path);
+    let res: Result<(), ContainmentError> = (|| {
+        let sha = ports.worktree.head_sha(root)?;
+        let updates = lifecycle.build_transition_manifests(unit, target, &sha, &[], false, snap);
+        ports.signer.write_manifests_batch(&updates)?;
+        if let Err(err) = finish_promote_post_write(root, snap, unit, target, plan, &sha, lifecycle, ports.worktree, sync) {
+            let rollback: Vec<_> = updates.iter().filter_map(|(p, _)| snap.units.values().find(|u| u.root_dir.join("manifest.yaml") == *p).map(|u| (p.clone(), u.manifest.clone()))).collect();
+            ports.signer.write_manifests_batch(&rollback)?;
+            return Err(err);
+        }
+        Ok(())
+    })();
+    let lock_res = ports.worktree.release_lock(lock_path);
+    res?;
+    lock_res?;
     emit_transition_audit(telemetry, TransitionKind::Promote, unit, &plan.from_phase, &plan.to_phase, Vec::new(), None, None, None, false, None);
     Ok(())
 }
@@ -177,7 +218,9 @@ fn finish_promote_post_write(
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<(), ContainmentError> {
     if let Some(sp) = sync {
-        sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, worktree)?;
+        let mut overrides = BTreeMap::new();
+        overrides.insert(unit.manifest.id.clone(), target.clone());
+        sync_repo_harnesses(root, snap, &overrides, sp, worktree)?;
     }
     lifecycle
         .on_transitioned(TransitionEvent {
@@ -196,8 +239,6 @@ pub fn execute_demote(
     unit: &UnitState,
     target: &PhaseId,
     opts: &DemoteOpts,
-    current_approval: ApprovalPolicy,
-    target_approval: ApprovalPolicy,
     sign_requested: bool,
     sig_path: Option<&Path>,
     lifecycle: &dyn LifecyclePlugin,
@@ -214,8 +255,10 @@ pub fn execute_demote(
             blockers: b.blockers,
             exit_code: b.exit_code,
         })?;
+    let current_approval = phase_approval(snap, &unit.manifest.phase);
+    let target_approval = phase_approval(snap, target);
     let needs_sig = plan.requires_signature
-        || required_demote_approval(current_approval, target_approval) == ApprovalPolicy::Signed;
+        || required_demote_approval(current_approval, target_approval) == kernel_ir::idl::lifecycle::ApprovalPolicy::Signed;
     let signer = if needs_sig {
         Some(verify_sig_or_deny(root, sign_requested, sig_path, &unit.manifest.id.0, snap, ports)
             .map_err(|reason| ContainmentError::DemoteSignatureDenied {
@@ -226,14 +269,10 @@ pub fn execute_demote(
         None
     };
     ports.worktree.acquire_lock(lock_path)?;
-    let (kind, pre_hash, cascade) = match run_demote_locked(root, lock_path, unit, target, opts, &plan, lifecycle, snap, ports, sync) {
-        Ok(res) => res,
-        Err(e) => {
-            let _ = ports.worktree.release_lock(lock_path);
-            return Err(e);
-        }
-    };
-    let _ = ports.worktree.release_lock(lock_path);
+    let res = run_demote_locked(root, unit, target, opts, &plan, lifecycle, snap, ports, sync);
+    let lock_res = ports.worktree.release_lock(lock_path);
+    let (kind, pre_hash, cascade) = res?;
+    lock_res?;
     emit_transition_audit(
         telemetry, kind, unit, &plan.from_phase, &plan.to_phase, plan.cascaded_domains.clone(),
         plan.restore_anchor_sha.clone(), pre_hash, Some(opts.reason.clone()), opts.forced, signer,
@@ -244,7 +283,6 @@ pub fn execute_demote(
 #[allow(clippy::too_many_arguments)]
 fn run_demote_locked(
     root: &Path,
-    lock_path: &Path,
     unit: &UnitState,
     target: &PhaseId,
     opts: &DemoteOpts,
@@ -256,7 +294,7 @@ fn run_demote_locked(
 ) -> Result<(TransitionKind, Option<[u8; 32]>, bool), ContainmentError> {
     let (kind, pre_hash, cascade) = match opts.mode {
         DemoteMode::Restore => {
-            let hash = execute_restore_checkout(root, unit, opts, plan, ports.worktree, lock_path)?;
+            let hash = execute_restore_checkout(root, unit, opts, plan, ports.worktree)?;
             (TransitionKind::DemoteRestore, hash, false)
         }
         DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade),
@@ -265,7 +303,14 @@ fn run_demote_locked(
     let updates = lifecycle.build_transition_manifests(unit, target, &sha, &plan.cascaded_domains, cascade, snap);
     ports.signer.write_manifests_batch(&updates)?;
     if let Some(sp) = sync {
-        sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, ports.worktree)?;
+        let mut overrides = BTreeMap::new();
+        overrides.insert(unit.manifest.id.clone(), target.clone());
+        if cascade {
+            for dep in &plan.cascaded_domains {
+                overrides.insert(dep.clone(), target.clone());
+            }
+        }
+        sync_repo_harnesses(root, snap, &overrides, sp, ports.worktree)?;
     }
     lifecycle.on_transitioned(TransitionEvent {
         unit: plan.unit.clone(),
@@ -280,7 +325,7 @@ fn run_demote_locked(
 fn sync_repo_harnesses(
     root: &Path,
     snap: &WorkspaceSnapshot,
-    override_unit: Option<(&kernel_ir::idl::workspace::DomainId, &PhaseId)>,
+    overrides: &BTreeMap<kernel_ir::idl::workspace::DomainId, PhaseId>,
     sync: &dyn SyncPlugin,
     worktree: &dyn WorktreePort,
 ) -> Result<(), ContainmentError> {
@@ -288,10 +333,7 @@ fn sync_repo_harnesses(
         .units
         .values()
         .map(|u| {
-            let phase = match override_unit {
-                Some((id, next)) if id == &u.manifest.id => next.clone(),
-                _ => u.manifest.phase.clone(),
-            };
+            let phase = overrides.get(&u.manifest.id).cloned().unwrap_or_else(|| u.manifest.phase.clone());
             RepoMapUnitEntry {
                 unit: UnitId(u.manifest.id.0.clone()),
                 phase,
@@ -310,10 +352,8 @@ fn execute_restore_checkout(
     opts: &DemoteOpts,
     plan: &DemotionPlan,
     worktree: &dyn WorktreePort,
-    lock: &Path,
 ) -> Result<Option<[u8; 32]>, ContainmentError> {
     if !opts.forced && !worktree.is_clean(root)? {
-        worktree.release_lock(lock)?;
         return Err(ContainmentError::DirtyTreeRequiresForce);
     }
     let Some(sha) = &plan.restore_anchor_sha else {

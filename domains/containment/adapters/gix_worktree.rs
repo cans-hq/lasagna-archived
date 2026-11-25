@@ -4,7 +4,6 @@ use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, QuarantineManifest, 
 use kernel_ir::idl::workspace::DomainManifest;
 use plugin_abi::idl::hooks::{PluginErr, ScopeVerifyHook};
 
-use crate::flow::guard_scope::ContainmentPorts;
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 
 #[derive(Debug, Default)]
@@ -121,11 +120,4 @@ impl ScopeVerifyHook for GixScopeHook {
     fn head_metadata(&self, _root: &Path) -> Result<(String, String), PluginErr> {
         todo!("read HEAD metadata via gix worktree adapter")
     }
-}
-
-pub fn gix_containment_ports<'a>(
-    worktree: &'a GixWorktreeAdapter,
-    signer: &'a SshSignerAdapter,
-) -> ContainmentPorts<'a> {
-    ContainmentPorts { worktree, signer }
 }

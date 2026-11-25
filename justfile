@@ -49,7 +49,7 @@ bootstrap-verify:
         grep -q "## Negative Invariants" "$u/AGENT.md" || { echo "FAIL: missing Negative Invariants in $u/AGENT.md"; exit 1; }; \
         words=$(wc -w < "$u/AGENT.md"); test "$words" -le 450 || { echo "FAIL: $u/AGENT.md likely >600 BPE ($words words)"; exit 1; }; \
     done
-    @for u in contracts/* infra/*; do \
+    @for u in contracts/* packages/* infra/*; do \
         ! test -f "$u/AGENT.md" || { echo "FAIL: $u forbids AGENT.md"; exit 1; }; \
     done
     @if grep -rnE '(^|\s)[&*][a-zA-Z0-9_-]+' lasagna.yaml lasagna.lock contracts/*/manifest.yaml domains/*/manifest.yaml plugins/*/manifest.yaml apps/*/manifest.yaml platform/*/manifest.yaml frontend/*/manifest.yaml infra/*/manifest.yaml; then \

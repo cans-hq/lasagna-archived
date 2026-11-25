@@ -12,14 +12,16 @@ use crate::ports::TsWorkspacePort;
 pub fn grammar() -> LanguageGrammar {
     let scm = include_str!("assets/typescript.scm");
     let mut queries_scm = BTreeMap::new();
-    for key in ["exports", "imports", "stubs", "sql_tables", "tests", "purity", "flow_math", "loop_io", "primitives", "slop", "stems"] {
+    for key in ["imports", "exports"] {
         queries_scm.insert(key.into(), scm.into());
     }
     LanguageGrammar { language_id: "typescript".into(), grammar_source: GrammarSource::BuiltIn, queries_scm }
 }
 
 pub fn resolve_imports(root: &Path, modules: &[ParsedModule], port: &dyn TsWorkspacePort) -> Vec<ImportEdge> {
-    let cfgs = port.read_tsconfigs(root).unwrap_or_default();
+    let Ok(cfgs) = port.read_tsconfigs(root) else {
+        return Vec::new();
+    };
     resolver::resolve_tsconfig_imports(&cfgs, modules)
 }
 
@@ -27,8 +29,8 @@ pub fn compiler_cmd(unit: &UnitState, port: &dyn TsWorkspacePort) -> Option<Comp
     port.has_tsconfig(&unit.root_dir).then(|| delegate::tsc_spec(unit)).flatten()
 }
 
-pub fn semantic_analyzer_cmd(unit: &UnitState, port: &dyn TsWorkspacePort) -> Option<CompilerSpec> {
-    port.has_tsconfig(&unit.root_dir).then(|| delegate::tsc_spec(unit)).flatten()
+pub fn semantic_analyzer_cmd(_unit: &UnitState, _port: &dyn TsWorkspacePort) -> Option<CompilerSpec> {
+    None
 }
 
 pub fn evaluate_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {

@@ -23,5 +23,5 @@ impl ContractDiffHook for RuleDagPurityPlugin {
 
 impl RulePlugin for RuleDagPurityPlugin {
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate(batch, cfg) }
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate_batch(batch, cfg) }
 }

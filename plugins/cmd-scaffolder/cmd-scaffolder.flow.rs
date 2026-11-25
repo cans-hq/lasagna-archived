@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use kernel_ir::idl::telemetry::ExecutionScope;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use plugin_abi::idl::hooks::{CommandSpec, ExitCode, ReportSink};
@@ -27,16 +25,30 @@ pub fn run_scaffold(
     let Some(snap) = snapshot else { return ExitCode(7) };
     if args.first().map(String::as_str) == Some("init") {
         if port.acquire_lock(&snap.repo_root).is_err() { return ExitCode(7); }
-        if let Ok(report) = repo_map::build_init_report(args, snap) {
-            if let (Some(sink), Ok(bytes)) = (report_sink, serde_json::to_vec(&report)) {
-                let _ = sink.write_report(&bytes);
+        let code = match repo_map::build_init_report(args, snap) {
+            Ok(report) => {
+                if let Some(sink) = report_sink {
+                    match serde_json::to_vec(&report) {
+                        Ok(bytes) if sink.write_report(&bytes).is_ok() => {}
+                        _ => {
+                            port.release_lock(&snap.repo_root);
+                            return ExitCode(7);
+                        }
+                    }
+                }
+                if report.aborted { ExitCode(1) } else { ExitCode(0) }
             }
-            port.release_lock(&snap.repo_root);
-            return if report.aborted { ExitCode(1) } else { ExitCode(0) };
-        }
+            Err(_) => ExitCode(1),
+        };
         port.release_lock(&snap.repo_root);
-        return ExitCode(1);
+        return code;
     }
-    let _ = port.stage_and_commit(Path::new(&snap.repo_root), &[]);
-    repo_map::execute_scaffold(args, snap)
+    let writes = match repo_map::plan_scaffold(args, snap) {
+        Ok(w) => w,
+        Err(code) => return code,
+    };
+    if port.acquire_lock(&snap.repo_root).is_err() { return ExitCode(7); }
+    let res = port.stage_and_commit(&snap.repo_root, &writes);
+    port.release_lock(&snap.repo_root);
+    if res.is_err() { ExitCode(7) } else { ExitCode(0) }
 }

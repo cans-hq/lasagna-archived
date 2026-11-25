@@ -1,11 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, PluginErr, ScopeVerifyHook};
 
-use crate::flow::run_check::PipelinePorts;
 use crate::ports::workspace_io::{
     CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
 };
@@ -90,20 +89,6 @@ impl ScopeVerifyHook for FakeScopeVerify {
     }
 }
 
-pub fn fake_pipeline_ports<'a>(
-    reader: &'a FakeWorkspaceReader,
-    runner: &'a FakeDelegateRunner,
-    cst_pool: Option<&'a FakeCstPool>,
-    writer: Option<&'a FakeWorkspaceWriter>,
-) -> PipelinePorts<'a> {
-    PipelinePorts {
-        reader,
-        runner,
-        cst_pool: cst_pool.map(|p| p as &dyn CstPoolPort),
-        writer: writer.map(|w| w as &dyn WorkspaceWriterPort),
-    }
-}
-
 #[derive(Default)]
 pub struct FakeWorkspaceWriter;
 
@@ -114,5 +99,9 @@ impl WorkspaceWriterPort for FakeWorkspaceWriter {
 
     fn write_baseline(&self, _root: &Path, _baseline: &BaselineFile) -> Result<(), WorkspaceIoError> {
         todo!("fake write baseline.json")
+    }
+
+    fn write_harnesses(&self, _updates: &[(PathBuf, String)]) -> Result<(), WorkspaceIoError> {
+        todo!("fake write harness fences")
     }
 }

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use kernel_ir::idl::telemetry::InitReport;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use plugin_abi::idl::hooks::{ExitCode, PluginErr};
@@ -10,6 +12,6 @@ pub fn build_init_report(_args: &[String], _snapshot: &WorkspaceSnapshot) -> Res
     todo!("run transactional 2PC init sequence and produce InitReport") // stub-until: P3
 }
 
-pub fn execute_scaffold(_args: &[String], _snapshot: &WorkspaceSnapshot) -> ExitCode {
-    todo!("dispatch init/domain/contract scaffolding") // stub-until: P3
+pub fn plan_scaffold(_args: &[String], _snapshot: &WorkspaceSnapshot) -> Result<Vec<(PathBuf, String)>, ExitCode> {
+    todo!("build scaffold writes for domain/contract") // stub-until: P3
 }

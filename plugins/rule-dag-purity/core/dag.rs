@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule};
 use kernel_ir::idl::telemetry::{ContractDiffReport, Diagnostic};
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
@@ -16,6 +18,7 @@ pub fn compute_contract_diff(
     _target: Option<&str>,
     _allow_contract_change: bool,
     _snap: &WorkspaceSnapshot,
+    _base_blobs: Result<Vec<(PathBuf, Vec<u8>)>, String>,
 ) -> ContractDiffReport {
     todo!("compute semantic AST diff and consumer blast radius") // stub-until: P3
 }

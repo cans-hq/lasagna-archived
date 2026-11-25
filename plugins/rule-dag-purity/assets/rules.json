@@ -2,15 +2,30 @@
   "plugin": "rule-dag-purity",
   "rules": [
     "rule-dag-purity/zero-cross-domain-imports",
+    "rule-dag-purity/no-pre-ship-compat-shims",
     "rule-dag-purity/no-function-bodies",
-    "rule-dag-purity/stub-only-core",
+    "rule-dag-purity/no-branching-or-defaults",
+    "rule-dag-purity/no-untyped-escape-hatches",
+    "rule-dag-purity/max-cognitive-complexity",
+    "rule-dag-purity/no-error-erasure",
+    "rule-dag-purity/no-io-in-loops",
+    "rule-dag-purity/stub-only-impl",
     "rule-dag-purity/stubs-with-sentinels",
+    "rule-dag-purity/max-stubs-per-file",
     "rule-dag-purity/no-premature-tests",
     "rule-dag-purity/no-premature-domain-tests",
     "rule-dag-purity/no-wire-aliases",
     "rule-dag-purity/zero-stubs",
     "rule-dag-purity/no-silent-slop",
     "rule-dag-purity/pure-only",
-    "rule-dag-purity/require-reachability-bfs"
+    "rule-dag-purity/require-pure-value-signatures",
+    "rule-dag-purity/require-valid-port-boundaries",
+    "rule-dag-purity/enforce-namespace-ownership",
+    "rule-dag-purity/require-bounded-io",
+    "rule-dag-purity/require-behavioral-contract-pass",
+    "rule-dag-purity/require-reachability-bfs",
+    "rule-dag-purity/require-pinned-dependencies",
+    "rule-dag-purity/zero-dead-exports",
+    "rule-dag-purity/zero-unused-deps"
   ]
 }

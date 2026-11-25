@@ -54,6 +54,12 @@ pub struct ContainmentPorts<'a> {
     pub(crate) signer: &'a dyn SignerVerifyPort,
 }
 
+impl<'a> ContainmentPorts<'a> {
+    pub fn new(worktree: &'a dyn WorktreePort, signer: &'a dyn SignerVerifyPort) -> Self {
+        Self { worktree, signer }
+    }
+}
+
 fn expand_unit_specs(units: &[UnitScopeSpec]) -> Vec<UnitScopeSpec> {
     units
         .iter()
@@ -161,8 +167,10 @@ pub fn run_sweep_batch(
     } else {
         ports.worktree.move_to_quarantine(root, candidates, quarantine_dir)
     };
-    let _ = ports.worktree.release_lock(lock_path);
-    Ok(res?)
+    let lock_res = ports.worktree.release_lock(lock_path);
+    let manifest = res?;
+    lock_res?;
+    Ok(manifest)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -185,8 +193,10 @@ pub fn run_sweep_report(
         Some(qid) => {
             ports.worktree.acquire_lock(lock_path)?;
             let res = ports.worktree.restore_from_quarantine(root, quarantine_dir, qid);
-            ports.worktree.release_lock(lock_path)?;
-            res?
+            let lock_res = ports.worktree.release_lock(lock_path);
+            let m = res?;
+            lock_res?;
+            m
         }
         None => run_sweep_batch(root, lock_path, quarantine_dir, &[], scope, auto_purge_patterns, ports)?,
     };

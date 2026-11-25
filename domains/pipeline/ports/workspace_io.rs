@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::Diagnostic;
@@ -36,4 +36,5 @@ pub trait CstPoolPort: Send + Sync {
 pub trait WorkspaceWriterPort: Send + Sync {
     fn write_repo_map(&self, root: &Path, content: &str, strict: bool) -> Result<(), WorkspaceIoError>;
     fn write_baseline(&self, root: &Path, baseline: &BaselineFile) -> Result<(), WorkspaceIoError>;
+    fn write_harnesses(&self, updates: &[(PathBuf, String)]) -> Result<(), WorkspaceIoError>;
 }

@@ -6,7 +6,7 @@ use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::PluginHookKind;
 use plugin_abi::idl::wire::{BatchRuleEvalRequest, InitRequest};
 
-use crate::core::capability_guard::validate_hook_capabilities;
+use crate::core::capability_guard::{validate_caps_subset, validate_hook_capabilities};
 use crate::flow::dispatch_cmd::{SandboxError, SandboxPorts};
 
 #[allow(clippy::too_many_arguments)]
@@ -38,5 +38,6 @@ pub fn run_rule_plugin_batch(
         });
     }
     validate_hook_capabilities(&manifest.hooks, &manifest.requested_caps)?;
+    validate_caps_subset(&manifest.requested_caps, granted_caps)?;
     Ok(resp.diagnostics)
 }

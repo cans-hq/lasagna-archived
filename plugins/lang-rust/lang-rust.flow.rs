@@ -14,14 +14,16 @@ use crate::ports::RustWorkspacePort;
 pub fn grammar() -> LanguageGrammar {
     let scm = include_str!("assets/rust.scm");
     let mut queries_scm = BTreeMap::new();
-    for key in ["exports", "imports", "stubs", "sql_tables", "tests", "purity", "flow_math", "loop_io", "primitives", "slop", "stems"] {
+    for key in ["imports", "stubs", "purity"] {
         queries_scm.insert(key.into(), scm.into());
     }
     LanguageGrammar { language_id: "rust".into(), grammar_source: GrammarSource::BuiltIn, queries_scm }
 }
 
 pub fn resolve_imports(root: &Path, modules: &[ParsedModule], port: &dyn RustWorkspacePort) -> Vec<ImportEdge> {
-    let manifests = port.read_manifests(root).unwrap_or_default();
+    let Ok(manifests) = port.read_manifests(root) else {
+        return Vec::new();
+    };
     resolver::resolve_cargo_imports(&manifests, modules)
 }
 

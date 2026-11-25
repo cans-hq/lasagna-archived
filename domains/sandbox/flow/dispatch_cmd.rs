@@ -5,7 +5,7 @@ use kernel_ir::idl::workspace::PluginHookKind;
 use plugin_abi::idl::hooks::ExitCode;
 use plugin_abi::idl::wire::{CommandExecRequest, InitRequest};
 
-use crate::core::capability_guard::{validate_hook_capabilities, SandboxFault};
+use crate::core::capability_guard::{validate_caps_subset, validate_hook_capabilities, SandboxFault};
 use crate::ports::process_sandbox::StdioProcessPort;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,12 @@ impl From<SandboxFault> for SandboxError {
 
 pub struct SandboxPorts<'a> {
     pub(crate) process: &'a dyn StdioProcessPort,
+}
+
+impl<'a> SandboxPorts<'a> {
+    pub fn new(process: &'a dyn StdioProcessPort) -> Self {
+        Self { process }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -59,5 +65,6 @@ pub fn run_cmd_plugin(
         });
     }
     validate_hook_capabilities(&manifest.hooks, &manifest.requested_caps)?;
+    validate_caps_subset(&manifest.requested_caps, granted_caps)?;
     Ok(ExitCode(resp.exit_code))
 }

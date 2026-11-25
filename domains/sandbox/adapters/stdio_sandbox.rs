@@ -6,7 +6,6 @@ use plugin_abi::idl::wire::{
 };
 
 use crate::core::capability_guard::SandboxFault;
-use crate::flow::dispatch_cmd::SandboxPorts;
 use crate::ports::process_sandbox::StdioProcessPort;
 
 #[derive(Debug, Default)]
@@ -34,8 +33,4 @@ impl StdioProcessPort for OsStdioSandbox {
     ) -> Result<(PluginManifest, CommandExecResponse), SandboxFault> {
         Err(SandboxFault::NotImplemented)
     }
-}
-
-pub fn os_sandbox_ports<'a>(process: &'a OsStdioSandbox) -> SandboxPorts<'a> {
-    SandboxPorts { process }
 }

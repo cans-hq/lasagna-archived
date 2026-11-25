@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -45,6 +46,12 @@ impl From<RegistryFault> for RegistryError {
 pub struct RegistryPorts<'a> {
     pub(crate) store: &'a dyn LockfileStorePort,
     pub(crate) fetcher: Option<&'a dyn RemoteFetchPort>,
+}
+
+impl<'a> RegistryPorts<'a> {
+    pub fn new(store: &'a dyn LockfileStorePort, fetcher: Option<&'a dyn RemoteFetchPort>) -> Self {
+        Self { store, fetcher }
+    }
 }
 
 pub fn read_lockfile_manifest(
@@ -148,8 +155,12 @@ pub fn doctor_locked_plugins(
     let (mut rows, mut faults) = (Vec::new(), Vec::new());
     push_preset_rows(&manifest, &mut rows);
     let batch: Vec<_> = manifest.plugins.iter().map(|(id, e)| (id.clone(), plugin_binary_path(download_dir, id), e.sha256.clone())).collect();
-    let verified = ports.store.verify_artifacts_batch(&batch)?;
-    for ((id, entry), (_, sha_ok, actual)) in manifest.plugins.iter().zip(verified) {
+    let verified: BTreeMap<String, (bool, String)> = ports.store.verify_artifacts_batch(&batch)?
+        .into_iter()
+        .map(|(id, ok, actual)| (id, (ok, actual)))
+        .collect();
+    for (id, entry) in &manifest.plugins {
+        let (sha_ok, actual) = verified.get(id).cloned().unwrap_or((false, String::from("missing")));
         let (passed, rule_id, msg) = evaluate_doctor_row(id, entry, sha_ok, &actual, abi_version, probes);
         rows.push(PluginHealthRow { id: id.clone(), runtime: entry.runtime.clone().unwrap_or_else(|| "stdio".into()), passed, diagnostic: msg.clone() });
         if !passed {

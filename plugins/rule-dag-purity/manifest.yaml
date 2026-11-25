@@ -7,7 +7,7 @@ reachability: { discovery: static }
 allowed_layers: [flow, core, ports, adapters, assets, tests]
 layout: { flow: flat, core: dir, ports: flat, adapters: dir, assets: dir, tests: dir }
 phase: P2
-owns: [tarjan-dag-checker, rule-of-three-clones, bfs-reachability-zombies, semantic-contract-diff]
+owns: [tarjan-dag-checker, bfs-reachability-zombies, semantic-contract-diff]
 depends_on:
   - { contract_id: contracts.kernel-ir, pinned_abi_hash: "c40c556a9119809ca996ce0f774761dd3573185d3c83853443931394d50ec554" }
   - { contract_id: contracts.plugin-abi, pinned_abi_hash: "bb3cd2842bb2944dfed6099eb2c65894bff1ee6cb4f85aca11cc0b7e6594b47d" }

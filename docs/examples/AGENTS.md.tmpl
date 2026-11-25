@@ -76,7 +76,7 @@ Every tracked file MUST sit in an allowed macro-unit, `root_allowlist`, or `lega
 
 ### Unit Control Metadata
 - **`AGENT.md` Placement:** Mandatory on `domain` and `kernel` units (`<= {{ token_budget.caps.agent_spec }}` BPE, requires `## Negative Invariants`); optional on `app`, `plugin`, and `platform` (`<= {{ token_budget.caps.agent_spec_slim }}` BPE); **strictly forbidden** on `contract`, `package`, and `infra` units (`Exit 1: REDUNDANT_AGENT_SPEC`).
-- **`manifest.yaml` on Contracts:** Owned contracts (`domains/<id>` with `contract_mode: owned`) **MUST NOT** contain a local `manifest.yaml` (`Exit 1: OWNED_CONTRACT_MANIFEST_FORBIDDEN`); all state and phase anchors derive from the domain. Only standalone shared contracts (`kind: contract`) carry a minimal 5-field manifest.
+- **`manifest.yaml` on Contracts:** Domain-owned contracts (`domains/<id>` with `contract_mode: owned`) **MUST NOT** contain a local `contracts/<id>/manifest.yaml` (`Exit 1: OWNED_CONTRACT_MANIFEST_FORBIDDEN`); all state and phase anchors derive from the domain. Only standalone contract units (`kind: contract` under `contracts/*`) carry a `manifest.yaml`.
 - Generated contract code (`contracts/*/gen/**`) MUST NEVER be hand-edited; regenerate via `lasagna contract codegen <id> --strict`.
 
 ---
@@ -108,7 +108,7 @@ Violating any invariant below causes immediate pipeline failure (`L0–L6`) or c
   - `lasagna promote <dom> <P> | --wave <P> [--dry-run] [--sign]`
   - `lasagna demote <dom> <P> --soft [--cascade] | --restore [--force] --reason <text> [--sign]`
   - `lasagna sweep [--scope <dom>] [--restore <quarantine-id>]`
-- **Output & Scope Rules:** `check`/`sweep` default to `global` when `--scope` is omitted. Writing `--output` outside `reporting.output_dir`/`.lasagna/**` requires `--allow-out-of-scope-write` (else **Exit 6**). File sinks bypass pagination and print `CheckStateFooter` to `stderr`.
+- **Output & Scope Rules:** `check`/`sweep` default to `global` when `--scope` is omitted. Writing `--output` outside `reporting.output_dir` requires `--allow-out-of-scope-write` (else **Exit 6**); `.lasagna/**` outside `reporting.output_dir` remains hard-locked (`HARD_LOCK_TAMPER`). File sinks bypass pagination and print `CheckStateFooter` to `stderr`.
 
 ---
 

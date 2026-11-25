@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use kernel_ir::idl::module_ir::{DomainGraph, ModuleCacheHook, ParsedModule};
@@ -7,7 +7,9 @@ use kernel_ir::idl::telemetry::{
     CheckOptions, CheckReport, Diagnostic, LayerStatus, PipelineLayer, TraceSpan,
 };
 use kernel_ir::idl::workspace::{BaselineFile, UnitId, WorkspaceSnapshot};
-use plugin_abi::idl::hooks::{HookBundle, ScopeVerifyHook};
+use plugin_abi::idl::hooks::{
+    HookBundle, RepoMapSummary, RepoMapUnitEntry, ScopeVerifyHook,
+};
 
 use crate::core::report_plan::{
     apply_baseline_ratchet, build_check_report, build_repo_map_markdown, prune_resolved_baseline,
@@ -46,6 +48,17 @@ pub struct PipelinePorts<'a> {
     pub(crate) runner: &'a dyn DelegateRunnerPort,
     pub(crate) cst_pool: Option<&'a dyn CstPoolPort>,
     pub(crate) writer: Option<&'a dyn WorkspaceWriterPort>,
+}
+
+impl<'a> PipelinePorts<'a> {
+    pub fn new(
+        reader: &'a dyn WorkspaceReaderPort,
+        runner: &'a dyn DelegateRunnerPort,
+        cst_pool: Option<&'a dyn CstPoolPort>,
+        writer: Option<&'a dyn WorkspaceWriterPort>,
+    ) -> Self {
+        Self { reader, runner, cst_pool, writer }
+    }
 }
 
 pub fn load_workspace_snapshot(root: &Path, ports: &PipelinePorts<'_>) -> Result<WorkspaceSnapshot, PipelineError> {
@@ -124,12 +137,25 @@ fn persist_pass_artifacts(
     snap: &WorkspaceSnapshot,
     baseline: &BaselineFile,
     all_diags: &[Diagnostic],
+    hooks: &HookBundle<'_>,
     writer: Option<&dyn WorkspaceWriterPort>,
 ) -> Result<(), PipelineError> {
     if has_errors(all_diags) { return Ok(()); }
     let Some(w) = writer else { return Ok(()); };
     if opts.prune_baseline {
         w.write_baseline(root, &prune_resolved_baseline(baseline, all_diags))?;
+    }
+    if !opts.no_sync && !opts.strict {
+        if let Some(sync) = hooks.sync {
+            let units = snap.units.values().map(|u| RepoMapUnitEntry {
+                unit: UnitId(u.manifest.id.0.clone()),
+                phase: u.manifest.phase.clone(),
+                depends_on: u.manifest.depends_on.iter().map(|d| d.contract_id.clone()).collect(),
+            }).collect();
+            let body = sync.render_fence(&RepoMapSummary { units, config: snap.config.clone() });
+            let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();
+            w.write_harnesses(&updates)?;
+        }
     }
     Ok(w.write_repo_map(root, &build_repo_map_markdown(snap), opts.strict)?)
 }
@@ -149,12 +175,13 @@ fn run_static_stages(
     ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
+    unit_ids: &BTreeSet<UnitId>,
     cache: Option<&dyn ModuleCacheHook>,
     health: &mut [LayerStatus; 7],
     all_diags: &mut Vec<Diagnostic>,
 ) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, PipelineLayer), PipelineError> {
-    let unit_ids = scoped_unit_ids(snap, &opts.scope);
-    let light = filter_modules_by_units(&ports.reader.collect_modules(snap)?, &unit_ids);
+    let raw_light = ports.reader.collect_modules(snap)?;
+    let light = filter_modules_by_units(&raw_light, unit_ids);
     let l1_l2 = run_l1_l2_static(hooks, &light, snap);
     let [l1, l2, _] = split_l1_l2_l3_health(&l1_l2);
     health[1] = l1;
@@ -164,8 +191,12 @@ fn run_static_stages(
         let stop = if l1 == LayerStatus::Fail { PipelineLayer::L1 } else { PipelineLayer::L2 };
         return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, stop));
     }
-    let (all_mods, hit_pct) = collect_cst_modules(ports, hooks, snap, cache)?;
-    let modules = filter_modules_by_units(&all_mods, &unit_ids);
+    let (modules, hit_pct) = if ports.cst_pool.is_some() {
+        let (all_mods, pct) = collect_cst_modules(ports, hooks, snap, cache)?;
+        (filter_modules_by_units(&all_mods, unit_ids), pct)
+    } else {
+        (light, None)
+    };
     let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
     health[3] = split_l1_l2_l3_health(&l3_diags)[2];
     all_diags.extend(l3_diags);
@@ -185,34 +216,46 @@ pub fn execute_check_full(
     let mut all_diags = run_l0_integrity(scope_guard, root, &opts.hard_control_locks)?;
     health[0] = layer_status_from(&all_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        return Ok(finish_report(started, opts, None, None, health, all_diags, None, None, None, Some(PipelineLayer::L0)));
+        let report = finish_report(started, opts, None, None, health, all_diags, None, None, None, Some(PipelineLayer::L0));
+        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
+        return Ok(report);
     }
 
     let snap = ports.reader.load_snapshot(root)?;
     let baseline = ports.reader.load_baseline(root)?;
     let (git_ref, git_sha) = read_head_meta(root, scope_guard)?;
+    let scoped_units = scoped_unit_ids(&snap, &opts.scope);
     let affected_units = resolve_affected(root, opts, &snap, scope_guard)?;
     let (modules, graph, cache_hit_pct, stop_layer) =
-        run_static_stages(root, opts, ports, hooks, &snap, cache, &mut health, &mut all_diags)?;
+        run_static_stages(root, opts, ports, hooks, &snap, &scoped_units, cache, &mut health, &mut all_diags)?;
     if opts.fail_fast && has_errors(&all_diags) {
-        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(stop_layer)));
+        let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(stop_layer));
+        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
+        return Ok(report);
     }
 
-    let l4_diags = run_l4_compiler(ports, hooks, &snap, &modules, &graph, affected_units.as_ref())?;
+    let l4_diags = run_l4_compiler(ports, hooks, &snap, &modules, &graph, &scoped_units, affected_units.as_ref())?;
     health[4] = layer_status_from(&l4_diags);
     all_diags.extend(l4_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L4)));
+        let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L4));
+        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
+        return Ok(report);
     }
 
-    let l5_diags = run_l5_tests(ports, hooks, &snap, affected_units.as_ref())?;
+    let l5_diags = run_l5_tests(ports, hooks, &snap, &scoped_units, affected_units.as_ref())?;
     health[5] = layer_status_from(&l5_diags);
     all_diags.extend(l5_diags);
+    if opts.fail_fast && has_errors(&all_diags) {
+        let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L5));
+        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
+        return Ok(report);
+    }
 
     let l6_diags = run_l6_containment(root, &opts.scope, &snap, scope_guard)?;
     health[6] = layer_status_from(&l6_diags);
     all_diags.extend(l6_diags);
-    persist_pass_artifacts(root, opts, &snap, &baseline, &all_diags, ports.writer)?;
+    persist_pass_artifacts(root, opts, &snap, &baseline, &all_diags, hooks, ports.writer)?;
     let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, None);
     emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
     Ok(report)

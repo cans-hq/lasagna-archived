@@ -1,11 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar};
 
-use crate::flow::run_check::PipelinePorts;
 use crate::ports::workspace_io::{
     CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
 };
@@ -54,20 +53,6 @@ impl CstPoolPort for RayonTreeSitterPool {
     }
 }
 
-pub fn os_pipeline_ports<'a>(
-    reader: &'a FsWorkspaceReader,
-    runner: &'a OsDelegateRunner,
-    cst_pool: Option<&'a RayonTreeSitterPool>,
-    writer: Option<&'a FsWorkspaceWriter>,
-) -> PipelinePorts<'a> {
-    PipelinePorts {
-        reader,
-        runner,
-        cst_pool: cst_pool.map(|p| p as &dyn CstPoolPort),
-        writer: writer.map(|w| w as &dyn WorkspaceWriterPort),
-    }
-}
-
 #[derive(Debug, Default)]
 pub struct FsWorkspaceWriter;
 
@@ -77,6 +62,10 @@ impl WorkspaceWriterPort for FsWorkspaceWriter {
     }
 
     fn write_baseline(&self, _root: &Path, _baseline: &BaselineFile) -> Result<(), WorkspaceIoError> {
+        Err(WorkspaceIoError::NotImplemented)
+    }
+
+    fn write_harnesses(&self, _updates: &[(PathBuf, String)]) -> Result<(), WorkspaceIoError> {
         Err(WorkspaceIoError::NotImplemented)
     }
 }

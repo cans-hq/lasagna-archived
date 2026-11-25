@@ -17,6 +17,13 @@ pub(crate) fn validate_hook_capabilities(
     todo!("enforce default-deny CapabilitySpec per PluginHookKind")
 }
 
+pub(crate) fn validate_caps_subset(
+    _requested: &CapabilitySpec,
+    _granted: &CapabilitySpec,
+) -> Result<(), SandboxFault> {
+    todo!("verify requested_caps are within granted_caps")
+}
+
 pub fn filter_scrubbed_env_keys(_env_keys: &[String], _env_scrub: &[String]) -> Vec<String> {
     todo!("match env_scrub glob patterns against provided key list")
 }

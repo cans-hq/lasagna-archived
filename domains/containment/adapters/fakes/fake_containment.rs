@@ -4,23 +4,13 @@ use std::sync::Mutex;
 use kernel_ir::idl::telemetry::QuarantineManifest;
 use kernel_ir::idl::workspace::DomainManifest;
 
-use crate::flow::guard_scope::ContainmentPorts;
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 
+#[derive(Default)]
 pub struct FakeWorktreeAdapter {
     pub head_sha: String,
     pub dirty: Vec<PathBuf>,
     pub restored: Mutex<Vec<String>>,
-}
-
-impl Default for FakeWorktreeAdapter {
-    fn default() -> Self {
-        Self {
-            head_sha: String::new(),
-            dirty: Vec::new(),
-            restored: Mutex::new(Vec::new()),
-        }
-    }
 }
 
 impl WorktreePort for FakeWorktreeAdapter {
@@ -80,18 +70,10 @@ impl WorktreePort for FakeWorktreeAdapter {
     }
 }
 
+#[derive(Default)]
 pub struct FakeSignerAdapter {
     pub allow_signature: bool,
     pub written: Mutex<Vec<DomainManifest>>,
-}
-
-impl Default for FakeSignerAdapter {
-    fn default() -> Self {
-        Self {
-            allow_signature: false,
-            written: Mutex::new(Vec::new()),
-        }
-    }
 }
 
 impl SignerVerifyPort for FakeSignerAdapter {
@@ -101,7 +83,6 @@ impl SignerVerifyPort for FakeSignerAdapter {
         _sig_path: Option<&Path>,
         _payload: &[u8],
     ) -> Result<String, ContainmentFault> {
-        let _ = self.allow_signature;
         todo!("fake verify detached signature")
     }
 
@@ -119,11 +100,4 @@ impl SignerVerifyPort for FakeSignerAdapter {
     ) -> Result<(), ContainmentFault> {
         todo!("fake write manifests batch")
     }
-}
-
-pub fn fake_containment_ports<'a>(
-    worktree: &'a FakeWorktreeAdapter,
-    signer: &'a FakeSignerAdapter,
-) -> ContainmentPorts<'a> {
-    ContainmentPorts { worktree, signer }
 }

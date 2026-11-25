@@ -177,7 +177,6 @@ domains/containment/
 plugins/lang-rust/
 ├── Cargo.toml          # Depends strictly on `contracts/plugin-abi` and `contracts/kernel-ir`
 ├── manifest.yaml       # id: lang-rust | kind: plugin | contract_mode: consumer | implements: contracts/plugin-abi
-├── AGENT.md            # <= 300 tokens operational spec
 ├── lib.rs              # Thin ABI wrapper wiring `flow` + `adapters` into `LanguagePlugin` (zero logic/stubs)
 ├── lang-rust.flow.rs   # Flat `flow` layer: hook orchestration (complete at P2)
 ├── lang-rust.ports.rs  # Flat `ports` layer: WorkspaceManifestPort, CompilerProbePort
@@ -304,7 +303,7 @@ pub enum LayoutOverride { Uniform(LayoutStyle), PerLayer(BTreeMap<LayerKind, Lay
 pub struct ContractEpochPin {
     pub contract_id: ContractId,
     pub external_root: Option<String>, // Matches `reachability.external_roots` alias when external
-    pub pinned_abi_hash: [u8; 32],   // Evaluated over breaking exported signatures only
+    pub pinned_abi_hash: String,     // Hex digest evaluated over breaking exported signatures only
     pub min_phase: Option<PhaseId>,  // Overrides PhaseSpec.quarantine.min_upstream_rank per edge
 }
 
@@ -328,6 +327,7 @@ pub struct DomainManifest {
     pub allowed_layers: Option<Vec<LayerKind>>,
     pub layout: Option<LayoutOverride>,
     pub phase: PhaseId,
+    pub published_anchor: Option<String>,
     // Serde: All collections below default to empty when omitted (e.g. plugins / kernels)
     pub token_budget: Option<TokenBudgetOverride>,
     pub layer_caps: Option<LayerCapSpec>,
@@ -522,9 +522,10 @@ pub struct ParsedModule {
     pub layer: Option<LayerKind>,
     pub blake3_hash: [u8; 32],
     pub bpe_tokens: u32,
+    pub has_impl_bodies: bool,        // True if executable branching/bodies exist (forbidden in P1)
+    pub is_fake_adapter: bool,
     pub exports: Vec<ExportedSymbol>,
     pub raw_imports: Vec<RawImport>,  // Unresolved specifiers; resolved post-cache via ImportResolver
-    pub has_impl_bodies: bool,        // True if executable branching/bodies exist (forbidden in P1)
     pub pragmas: Vec<InlinePragma>,   // e.g., `// lasagna-ignore: purity (reason: ...)`
     pub captures: BTreeMap<String, Vec<AstCaptureHit>>, // Named plugin query hits; rule semantics live in plugins
 }
@@ -558,13 +559,20 @@ Every violation emits a machine-actionable `Diagnostic`. `lasagna check` (in bot
 
 ```rust
 pub struct Diagnostic {
-    pub rule_id: &'static str,        // e.g. "DAG001", "PHASE_P1_BODY", "TOKEN_CAP"
+    pub rule_id: String,              // e.g. "DAG001", "PHASE_P1_BODY", "TOKEN_CAP"
     pub severity: Severity,           // Error | Warning
     pub domain: Option<DomainId>,
     pub file: PathBuf,
     pub span: Option<LineColSpan>,
     pub message: String,
     pub agent_fix_hint: String,       // Imperative 1-line remediation instruction
+    pub exit_code: u8,
+    pub pipeline_layer: PipelineLayer,
+    pub unit: Option<String>,
+    pub phase: Option<PhaseId>,
+    pub symbol: Option<String>,
+    pub snippet: Option<String>,
+    pub actions: Vec<AgentAction>,
 }
 
 pub struct CheckStateFooter {
@@ -600,9 +608,9 @@ pub struct DiagnosticPage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ExecutionScope {
     Global,
-    Wave(PhaseId),
-    Domain(DomainId),
-    App(String),
+    Wave { target: String },
+    Domain { target: String },
+    App { target: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -614,21 +622,23 @@ pub struct UnitPhaseStatus {
     pub kind: UnitKind,
     pub current_phase: PhaseId,
     pub phase_status: PhaseStatus,
+    pub errors: Option<u32>,
+    pub warnings: Option<u32>,
     pub layer_health: BTreeMap<LayerKind, LayerHealth>,
     pub boundary_locks: Vec<String>,
-    pub stubs: (u32, u32), // (allowed_stubs, illegal_stubs)
-    pub max_tokens: (u32, u32), // (current_file_peak, cap)
-    pub dirty_files: u32,
+    pub stubs_allowed: Option<u32>,
+    pub stubs_illegal: Option<u32>,
+    pub drill_down: Option<AgentAction>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum PhaseStatus { Complete, Incomplete { errors: u32, warnings: u32 }, DriftWarn(u32) }
+pub enum PhaseStatus { Complete, Incomplete, DriftWarn }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayerHealth {
     Complete,
-    Stubbed { count: u32 },
-    Blocked { errors: u32 },
+    Stubbed,
+    Blocked,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -650,11 +660,11 @@ pub struct CrossPhaseCoupling {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HygieneReport {
-    pub token_warn_files: Vec<(PathBuf, u32, u32)>,
+    pub token_warn_files: Vec<TokenWarnEntry>,
     pub active_pragmas: Vec<PragmaStatus>,
     pub baseline_debt_count: u32,
     pub is_baseline_frozen: bool,
-    pub dirty_files: Vec<PathBuf>,
+    pub dirty_files_count: u32,
     pub hard_lock_violations: u32,
     pub zero_loc_violations: u32,
     pub scope_violations: u32,
@@ -748,7 +758,7 @@ Accepted `--scope` values: `global` | `<domain-id>` | `app:<id>` | `wave:<phase>
 ```
 CLI flag  >  reporting.{output,format}  >  stdout ("-") / telemetry.default_format
 ```
-`--output` targeting an existing dir (or path ending `/`) synthesizes the filename from `reporting.filename_template`. Absolute paths bypass `output_dir` prefixing but still require `allow_out_of_scope` (config) or `--allow-out-of-scope-write` (CLI) when landing outside `output_dir`/`.lasagna/**` — else Exit 6.
+`--output` targeting an existing dir (or path ending `/`) synthesizes the filename from `reporting.filename_template`. Absolute paths bypass `output_dir` prefixing but still require `allow_out_of_scope` (config) or `--allow-out-of-scope-write` (CLI) when landing outside `output_dir` — else Exit 6. Paths inside `.lasagna/**` outside `output_dir` are hard-locked (`HARD_LOCK_TAMPER`, Exit 6).
 
 `state_footer` (`Auto`) sinks `CheckStateFooter` (`§3.4`) to **stderr** whenever `--output` is a file OR `--format` is `agent-json`/`sarif` on stdout (with `CheckReport.footer` embedded in `agent-json`), and to **stdout** for `tty` stdout. `state_footer: none` is a parse-time config error at L1 (`CONFIG_RELAXATION_DENIED`).
 
@@ -898,8 +908,8 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 * **Idempotency Guard:** Mutating adapter entrypoints (`POST`/`PUT` handlers, queue workers, payment gateways) lacking explicit idempotency token parameters or row version fields emit `NON_IDEMPOTENT_MUTATION` (Exit 3) when active `PhaseSpec` schedules rule `rule-dag-purity/require-idempotent-mutations`.
 * **Sink-Scoped Namespace & TxToken Check (L4):** Semantic analyzers resolve sink callsites in `adapters/` and validate table/route/cache literals against `owns_*` (`CROSS_DOMAIN_TABLE_ACCESS`, Exit 3), banning dynamic string formatting at sinks, cross-domain SQL foreign keys, and `TxToken` definitions outside `platform/db`. Runs `semantic_drift` across `contracts/*/exports` and `owns*` declarations.
 * **ABI Pin & Diamond Parity Check:** Enforces `pin.pinned_abi_hash == contract.abi_hash` and consumer diamond parity for every `depends_on` targeting a published contract (`published_anchor.is_some()`). Pre-ship contracts (`published_anchor: None`) waive pin checks in favor of L4 branch compilation.
-* **Stub Density Ceiling:** Enforces the `rule-dag-purity/max-stubs-per-file` plugin rule (`params.max: 5`) across named stub capture hits (`ParsedModule.captures`).
-* **Technical Rule-of-Three:** Hashes normalized AST function subtrees in `domains/*/core/*` and `plugins/*/core/*`. Non-business utility subtrees appearing across $\ge 3$ units with node count $\ge 40$ (excluding trivial constructors/error propagation) emit `RULE_OF_THREE_CLONE`.
+* **Stub Density Ceiling:** Enforces the `rule-dag-purity/max-stubs-per-file` plugin rule (`params.max: 15`) across named stub capture hits (`ParsedModule.captures`).
+* **Technical Rule-of-Three (`plugins/rule-topology`):** Hashes normalized AST function subtrees in `domains/*/core/*` and `plugins/*/core/*`. Non-business utility subtrees appearing across $\ge 3$ units with node count $\ge 40$ (excluding trivial constructors/error propagation) emit `RULE_OF_THREE_CLONE` (`rule-topology/rule-of-three-clones`).
 * **Schema Table Isolation:** Compares `ParsedModule.sql_tables` in `adapters/`: table reads must be declared in `manifest.owns_tables` or `manifest.reads_tables`; table mutations (`INSERT`, `UPDATE`, `DELETE`) on foreign tables or undeclared tables emit `CROSS_DOMAIN_TABLE_ACCESS`.
 * **Production vs. Test Reachability & Gate Honesty:** When `RequireReachabilityBfs` is active, BFS seeds its queue from: (1) the entrypoints/roots of all resolved units where `unit.kind` matches `reachability.production_unit_kinds` (e.g. `crates/api-gateway`, `packages/contracts-billing`); (2) physical file matches from `reachability.extra_production_roots` (`legacy/**`); (3) explicit `manifest.reachability.entrypoint` on dynamic/hybrid units — separately from `test_roots` (`*/tests/**`). Implementation files reachable only from `tests/` emit `RESIDUAL_ZOMBIE_FILE`. Test-skip attributes (`#[ignore]`, `test.skip`, `t.Skip`, `@pytest.mark.skip`) and `adapters/fakes/*` imports are forbidden in `*.integration.*` and `contracts/*/tests/**`.
   * **P2–P3 Core Exemption:** For domains and plugins in `P2` or `P3`, exported symbols in `core/` not yet referenced by `flow/` are exempt from `RESIDUAL_ZOMBIE_FILE` rejection, preventing premature reachability failures prior to `P4` test suite construction.
@@ -1026,6 +1036,7 @@ pub trait LanguagePlugin {
     fn semantic_analyzer_cmd(&self, unit: &UnitState) -> Option<CompilerSpec>;
     fn evaluate_semantics(&self, input: &SemanticEvalInput) -> Vec<Diagnostic>;
     fn behavioral_test_cmd(&self, contract: &ContractState) -> Option<CompilerSpec>;
+    fn unit_test_cmd(&self, unit: &UnitState, globs: &[String]) -> Option<CompilerSpec>;
 }
 
 pub struct SemanticEvalInput<'a> {
@@ -1037,6 +1048,7 @@ pub struct SemanticEvalInput<'a> {
     pub published_contracts: &'a BTreeSet<ContractId>,
 }
 pub trait RulePlugin {
+    fn target_layer(&self) -> PipelineLayer;
     fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic>;
 }
 pub trait ContractDiffHook {
@@ -1061,10 +1073,13 @@ pub trait LifecyclePlugin {
     fn evaluate_domain(&self, input: &LifecycleEvalInput) -> Vec<Diagnostic>;
     fn plan_promote(
         &self, unit: &UnitState, target: &PhaseId, opts: &PromoteOpts, graph: &DomainGraph, snap: &WorkspaceSnapshot,
-    ) -> Result<TransitionPlan, Vec<Diagnostic>>;
+    ) -> Result<TransitionPlan, PromoteBlocked>;
     fn plan_demote(
         &self, unit: &UnitState, target: &PhaseId, opts: &DemoteOpts, graph: &DomainGraph, snap: &WorkspaceSnapshot,
-    ) -> Result<DemotionPlan, Vec<Diagnostic>>;
+    ) -> Result<DemotionPlan, DemoteBlocked>;
+    fn build_transition_manifests(
+        &self, unit: &UnitState, target: &PhaseId, anchor_sha: &str, cascaded_domains: &[DomainId], cascade: bool, snap: &WorkspaceSnapshot,
+    ) -> Vec<(PathBuf, DomainManifest)>;
     fn on_transitioned(&self, event: TransitionEvent) -> Result<(), PluginErr>;
 }
 pub struct PromoteOpts { pub wave: Option<PhaseId>, pub dry_run: bool }
@@ -1082,7 +1097,14 @@ pub trait CodegenPlugin {
 }
 pub trait CommandPlugin {
     fn spec(&self) -> CommandSpec;
-    fn run(&self, args: &[String], snapshot: &WorkspaceSnapshot, scope: Option<ExecutionScope>, report_sink: Option<&dyn ReportSink>) -> ExitCode;
+    fn run(&self, args: &[String], snapshot: Option<&WorkspaceSnapshot>, scope: Option<ExecutionScope>, report_sink: Option<&dyn ReportSink>) -> ExitCode;
+}
+
+pub trait ScopeVerifyHook: Send + Sync {
+    fn verify_l0_hard_locks(&self, root: &Path, hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr>;
+    fn verify_l6_scope_batch(&self, root: &Path, scope: &ExecutionScope, units: &[UnitScopeSpec], legacy_paths: &[PathBuf]) -> Result<Vec<Diagnostic>, PluginErr>;
+    fn dirty_paths(&self, root: &Path, base_ref: Option<&str>) -> Result<Vec<String>, PluginErr>;
+    fn head_metadata(&self, root: &Path) -> Result<(String, String), PluginErr>;
 }
 
 pub struct CompilerSpec {
@@ -1124,7 +1146,7 @@ When `--preset <uri>` is supplied to `init`:
 Every active plugin traverses six deterministic states per invocation:
 1. **`DISCOVER`:** Resolve enabled plugins from `lasagna.yaml` + `.lasagna/plugins.idx`.
 2. **`VERIFY`:** Assert binary SHA-256 against `lasagna.lock` and check `abi_version` SemVer major equality. Mismatch aborts immediately (Exit `7`).
-3. **`HANDSHAKE`:** Send `InitRequest { repo_root, resolved_config, active_domains }` → receive `PluginHandshakeResponse { hooks, commands, requested_caps }`.
+3. **`HANDSHAKE`:** Send `InitRequest { abi_version, repo_root, plugin_config, active_domains }` → receive `PluginManifest { id, abi_version, hooks, commands, requested_caps }`.
 4. **`CAPABILITY_SANDBOX`:** Enforce `§7.4` permissions via OS-native containment; abort with Exit `7` if unsupported or denied:
    - **Linux:** Require Landlock ABI $\ge 1$ (kernel $\ge 5.13$) + `seccomp-bpf` socket filter unless `--unsandboxed-unsafe` is passed.
    - **macOS:** Wrap child execution with Seatbelt (`sandbox-exec`) profile restricting paths and network.
@@ -1279,8 +1301,8 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 
 | Condition | Exit | Priority | Subsystem |
 |---|---|---|---|
-| `--output` resolves outside `reporting.output_dir` / `.lasagna/**` without `allow_out_of_scope` or `--allow-out-of-scope-write` | **`6`** | 2 | `containment` |
-| `--output` resolves to a governance lock (`.git/**`, `lasagna.yaml`, `lasagna.lock`, unfenced `AGENTS.md`) | **`1`** | 5 | `rule-topology` |
+| `--output` resolves outside `reporting.output_dir` without `allow_out_of_scope` or `--allow-out-of-scope-write`, or hits `.lasagna/**` outside `output_dir` | **`6`** | 2 | `containment` |
+| `--output` resolves to a governance lock (`.git/**`, `lasagna.yaml`, `lasagna.lock`, unfenced `AGENTS.md`) | **`6`** | 2 | `containment` |
 | `--output` resolves to a live unit source file (belt-and-suspenders with §4.0.3) | **`1`** | 5 | `rule-topology` |
 | Config invalid at L1: `state_footer: none`, `default_page_size: 0`, `max_page_size: 0`, unknown `filename_template` variable, `default_page_size > max_page_size` | **`1`** | 5 | `rule-topology` (`CONFIG_RELAXATION_DENIED`) |
 | Disk write failure (`ENOSPC`, `EACCES`, fsync/rename failure under `atomic_write: true`) | **`7`** | 1 | `platform` |

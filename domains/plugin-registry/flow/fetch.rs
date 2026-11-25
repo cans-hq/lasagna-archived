@@ -32,9 +32,20 @@ pub fn fetch_locked_batch(
     }
     let manifest = ports.store.read_lockfile(lockfile_path)?;
     let digests = fetcher.fetch_batch(uris, download_dir, offline_runtime)?;
-    for ((id, entry), digest) in manifest.plugins.iter().zip(digests.iter()) {
-        if !verify_digest_hex(digest, &entry.sha256) {
-            return Err(RegistryError::DigestMismatch { plugin_id: id.clone() });
+    for (uri, digest) in uris.iter().zip(digests.iter()) {
+        for (id, entry) in &manifest.plugins {
+            if parse_immutable_uri(&entry.source).is_ok_and(|u| &u == uri)
+                && !verify_digest_hex(digest, &entry.sha256)
+            {
+                return Err(RegistryError::DigestMismatch { plugin_id: id.clone() });
+            }
+        }
+        for (id, entry) in &manifest.presets {
+            if parse_immutable_uri(&entry.source).is_ok_and(|u| &u == uri)
+                && !verify_digest_hex(digest, &entry.sha256)
+            {
+                return Err(RegistryError::DigestMismatch { plugin_id: id.clone() });
+            }
         }
     }
     Ok(manifest)
