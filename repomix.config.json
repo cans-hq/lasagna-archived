@@ -12,7 +12,7 @@
     "files": true,
     "removeComments": true,
     "removeEmptyLines": false,
-    "compress": false,
+    "compress": true,
     "topFilesLength": 5,
     "showLineNumbers": false,
     "truncateBase64": false,
@@ -41,6 +41,7 @@
     "customPatterns": [
         "ROADMAP.md",
             "patch.md",
+            "patch/",
             "README.md",
             "repomix.md",
             "repomix.config.json",
@@ -50,7 +51,8 @@
             "docs/examples/screens",
        //     "lasagna-cli.architecture.md",
             "docs/lasagna.whitepaper.md",
-            "**/tests/**"
+            "**/tests/**",
+        "docs/"
     ]
   },
   "security": {

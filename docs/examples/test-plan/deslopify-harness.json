@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0.0",
+  "audit_targets": {
+    "catalogue_glob": "docs/examples/test-plan/scenarios.*.json",
+    "schema_path": "docs/examples/test-plan/catalogue.schema.json",
+    "test_roots": ["contracts/*/tests/**", "domains/*/tests/**", "plugins/*/tests/**", "apps/*/tests/**"]
+  },
+  "completeness_gate": {
+    "require_quadrants_per_rule": ["TP", "TN", "FP_guard", "FN_evasion"],
+    "require_exit_codes_covered": [0, 1, 2, 3, 4, 5, 6, 7],
+    "require_threat_vectors_covered": [
+      "path_traversal_symlink_case",
+      "control_plane_tamper",
+      "forged_unsigned_approval",
+      "unchecked_demotion_wipe",
+      "locked_contract_bypass",
+      "shell_redirection_escape",
+      "hostile_buggy_plugin",
+      "floating_remote_dep",
+      "legacy_strangler_bypass",
+      "namespace_hijack",
+      "silent_slop_insertion"
+    ],
+    "require_polyglot_parity_layers": ["L1", "L2", "L3"],
+    "polyglot_languages": ["rust", "typescript", "go", "python"]
+  },
+  "execution_invariants": {
+    "idempotency_double_run_scenarios": ["SCN-SLOP-LOOP-TN-005", "SCN-SEC-LEGACY-010"],
+    "require_real_binary_for_tiers": ["e2e"],
+    "require_real_git_oracle_diff": true,
+    "forbid_mock_crates": ["mockall", "mockito", "wiremock", "faux"]
+  },
+  "test_slop_prohibitions": {
+    "ban_skip_attributes": ["#[ignore]", "test.skip", "t.Skip", "@pytest.mark.skip"],
+    "ban_fakes_and_mocks_in_real_tiers": {
+      "paths": ["contracts/*/tests/**", "apps/*/tests/**", "**/*integration*"],
+      "forbidden_patterns": ["adapters/fakes/", "Mock", "Fake", "Stub"]
+    },
+    "ban_sleep_polling": {
+      "paths": ["contracts/*/tests/**", "domains/*/tests/**", "plugins/*/tests/**", "apps/*/tests/**"],
+      "except": ["sandbox_timeout"],
+      "forbidden_patterns": ["std::thread::sleep", "tokio::time::sleep"]
+    },
+    "ban_tautology_assertions": ["assert!(true)", "assert_eq!(1, 1)", "expect(true).toBe(true)"],
+    "min_assertions_per_test_fn": 1
+  },
+  "detector_mutation_kill_switches": [
+    { "id": "MUT-DAG-CYCLE", "target": "plugins/rule-dag-purity", "mutant": "tarjan_scc_return_empty", "must_fail_scenarios": ["SCN-SLOP-LOOP-004"] },
+    { "id": "MUT-SILENT-SLOP", "target": "plugins/rule-dag-purity", "mutant": "no_silent_slop_noop", "must_fail_scenarios": ["SCN-SLOP-SILENT-001"] },
+    { "id": "MUT-PROXY-HOP", "target": "plugins/rule-dag-purity", "mutant": "proxy_hop_noop", "must_fail_scenarios": ["SCN-SLOP-PROXY-002"] },
+    { "id": "MUT-STEM-BAN", "target": "plugins/rule-topology", "mutant": "banned_stems_noop", "must_fail_scenarios": ["SCN-SLOP-STEM-003"] },
+    { "id": "MUT-LOCK-L0", "target": "domains/containment", "mutant": "l0_hard_lock_bypass", "must_fail_scenarios": ["SCN-SEC-LOCK-009"] },
+    { "id": "MUT-LEGACY-ADD", "target": "plugins/rule-topology", "mutant": "legacy_expansion_noop", "must_fail_scenarios": ["SCN-SEC-LEGACY-010"] }
+  ]
+}

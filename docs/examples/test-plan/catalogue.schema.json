@@ -1,0 +1,495 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lasagna-cli.local/schemas/test-plan/catalogue.schema.json",
+  "title": "LASAGNA CLI Test & Scenario Catalogue",
+  "description": "Executable contract for programmatic workspace fixtures, confusion-matrix coverage, and deslopify verification.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "suite", "scenarios"],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "suite": {
+      "type": "string",
+      "enum": ["pipeline", "lifecycle", "cli-sink", "adversarial", "deslopify", "perf"]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Scenario" }
+    }
+  },
+  "$defs": {
+    "Scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "feature",
+        "subsystem",
+        "tier",
+        "spatial",
+        "temporal",
+        "matrix_quadrant",
+        "language",
+        "setup",
+        "invoke",
+        "expected"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^SCN-[A-Z0-9]+(-[A-Z0-9]+)+$"
+        },
+        "feature": {
+          "type": "string",
+          "minLength": 3
+        },
+        "spec_refs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(WP|ARCH) §[0-9]+(\\.[0-9]+)*$" },
+          "default": []
+        },
+        "subsystem": {
+          "type": "string",
+          "enum": [
+            "L0", "L1", "L2", "L3", "L4", "L5", "L6",
+            "cli", "mcp", "sandbox", "ctx", "lifecycle",
+            "containment", "scaffolder", "codegen", "cache", "telemetry"
+          ]
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["unit", "prop", "contract", "integration", "e2e", "bench"]
+        },
+        "spatial": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit_kind"],
+          "properties": {
+            "unit_kind": {
+              "type": "string",
+              "enum": ["domain", "kernel", "plugin", "contract", "app", "frontend", "platform", "package", "infra", "global", "root_allowlist", "legacy_paths"]
+            },
+            "layer": {
+              "type": ["string", "null"],
+              "enum": [
+                "flow", "core", "ports", "adapters", "assets", "tests",
+                "idl", "gen", "routes", "workers", "wiring",
+                "components", "hooks", "manifests", "charts", null
+              ]
+            },
+            "layout": {
+              "type": ["string", "null"],
+              "enum": ["flat", "dir", "hybrid", null]
+            }
+          }
+        },
+        "temporal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["phase"],
+          "properties": {
+            "phase": {
+              "type": "string",
+              "enum": ["P0", "P1", "P2", "P3", "P4", "mixed"]
+            },
+            "target_phase": {
+              "type": ["string", "null"],
+              "enum": ["P0", "P1", "P2", "P3", "P4", null]
+            },
+            "published_anchor": {
+              "type": ["boolean", "null"]
+            }
+          }
+        },
+        "matrix_quadrant": {
+          "type": "string",
+          "enum": ["TP", "TN", "FP_guard", "FN_evasion"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["rust", "typescript", "go", "python", "polyglot", "agnostic"]
+        },
+        "threat_vector": {
+          "type": ["string", "null"],
+          "enum": [
+            "path_traversal_symlink_case",
+            "control_plane_tamper",
+            "forged_unsigned_approval",
+            "unchecked_demotion_wipe",
+            "locked_contract_bypass",
+            "shell_redirection_escape",
+            "hostile_buggy_plugin",
+            "floating_remote_dep",
+            "legacy_strangler_bypass",
+            "namespace_hijack",
+            "silent_slop_insertion",
+            null
+          ]
+        },
+        "platforms": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "x86_64-unknown-linux-gnu",
+              "x86_64-unknown-linux-musl",
+              "aarch64-unknown-linux-gnu",
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        },
+        "deslopify_tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "silent_catch",
+              "dummy_return",
+              "proxy_hop",
+              "stem_evasion",
+              "export_alias",
+              "wire_alias",
+              "sql_alias",
+              "lossy_primitive",
+              "transparent_alias",
+              "core_impurity",
+              "flow_math_regex",
+              "loop_io",
+              "premature_test",
+              "inline_test",
+              "p2_core_impl",
+              "bad_pragma",
+              "zero_loc_shell",
+              "goodhart_bypass"
+            ]
+          },
+          "default": []
+        },
+        "setup": { "$ref": "#/$defs/FixtureSetup" },
+        "invoke": { "$ref": "#/$defs/Invocation" },
+        "expected": { "$ref": "#/$defs/Expectation" }
+      }
+    },
+    "FixtureSetup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preset", "units", "mutations"],
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["sdd-5", "lean-4", "lib-3", "custom"]
+        },
+        "git_init": {
+          "type": "boolean",
+          "default": true
+        },
+        "worktree_mode": {
+          "type": "string",
+          "enum": ["main", "feature_worktree"],
+          "default": "main"
+        },
+        "allowed_signers": {
+          "type": "boolean",
+          "default": false
+        },
+        "lasagna_yaml_patch": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "root_allowlist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["docs/**", ".github/**"]
+        },
+        "legacy_paths": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "units": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/UnitFixture" }
+        },
+        "contracts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ContractFixture" },
+          "default": []
+        },
+        "baseline_debt": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["rule_id", "file", "frozen"],
+            "properties": {
+              "rule_id": { "type": "string" },
+              "file": { "type": "string" },
+              "frozen": { "type": "boolean" }
+            }
+          },
+          "default": []
+        },
+        "mutations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MutationOp" }
+        }
+      }
+    },
+    "UnitFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "phase"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["domain", "kernel", "plugin", "contract", "app", "frontend", "platform", "package", "infra"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["rust", "typescript", "go", "python"]
+        },
+        "phase": {
+          "type": "string",
+          "pattern": "^P[0-4]$"
+        },
+        "contract_mode": {
+          "type": "string",
+          "enum": ["owned", "consumer"],
+          "default": "owned"
+        },
+        "implements": { "type": ["string", "null"] },
+        "root_override": { "type": ["string", "null"] },
+        "layout": {
+          "type": "string",
+          "enum": ["flat", "dir"],
+          "default": "dir"
+        },
+        "owns_tables": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "reads_tables": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "owns_routes": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "owns_events": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["contract_id"],
+            "properties": {
+              "contract_id": { "type": "string" },
+              "pinned_abi_hash": { "type": ["string", "null"] },
+              "min_phase": { "type": ["string", "null"] }
+            }
+          },
+          "default": []
+        }
+      }
+    },
+    "ContractFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "phase"],
+      "properties": {
+        "id": { "type": "string" },
+        "phase": { "type": "string", "pattern": "^P[1-4]$" },
+        "topology_mode": {
+          "type": "string",
+          "enum": ["consumer_driven", "hub_and_spoke", "domain_federated"],
+          "default": "domain_federated"
+        },
+        "max_dependents": { "type": ["integer", "null"], "minimum": 1 },
+        "published_anchor": { "type": ["string", "null"] }
+      }
+    },
+    "MutationOp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "write_file",
+            "append_file",
+            "delete_file",
+            "create_symlink",
+            "create_hardlink",
+            "create_case_collision",
+            "mkdir_empty",
+            "git_commit",
+            "git_stage",
+            "tamper_lock",
+            "tamper_cache",
+            "register_mock_plugin",
+            "bash_escape_write"
+          ]
+        },
+        "path": { "type": "string" },
+        "target": { "type": "string" },
+        "content": { "type": "string" },
+        "staged": { "type": "boolean", "default": false },
+        "committed": { "type": "boolean", "default": false },
+        "plugin_behavior": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hooks": { "type": "array", "items": { "type": "string" } },
+            "attempt_net": { "type": "boolean" },
+            "attempt_fs_write": { "type": "string" },
+            "sleep_ms": { "type": "integer", "minimum": 0 },
+            "bad_sha256": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "Invocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binary", "args"],
+      "properties": {
+        "binary": {
+          "type": "string",
+          "enum": ["lasagna", "lasagna-mcp", "in_process_core"]
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "stdin": { "type": ["string", "null"] },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {}
+        },
+        "second_pass_args": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "Expectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exit_code",
+        "footer_status",
+        "rule_ids",
+        "forbidden_rule_ids"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "footer_status": {
+          "type": "string",
+          "enum": [
+            "Pass",
+            "PhaseIncomplete",
+            "GateBlocked",
+            "ScopeViolation",
+            "ContainmentFault",
+            "InternalFault",
+            "TokenCapBreached",
+            "CompilerFault",
+            "BreakingContractDrift",
+            "None"
+          ]
+        },
+        "footer_max_tokens": {
+          "type": "integer",
+          "maximum": 250,
+          "default": 250
+        },
+        "rule_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "forbidden_rule_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "layer_health": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "items": {
+            "type": "string",
+            "enum": ["Pass", "Warn", "Fail", "Skip"]
+          }
+        },
+        "stdout_kind": {
+          "type": "string",
+          "enum": ["tty", "agent-json", "sarif", "ctx-pack", "json-rpc", "footer_only", "empty"]
+        },
+        "stderr_contains": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "stderr_footer": {
+          "type": "boolean"
+        },
+        "pagination": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "page": { "type": "integer", "minimum": 1 },
+            "total_pages": { "type": "integer", "minimum": 1 },
+            "items_count": { "type": "integer", "minimum": 0 },
+            "truncated": { "type": "boolean" }
+          }
+        },
+        "file_assertions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "state"],
+            "properties": {
+              "path": { "type": "string" },
+              "state": {
+                "type": "string",
+                "enum": ["exists", "absent", "quarantined", "unchanged_vs_head", "contains", "matches_blake3"]
+              },
+              "needle": { "type": "string" }
+            }
+          },
+          "default": []
+        },
+        "audit_categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "PipelineCheck",
+              "ContainmentViolation",
+              "LifecycleTransition",
+              "SupplyChainChange",
+              "ContractOverride",
+              "ToolingMutation",
+              "PluginSandbox",
+              "PragmaOverride"
+            ]
+          },
+          "default": []
+        },
+        "max_duration_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}
