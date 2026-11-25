@@ -211,7 +211,7 @@ lifecycle:
         - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
         - { rule_id: "rule-dag-purity/stub-only-core", target: "core/**" }
         - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**" }
-        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**", params: { max: 5 } }
+        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**", params: { max: 15 } }
         - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
         - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }

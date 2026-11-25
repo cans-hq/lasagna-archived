@@ -29,4 +29,6 @@ plugin-sync-harnesses = { path = "../../plugins/sync-harnesses" }
 plugin-cmd-scaffolder = { path = "../../plugins/cmd-scaffolder" }
 plugin-codegen-idl = { path = "../../plugins/codegen-idl" }
 clap.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
 serde_json.workspace = true

@@ -3,7 +3,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
-use kernel_ir::idl::telemetry::{CheckOptions, CheckReport, LayerStatus, TraceSpan};
+use kernel_ir::idl::telemetry::{
+    CheckOptions, CheckReport, Diagnostic, LayerStatus, PipelineLayer, TraceSpan,
+};
 use kernel_ir::idl::workspace::{BaselineFile, UnitId, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{HookBundle, ScopeVerifyHook};
 
@@ -59,6 +61,46 @@ pub fn execute_check(
     execute_check_full(root, opts, ports, hooks, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn finish_report(
+    started: Instant,
+    opts: &CheckOptions,
+    snap: Option<&WorkspaceSnapshot>,
+    baseline: Option<&BaselineFile>,
+    health: [LayerStatus; 7],
+    diags: Vec<Diagnostic>,
+    git_ref: Option<String>,
+    git_sha: Option<String>,
+    cache_hit_pct: Option<f64>,
+    stopped_at: Option<PipelineLayer>,
+) -> CheckReport {
+    let (final_diags, debt, frozen) = match (snap, baseline) {
+        (Some(s), Some(b)) => apply_baseline_ratchet(diags, b, s),
+        _ => (diags, 0, false),
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    build_check_report(
+        opts.trace_id, opts, snap, health, &final_diags, git_ref, git_sha, ms, cache_hit_pct,
+        debt, frozen, stopped_at,
+    )
+}
+
+fn resolve_affected(
+    root: &Path,
+    opts: &CheckOptions,
+    snap: &WorkspaceSnapshot,
+    scope_guard: Option<&dyn ScopeVerifyHook>,
+) -> Result<Option<BTreeSet<UnitId>>, PipelineError> {
+    let Some(base) = &opts.base_ref else {
+        return Ok(None);
+    };
+    let dirty = match scope_guard {
+        Some(g) => g.dirty_paths(root, Some(base)).map_err(|e| PipelineError::LockTamper(e.message))?,
+        None => Vec::new(),
+    };
+    Ok(Some(compute_affected_units(snap, &dirty).into_iter().map(UnitId).collect()))
+}
+
 pub fn execute_check_full(
     root: &Path,
     opts: &CheckOptions,
@@ -68,13 +110,11 @@ pub fn execute_check_full(
     cache: Option<&dyn ModuleCacheHook>,
 ) -> Result<CheckReport, PipelineError> {
     let started = Instant::now();
-    let trace_id = opts.trace_id;
     let mut health = [LayerStatus::Skip; 7];
     let mut all_diags = run_l0_integrity(scope_guard, root, &opts.hard_control_locks)?;
     health[0] = layer_status_from(&all_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        let ms = started.elapsed().as_millis() as u64;
-        return Ok(build_check_report(trace_id, opts, None, health, &all_diags, None, None, ms, None, 0, false));
+        return Ok(finish_report(started, opts, None, None, health, all_diags, None, None, None, Some(PipelineLayer::L0)));
     }
 
     let snap = ports.reader.load_snapshot(root)?;
@@ -83,15 +123,7 @@ pub fn execute_check_full(
         .and_then(|g| g.head_metadata(root).ok())
         .map(|(r, s)| (Some(r), Some(s)))
         .unwrap_or((None, None));
-    let affected_units: Option<BTreeSet<UnitId>> = if let Some(base) = &opts.base_ref {
-        let dirty = scope_guard
-            .map(|g| g.dirty_paths(root, Some(base)).map_err(|e| PipelineError::LockTamper(e.message)))
-            .transpose()?
-            .unwrap_or_default();
-        Some(compute_affected_units(&snap, &dirty).into_iter().map(UnitId).collect())
-    } else {
-        None
-    };
+    let affected_units = resolve_affected(root, opts, &snap, scope_guard)?;
     let (all_modules, cache_hit_pct) = collect_cst_modules(ports, hooks, &snap, cache)?;
     let unit_ids = scoped_unit_ids(&snap, &opts.scope);
     let modules = filter_modules_by_units(&all_modules, &unit_ids);
@@ -102,18 +134,14 @@ pub fn execute_check_full(
     health[3] = l3;
     all_diags.extend(static_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        let (ratcheted, debt, frozen) = apply_baseline_ratchet(all_diags, &baseline, &snap);
-        let ms = started.elapsed().as_millis() as u64;
-        return Ok(build_check_report(trace_id, opts, Some(&snap), health, &ratcheted, git_ref, git_sha, ms, cache_hit_pct, debt, frozen));
+        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L3)));
     }
 
     let l4_diags = run_l4_compiler(ports, hooks, &snap, &modules, &graph, affected_units.as_ref())?;
     health[4] = layer_status_from(&l4_diags);
     all_diags.extend(l4_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        let (ratcheted, debt, frozen) = apply_baseline_ratchet(all_diags, &baseline, &snap);
-        let ms = started.elapsed().as_millis() as u64;
-        return Ok(build_check_report(trace_id, opts, Some(&snap), health, &ratcheted, git_ref, git_sha, ms, cache_hit_pct, debt, frozen));
+        return Ok(finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L4)));
     }
 
     let l5_diags = run_l5_tests(ports, hooks, &snap, affected_units.as_ref())?;
@@ -123,20 +151,19 @@ pub fn execute_check_full(
     let l6_diags = run_l6_containment(root, &opts.scope, &snap, scope_guard)?;
     health[6] = layer_status_from(&l6_diags);
     all_diags.extend(l6_diags);
-    let (ratcheted, debt, frozen) = apply_baseline_ratchet(all_diags, &baseline, &snap);
-    let ms = started.elapsed().as_millis() as u64;
+    let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, None);
 
     if let Some(sink) = hooks.telemetry {
         sink.record_span(TraceSpan {
-            trace_id,
+            trace_id: opts.trace_id,
             span_id: [0u8; 8],
             parent_span_id: None,
             operation: "pipeline.check".into(),
             start_ns: 0,
-            duration_ns: ms.saturating_mul(1_000_000),
+            duration_ns: report.elapsed_ms.saturating_mul(1_000_000),
             attributes: BTreeMap::new(),
         });
     }
 
-    Ok(build_check_report(trace_id, opts, Some(&snap), health, &ratcheted, git_ref, git_sha, ms, cache_hit_pct, debt, frozen))
+    Ok(report)
 }

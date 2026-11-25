@@ -20,7 +20,7 @@ impl CommandPlugin for CmdScaffolderPlugin {
     fn run(
         &self,
         _args: &[String],
-        _snapshot: &WorkspaceSnapshot,
+        _snapshot: Option<&WorkspaceSnapshot>,
         _scope: Option<ExecutionScope>,
         _report_sink: Option<&dyn ReportSink>,
     ) -> ExitCode {

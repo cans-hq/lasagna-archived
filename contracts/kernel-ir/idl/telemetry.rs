@@ -121,9 +121,14 @@ pub enum TelemetryError {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaginationResolution {
+    pub page: u32,
     pub effective_limit: u32,
+    pub total_pages: u32,
+    pub total_items: u32,
     pub bypassed: bool,
     pub bypass_reason: Option<BypassReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_argv: Option<Vec<String>>,
     pub warnings: Vec<String>,
 }
 
@@ -137,6 +142,7 @@ pub enum ScreenPayload<'a> {
     Codegen(&'a CodegenReport),
     Init(&'a InitReport),
     PluginDoctor(&'a PluginDoctorReport),
+    ActionReceipt(&'a ActionReceiptReport),
 }
 
 /// `ExecutionScope` def in `screen-envelope.schema.json`:
@@ -204,6 +210,7 @@ pub struct UnitScopeSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PragmaStatus {
+    pub rule_id: String,
     pub file: PathBuf,
     pub line: u32,
     pub until: PhaseId,
@@ -478,6 +485,7 @@ pub struct CheckUnitDetail {
     pub layer_badges: Vec<String>,
     pub bpe_pct: u32,
     pub dirty_files: u32,
+    pub lock_badge: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +501,7 @@ pub struct HygieneSummaryExt {
     pub non_suppressible_pragmas_count: u32,
     pub hard_lock_warnings: u32,
     pub legacy_roots: Vec<LegacyRootStat>,
+    pub pragma_pressure: Vec<PragmaPressureEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -503,6 +512,17 @@ pub struct PragmaPressureEntry {
     pub until: PhaseId,
     pub expired: bool,
     pub non_suppressible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticCluster {
+    pub rule_id: String,
+    pub exit_code: u8,
+    pub pipeline_layer: PipelineLayer,
+    pub total_hits: u32,
+    pub unit_count: u32,
+    pub fix_hint: String,
+    pub samples: Vec<Diagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -518,11 +538,27 @@ pub struct CheckReport {
     pub footer: CheckStateFooter,
     pub exit_code: u8,
     #[serde(default)]
+    pub clusters: Vec<DiagnosticCluster>,
+    #[serde(default)]
     pub wave_label: Option<String>,
     #[serde(default)]
     pub unit_details: Vec<CheckUnitDetail>,
     #[serde(default)]
+    pub units_page: u32,
+    #[serde(default)]
+    pub units_total_pages: u32,
+    #[serde(default)]
+    pub units_hidden_count: u32,
+    #[serde(default)]
+    pub total_couplings_count: u32,
+    #[serde(default)]
     pub hygiene_ext: Option<HygieneSummaryExt>,
+    #[serde(default)]
+    pub precedence_winner: Option<u8>,
+    #[serde(default)]
+    pub precedence_over: Vec<u8>,
+    #[serde(default)]
+    pub fail_fast_stopped_at: Option<PipelineLayer>,
     #[serde(default)]
     pub unit_summary: Option<UnitSummary>,
     #[serde(default)]
@@ -560,6 +596,8 @@ pub struct ContextDeferredEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextPackReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
     pub scope: ExecutionScope,
     pub phase: PhaseId,
     pub tier_trace: String,
@@ -567,6 +605,7 @@ pub struct ContextPackReport {
     pub compile_check_detail: String,
     pub tokens_used: u32,
     pub tokens_budget: u32,
+    pub total_files: u32,
     pub chunk_index: u32,
     pub total_chunks: u32,
     pub cursor: Option<String>,
@@ -603,12 +642,20 @@ pub struct CommitLedgerEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromoteReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
     pub unit: UnitId,
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
     pub dry_run: bool,
     pub approval: ApprovalPolicy,
     pub signer: Option<String>,
+    pub verifier_label: Option<String>,
+    pub e2e_passed: u32,
+    pub e2e_total: u32,
+    pub upstream_floor: Option<PhaseId>,
+    pub allow_fake_fallback: bool,
+    pub test_globs: Vec<String>,
     pub layer_health: [LayerStatus; 7],
     pub gates: Vec<GateCheckItem>,
     pub blockers: Vec<Diagnostic>,
@@ -630,6 +677,8 @@ pub struct CascadeImpactRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DemoteReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
     pub unit: UnitId,
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
@@ -665,7 +714,10 @@ pub struct SweepArtifactRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SweepReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
     pub scope: ExecutionScope,
+    pub non_destructive: bool,
     pub base_sha: String,
     pub quarantine_id: String,
     pub quarantine_dir: PathBuf,
@@ -701,7 +753,17 @@ pub struct ConsumerBlastRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransitiveContractDep {
+    pub contract_id: ContractId,
+    pub abi_hash: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContractDiffReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
+    pub offline: bool,
     pub base_ref: String,
     pub target: ContractId,
     pub target_phase: PhaseId,
@@ -711,6 +773,7 @@ pub struct ContractDiffReport {
     pub old_abi_hash: String,
     pub new_abi_hash: String,
     pub published_anchor: Option<String>,
+    pub transitive_deps: Vec<TransitiveContractDep>,
     pub violations: Vec<Diagnostic>,
     pub diffs: Vec<ContractDiffEntry>,
     pub consumers: Vec<ConsumerBlastRow>,
@@ -730,6 +793,8 @@ pub struct CodegenViolationRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodegenReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
     pub target: ContractId,
     pub strict: bool,
     pub idl_kind: String,
@@ -752,7 +817,10 @@ pub struct InitBaselineCluster {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InitReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
     pub preset_ref: String,
+    pub flags_summary: Option<String>,
     pub brownfield_loc: u64,
     pub detected_lang: String,
     pub harness_count: u32,
@@ -783,6 +851,8 @@ pub struct PluginHealthRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginDoctorReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
     pub lockfile: PathBuf,
     pub abi_version: String,
     pub offline: bool,
@@ -790,6 +860,20 @@ pub struct PluginDoctorReport {
     pub env_scrub_count: u32,
     pub rows: Vec<PluginHealthRow>,
     pub faults: Vec<Diagnostic>,
+    pub exit_code: u8,
+    pub next_actions: Vec<AgentAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionReceiptReport {
+    pub trace_id: [u8; 16],
+    pub elapsed_ms: u64,
+    pub screen_id: ScreenId,
+    pub command: String,
+    pub scope: ExecutionScope,
+    pub summary_lines: Vec<String>,
+    pub items: Vec<ScreenItem>,
+    pub pagination: Option<PaginationState>,
     pub exit_code: u8,
     pub next_actions: Vec<AgentAction>,
 }
@@ -873,6 +957,7 @@ pub struct QuarantineEntry {
     pub original_path: PathBuf,
     pub quarantined_path: PathBuf,
     pub pre_blake3: [u8; 32],
+    pub bytes: u64,
     pub reason: String,
 }
 

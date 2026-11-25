@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::config::ResolvedGlobalConfig;
-use kernel_ir::idl::lifecycle::{LifecycleSchema, PhaseId};
+use kernel_ir::idl::lifecycle::{ApprovalPolicy, LifecycleSchema, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
 use kernel_ir::idl::telemetry::{
-    CascadeImpactRow, CodegenReport, ContextPackReport, ContractDiffReport, Diagnostic,
+    CascadeImpactRow, CodegenReport, CommitLedgerEntry, ContextPackReport, ContractDiffReport, Diagnostic,
     ExecutionScope, GateCheckItem, MutabilityShift, TelemetrySink, UnitScopeSpec,
 };
 use kernel_ir::idl::workspace::{
@@ -108,6 +108,7 @@ pub struct TransitionPlan {
     pub unit: UnitId,
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
+    pub approval: ApprovalPolicy,
     pub stages: Vec<u8>,
     pub test_globs: Vec<String>,
     pub requires_signature: bool,
@@ -117,6 +118,14 @@ pub struct TransitionPlan {
     pub upstream_floor: Option<PhaseId>,
     pub allow_fake_fallback: bool,
     pub mutability_shift: Option<MutabilityShift>,
+    pub ledger: Vec<CommitLedgerEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromoteBlocked {
+    pub plan: TransitionPlan,
+    pub blockers: Vec<Diagnostic>,
+    pub exit_code: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,11 +133,19 @@ pub struct DemotionPlan {
     pub unit: UnitId,
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
+    pub approval_label: String,
     pub cascaded_domains: Vec<DomainId>,
     pub restore_anchor_sha: Option<String>,
     pub requires_signature: bool,
     pub impact_rows: Vec<CascadeImpactRow>,
     pub pre_restore_diff_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DemoteBlocked {
+    pub plan: DemotionPlan,
+    pub blockers: Vec<Diagnostic>,
+    pub exit_code: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,7 +166,7 @@ pub trait LifecyclePlugin: Send + Sync {
         opts: &PromoteOpts,
         graph: &DomainGraph,
         snap: &WorkspaceSnapshot,
-    ) -> Result<TransitionPlan, Vec<Diagnostic>>;
+    ) -> Result<TransitionPlan, PromoteBlocked>;
     fn plan_demote(
         &self,
         unit: &UnitState,
@@ -157,7 +174,7 @@ pub trait LifecyclePlugin: Send + Sync {
         opts: &DemoteOpts,
         graph: &DomainGraph,
         snap: &WorkspaceSnapshot,
-    ) -> Result<DemotionPlan, Vec<Diagnostic>>;
+    ) -> Result<DemotionPlan, DemoteBlocked>;
     fn build_transition_manifests(
         &self,
         unit: &UnitState,
@@ -180,9 +197,11 @@ pub enum ContextTier {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextSlice {
+    pub trace_id: [u8; 16],
     pub target_domain: Option<DomainId>,
     pub layer: Option<LayerKind>,
     pub tier: ContextTier,
+    pub budget_only: bool,
     pub cursor: Option<String>,
     pub config: ResolvedGlobalConfig,
     pub modules: Vec<ParsedModule>,
@@ -239,7 +258,7 @@ pub trait CommandPlugin: Send + Sync {
     fn run(
         &self,
         args: &[String],
-        snapshot: &WorkspaceSnapshot,
+        snapshot: Option<&WorkspaceSnapshot>,
         scope: Option<ExecutionScope>,
         report_sink: Option<&dyn ReportSink>,
     ) -> ExitCode;

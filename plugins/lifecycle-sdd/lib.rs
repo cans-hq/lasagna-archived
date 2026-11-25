@@ -7,8 +7,8 @@ use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::{DomainId, DomainManifest, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
-    DemoteOpts, DemotionPlan, LifecycleEvalInput, LifecyclePlugin, PluginErr, PromoteOpts,
-    TransitionEvent, TransitionPlan,
+    DemoteBlocked, DemoteOpts, DemotionPlan, LifecycleEvalInput, LifecyclePlugin, PluginErr,
+    PromoteBlocked, PromoteOpts, TransitionEvent, TransitionPlan,
 };
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ impl LifecyclePlugin for LifecycleSddPlugin {
         _opts: &PromoteOpts,
         _graph: &DomainGraph,
         _snap: &WorkspaceSnapshot,
-    ) -> Result<TransitionPlan, Vec<Diagnostic>> {
+    ) -> Result<TransitionPlan, PromoteBlocked> {
         todo!("plan transactional promotion")
     }
 
@@ -41,7 +41,7 @@ impl LifecyclePlugin for LifecycleSddPlugin {
         _opts: &DemoteOpts,
         _graph: &DomainGraph,
         _snap: &WorkspaceSnapshot,
-    ) -> Result<DemotionPlan, Vec<Diagnostic>> {
+    ) -> Result<DemotionPlan, DemoteBlocked> {
         todo!("plan transactional demotion")
     }
 

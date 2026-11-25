@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use domain_containment::adapters::gix_worktree::{
     gix_containment_ports, GixScopeHook, GixWorktreeAdapter, SshSignerAdapter,
 };
 use domain_containment::flow::guard_scope::{
-    check_out_of_scope_output, run_sweep_report, sync_harness_files,
+    check_out_of_scope_output, run_sweep_report, sync_harness_files, ContainmentError,
 };
-use domain_containment::flow::transition::{execute_demote, execute_promote};
+use domain_containment::flow::transition::{execute_demote, execute_promote, PromoteOutcome};
 use domain_pipeline::adapters::fs_workspace::{
     os_pipeline_ports, FsWorkspaceReader, OsDelegateRunner, RayonTreeSitterPool,
 };
@@ -19,7 +20,7 @@ use domain_pipeline::flow::stage_dispatch::run_l1_to_l3_static;
 use domain_plugin_registry::adapters::fs_registry::{fs_registry_ports, FsRegistryStore};
 use domain_plugin_registry::flow::discover::{
     doctor_locked_plugins, load_verified_index, plugin_binary_path, read_lockfile_manifest,
-    route_external_command, verify_locked_plugins,
+    route_external_command, verify_locked_plugins, PluginProbeResult,
 };
 use domain_sandbox::adapters::stdio_sandbox::{os_sandbox_ports, OsStdioSandbox};
 use domain_sandbox::flow::dispatch_cmd::run_cmd_plugin;
@@ -28,9 +29,9 @@ use kernel_ir::idl::config::PaginationConfig;
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, CapabilitySpec, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule};
 use kernel_ir::idl::telemetry::{
-    CheckOptions, CheckStateFooter, DemoteReport, Diagnostic, ExecutionScope, FooterStatus,
-    LasagnaAgentScreenEnvelope, LayerStatus, PipelineLayer, PromoteReport, ScreenId,
-    ScreenPayload, Severity,
+    ActionReceiptReport, CheckOptions, CheckStateFooter, DemoteReport, Diagnostic,
+    ExecutionScope, FooterStatus, InitReport, LasagnaAgentScreenEnvelope, LayerStatus,
+    PipelineLayer, PromoteReport, ScreenId, ScreenPayload, Severity,
 };
 use kernel_ir::idl::workspace::{DomainId, LayerKind, WorkspaceSnapshot};
 use platform_cache::adapters::fs_store::FsCacheStore;
@@ -247,7 +248,7 @@ pub fn run_check_command(
     let pag_cfg = cfg_ref.map(|c| c.reporting.pagination.clone()).unwrap_or(PaginationConfig {
         default_page_size: 50, max_page_size: 500, bypass_on_file_output: true, bypass_for_sarif: true,
     });
-    let pag_probe = JsonlTelemetrySink::resolve_pagination(page, limit, 1, format, is_file_sink, &pag_cfg);
+    let pag_probe = JsonlTelemetrySink::resolve_pagination(page, limit, 1, 0, format, is_file_sink, &pag_cfg);
 
     let builtins = BuiltinPlugins::default();
     let builtin_ids = cfg_ref.map(|c| c.plugins.builtin_enabled.as_slice()).unwrap_or(&[]);
@@ -312,7 +313,8 @@ pub fn run_check_command(
     match execute_check_full(root, &opts, &p_ports, &hooks, Some(&scope_hook), Some(&cache)) {
         Ok(mut report) => {
             let total_pages = report.diagnostics_page.total_pages;
-            let pag = JsonlTelemetrySink::resolve_pagination(page, limit, total_pages, format, is_file_sink, &pag_cfg);
+            let total_items = report.diagnostics_page.total_diagnostics;
+            let pag = JsonlTelemetrySink::resolve_pagination(page, limit, total_pages, total_items, format, is_file_sink, &pag_cfg);
             for w in &pag.warnings {
                 eprintln!("{w}");
             }
@@ -361,6 +363,7 @@ pub fn run_sweep_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let trace_id = JsonlTelemetrySink::new_trace_id();
     let snap_opt = load_snap_opt(root);
     let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
     let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
@@ -373,7 +376,7 @@ pub fn run_sweep_command(
     let qdir = cfg_ref.map(|c| root.join(&c.containment.sweep.quarantine_dir)).unwrap_or_else(|| root.join(".lasagna/quarantine"));
     let patterns = cfg_ref.map(|c| c.containment.sweep.auto_purge_patterns.as_slice()).unwrap_or(&[]);
     let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
-    match run_sweep_report(root, &kernel_lock_path(root), &qdir, &scope, patterns, restore, &c_ports) {
+    match run_sweep_report(root, &kernel_lock_path(root), &qdir, &scope, patterns, restore, trace_id, &c_ports) {
         Ok(report) => emit_screen_report(&ScreenPayload::Sweep(&report), "lasagna sweep", ScreenId::SweepReceipt, format, output_path, report.exit_code),
         Err(_) => ExitCode::from(7),
     }
@@ -392,6 +395,8 @@ pub fn run_promote_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let trace_id = JsonlTelemetrySink::new_trace_id();
+    let started = Instant::now();
     let (Some(uid), Some(ph)) = (unit_id, phase) else { return ExitCode::from(1) };
     let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
     if let Some(out) = output_path.filter(|p| *p != "-") {
@@ -407,26 +412,55 @@ pub fn run_promote_command(
     let opts = PromoteOpts { wave: wave.map(|w| PhaseId(w.into())), dry_run };
     let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
     match execute_promote(root, &kernel_lock_path(root), unit, &PhaseId(ph.into()), &opts, sign, sig.map(Path::new), lc, &graph, &snap, &c_ports, Some(&sink), builtins.sync(&snap.config.plugins.builtin_enabled)) {
-        Ok(plan) => {
-            let report = PromoteReport {
-                unit: plan.unit,
-                from_phase: plan.from_phase,
-                to_phase: plan.to_phase,
-                dry_run,
-                approval: if plan.requires_signature { ApprovalPolicy::Signed } else { ApprovalPolicy::Auto },
-                signer: None,
-                layer_health: [LayerStatus::Pass; 7],
-                gates: plan.gate_checks,
-                blockers: Vec::new(),
-                mutability_shift: plan.mutability_shift,
-                ledger: Vec::new(),
-                exit_code: 0,
-                next_actions: Vec::new(),
-            };
+        Ok(PromoteOutcome { plan, signer }) => {
+            let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, plan, dry_run, signer, Vec::new(), 0);
             let sid = if dry_run { ScreenId::PromotePlan } else { ScreenId::PromoteReceipt };
             emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", sid, format, output_path, 0)
         }
-        Err(_) => ExitCode::from(2),
+        Err(ContainmentError::PromoteGateBlocked { plan, blockers, exit_code }) => {
+            let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, dry_run, None, blockers, exit_code);
+            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, output_path, exit_code)
+        }
+        Err(ContainmentError::PromoteSignatureDenied { plan, reason }) => {
+            let sig_diag = missing_sig_diag(unit.root_dir.join("manifest.yaml"), &plan.unit.0, &plan.from_phase, &reason, &format!("lasagna promote {} {} --sign", plan.unit.0, plan.to_phase.0));
+            let report = promote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, dry_run, None, vec![sig_diag], 2);
+            emit_screen_report(&ScreenPayload::Promote(&report), "lasagna promote", ScreenId::PromotePlan, format, output_path, 2)
+        }
+        Err(_) => ExitCode::from(7),
+    }
+}
+
+fn promote_report_from_plan(
+    trace_id: [u8; 16],
+    elapsed_ms: u64,
+    plan: plugin_abi::idl::hooks::TransitionPlan,
+    dry_run: bool,
+    signer: Option<String>,
+    blockers: Vec<Diagnostic>,
+    exit_code: u8,
+) -> PromoteReport {
+    PromoteReport {
+        trace_id,
+        elapsed_ms,
+        unit: plan.unit,
+        from_phase: plan.from_phase,
+        to_phase: plan.to_phase,
+        dry_run,
+        approval: plan.approval,
+        signer,
+        verifier_label: Some("allowed_signers".into()),
+        e2e_passed: plan.e2e_passed,
+        e2e_total: plan.e2e_total,
+        upstream_floor: plan.upstream_floor,
+        allow_fake_fallback: plan.allow_fake_fallback,
+        test_globs: plan.test_globs,
+        layer_health: [LayerStatus::Pass; 7],
+        gates: plan.gate_checks,
+        blockers,
+        mutability_shift: plan.mutability_shift,
+        ledger: plan.ledger,
+        exit_code,
+        next_actions: Vec::new(),
     }
 }
 
@@ -445,6 +479,8 @@ pub fn run_demote_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let trace_id = JsonlTelemetrySink::new_trace_id();
+    let started = Instant::now();
     let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
     if let Some(out) = output_path.filter(|p| *p != "-") {
         if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
@@ -465,24 +501,69 @@ pub fn run_demote_command(
     let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
     match execute_demote(root, &kernel_lock_path(root), unit, &target, &opts, approval_for(&unit.manifest.phase), approval_for(&target), sign, sig.map(Path::new), lc, &graph, &snap, &c_ports, Some(&sink), builtins.sync(&snap.config.plugins.builtin_enabled)) {
         Ok(plan) => {
-            let report = DemoteReport {
-                unit: plan.unit,
-                from_phase: plan.from_phase,
-                to_phase: plan.to_phase,
-                soft,
-                cascade,
-                denied: false,
-                approval_label: if plan.requires_signature { "Signed".into() } else { "Auto".into() },
-                impact_rows: plan.impact_rows,
-                blockers: Vec::new(),
-                reason: reason.into(),
-                pre_restore_diff_hash: plan.pre_restore_diff_hash,
-                exit_code: 0,
-                next_actions: Vec::new(),
-            };
+            let report = demote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, plan, soft, cascade, false, Vec::new(), reason, 0);
             emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, output_path, 0)
         }
-        Err(_) => ExitCode::from(2),
+        Err(ContainmentError::DemoteGateBlocked { plan, blockers, exit_code }) => {
+            let report = demote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, soft, cascade, true, blockers, reason, exit_code);
+            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, output_path, exit_code)
+        }
+        Err(ContainmentError::DemoteSignatureDenied { plan, reason: sig_err }) => {
+            let sig_diag = missing_sig_diag(unit.root_dir.join("manifest.yaml"), &plan.unit.0, &plan.from_phase, &sig_err, &format!("lasagna demote {} {} --soft --cascade --reason {} --sign", plan.unit.0, plan.to_phase.0, reason));
+            let report = demote_report_from_plan(trace_id, started.elapsed().as_millis() as u64, *plan, soft, cascade, true, vec![sig_diag], reason, 2);
+            emit_screen_report(&ScreenPayload::Demote(&report), "lasagna demote", ScreenId::DemotePlan, format, output_path, 2)
+        }
+        Err(_) => ExitCode::from(7),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn demote_report_from_plan(
+    trace_id: [u8; 16],
+    elapsed_ms: u64,
+    plan: plugin_abi::idl::hooks::DemotionPlan,
+    soft: bool,
+    cascade: bool,
+    denied: bool,
+    blockers: Vec<Diagnostic>,
+    reason: &str,
+    exit_code: u8,
+) -> DemoteReport {
+    DemoteReport {
+        trace_id,
+        elapsed_ms,
+        unit: plan.unit,
+        from_phase: plan.from_phase,
+        to_phase: plan.to_phase,
+        soft,
+        cascade,
+        denied,
+        approval_label: plan.approval_label,
+        impact_rows: plan.impact_rows,
+        blockers,
+        reason: reason.into(),
+        pre_restore_diff_hash: plan.pre_restore_diff_hash,
+        exit_code,
+        next_actions: Vec::new(),
+    }
+}
+
+fn missing_sig_diag(file: PathBuf, unit: &str, phase: &PhaseId, msg: &str, fix: &str) -> Diagnostic {
+    Diagnostic {
+        rule_id: "MISSING_CRYPTO_SIGNATURE".into(),
+        severity: Severity::Error,
+        domain: None,
+        file,
+        span: None,
+        message: msg.into(),
+        agent_fix_hint: fix.into(),
+        exit_code: 2,
+        pipeline_layer: PipelineLayer::L6,
+        unit: Some(unit.into()),
+        phase: Some(phase.clone()),
+        symbol: None,
+        snippet: None,
+        actions: Vec::new(),
     }
 }
 
@@ -493,7 +574,7 @@ pub fn run_ctx_command(
     contracts_all: bool,
     layer: Option<&str>,
     tier: &str,
-    _budget: bool,
+    budget: bool,
     cursor: Option<&str>,
     format: &str,
     output_path: Option<&str>,
@@ -520,9 +601,11 @@ pub fn run_ctx_command(
     };
     let parsed_layer = layer.and_then(|l| serde_json::from_str::<LayerKind>(&format!("\"{l}\"")).ok());
     let slice = ContextSlice {
+        trace_id: JsonlTelemetrySink::new_trace_id(),
         target_domain: unit.map(|s| DomainId(s.into())),
         layer: parsed_layer,
         tier: parsed_tier,
+        budget_only: budget,
         cursor: cursor.map(String::from),
         config: snap.config,
         modules,
@@ -544,6 +627,33 @@ impl ReportSink for BufferedReportSink {
     }
 }
 
+pub fn run_init_command(
+    root: &Path,
+    args: &[String],
+    yes: bool,
+    is_tty: bool,
+    format: &str,
+    output_path: Option<&str>,
+    allow_out_of_scope: bool,
+) -> ExitCode {
+    if is_tty && !yes && format == "tty" {
+        return run_init_wizard_tui(root);
+    }
+    run_scaffold_command(root, args, format, output_path, allow_out_of_scope)
+}
+
+fn run_init_wizard_tui(root: &Path) -> ExitCode {
+    let _ = root;
+    if let Ok(mut term) = ratatui::try_init() {
+        let _ = term.draw(|frame| {
+            let area = frame.area();
+            frame.render_widget(ratatui::widgets::Paragraph::new("LASAGNA INIT WIZARD"), area);
+        });
+        ratatui::restore();
+    }
+    ExitCode::from(0)
+}
+
 pub fn run_scaffold_command(
     root: &Path,
     args: &[String],
@@ -551,25 +661,43 @@ pub fn run_scaffold_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
-    let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
+    let is_init = args.first().map(String::as_str) == Some("init");
+    let snap_opt = load_snap_opt(root);
+    if !is_init && snap_opt.is_none() {
+        return ExitCode::from(7);
+    }
+    let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
+    let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, allow_out_of_scope) {
             return code;
         }
     }
     let builtins = BuiltinPlugins::default();
-    let Some(scaffolder) = builtins.scaffolder(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
+    let builtin_ids = cfg_ref.map(|c| c.plugins.builtin_enabled.as_slice()).unwrap_or(&[]);
+    let Some(scaffolder) = builtins.scaffolder(builtin_ids) else { return ExitCode::from(7) };
     let sink = BufferedReportSink(Mutex::new(Vec::new()));
-    let code = scaffolder.run(args, &snap, None, Some(&sink));
+    let code = scaffolder.run(args, snap_opt.as_ref(), None, Some(&sink));
     if let Ok(bytes) = sink.0.lock() {
+        if is_init {
+            if let Ok(report) = serde_json::from_slice::<InitReport>(&bytes) {
+                return emit_screen_report(&ScreenPayload::Init(&report), "lasagna init", ScreenId::InitReceipt, format, output_path, report.exit_code);
+            }
+        }
+        if let Ok(receipt) = serde_json::from_slice::<ActionReceiptReport>(&bytes) {
+            return emit_screen_report(&ScreenPayload::ActionReceipt(&receipt), &receipt.command, receipt.screen_id, format, output_path, receipt.exit_code);
+        }
         if let Ok(env) = serde_json::from_slice::<LasagnaAgentScreenEnvelope>(&bytes) {
-            let Ok(body) = JsonlTelemetrySink::render_envelope_output(&env, format) else {
-                return ExitCode::from(7);
-            };
-            if let Some(path) = output_path.filter(|p| *p != "-") {
-                let _ = JsonlTelemetrySink::write_report_atomic(Path::new(path), &body, format == "tty", snap.config.reporting.atomic_write, snap.config.reporting.create_parent_dirs, snap.config.reporting.max_bytes);
-            } else {
-                println!("{body}");
+            if let Ok(body) = JsonlTelemetrySink::render_envelope_output(&env, format) {
+                let atomic = cfg_ref.map(|c| c.reporting.atomic_write).unwrap_or(true);
+                let parents = cfg_ref.map(|c| c.reporting.create_parent_dirs).unwrap_or(true);
+                let max_bytes = cfg_ref.map(|c| c.reporting.max_bytes).unwrap_or(10_485_760);
+                if let Some(path) = output_path.filter(|p| *p != "-") {
+                    let _ = JsonlTelemetrySink::write_report_atomic(Path::new(path), &body, format == "tty", atomic, parents, max_bytes);
+                } else {
+                    println!("{body}");
+                }
             }
         }
     }
@@ -647,6 +775,7 @@ pub fn run_plugin_doctor(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let trace_id = JsonlTelemetrySink::new_trace_id();
     let snap_opt = load_snap_opt(root);
     let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
     let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
@@ -661,7 +790,8 @@ pub fn run_plugin_doctor(
     let timeout_ms = cfg_ref.map(|c| c.plugins.sandbox.stdio_process_timeout_ms).unwrap_or(10_000);
     let scrub_count = cfg_ref.map(|c| c.containment.isolation.env_scrub.len() as u32).unwrap_or(0);
     let reg_ports = fs_registry_ports(&FsRegistryStore, None);
-    match doctor_locked_plugins(&lockfile, &download_dir, KERNEL_ABI_VERSION, timeout_ms, scrub_count, "lasagna plugin fetch --frozen", &reg_ports) {
+    let probes: Vec<PluginProbeResult> = Vec::new();
+    match doctor_locked_plugins(&lockfile, &download_dir, KERNEL_ABI_VERSION, timeout_ms, scrub_count, "lasagna plugin fetch --frozen", trace_id, &probes, &reg_ports) {
         Ok(report) => emit_screen_report(&ScreenPayload::PluginDoctor(&report), "lasagna plugin doctor", ScreenId::PluginListDoctor, format, output_path, report.exit_code),
         Err(_) => ExitCode::from(7),
     }

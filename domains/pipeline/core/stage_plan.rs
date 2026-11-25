@@ -4,7 +4,7 @@ use kernel_ir::idl::lifecycle::{PhaseId, PhaseSpec};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
 use kernel_ir::idl::telemetry::{
     CheckOptions, CheckReport, Diagnostic, DiagnosticPage, ExecutionScope, LayerStatus,
-    UnitScopeSpec,
+    PipelineLayer, UnitScopeSpec,
 };
 use kernel_ir::idl::workspace::{BaselineFile, UnitId, UnitState, WorkspaceSnapshot};
 
@@ -72,6 +72,7 @@ pub fn build_check_report(
     _cache_hit_pct: Option<f64>,
     _baseline_debt_count: u32,
     _is_baseline_frozen: bool,
+    _fail_fast_stopped_at: Option<PipelineLayer>,
 ) -> CheckReport {
     todo!("assemble CheckReport and CheckStateFooter")
 }

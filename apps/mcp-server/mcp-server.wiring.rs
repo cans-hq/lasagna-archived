@@ -204,9 +204,11 @@ pub fn dispatch_tool_call(root: &Path, tool: &str, args: &Value) -> Result<Value
             };
             let layer = args.get("layer").and_then(Value::as_str).and_then(|l| serde_json::from_str(&format!("\"{l}\"")).ok());
             let slice = ContextSlice {
+                trace_id: JsonlTelemetrySink::new_trace_id(),
                 target_domain: args.get("unit").and_then(Value::as_str).map(|s| DomainId(s.into())),
                 layer,
                 tier,
+                budget_only: args.get("budget").and_then(Value::as_bool).unwrap_or(false),
                 cursor: args.get("cursor").and_then(Value::as_str).map(String::from),
                 config: snap.config, modules, contracts: snap.contracts.into_values().collect(),
             };
@@ -238,7 +240,7 @@ pub fn dispatch_tool_call(root: &Path, tool: &str, args: &Value) -> Result<Value
             let opts = PromoteOpts { wave: None, dry_run: args.get("dry_run").and_then(Value::as_bool).unwrap_or(true) };
             let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
             execute_promote(root, &root.join(".lasagna/.lock"), unit, &PhaseId(ph.into()), &opts, false, None, lc, &graph, &snap, &c_ports, Some(&sink), sync)
-                .map(|p| serde_json::to_value(p).unwrap_or_else(|e| json!({ "error": e.to_string() })))
+                .map(|o| serde_json::to_value(o.plan).unwrap_or_else(|e| json!({ "error": e.to_string() })))
                 .map_err(|e| (-32000, format!("{e:?}")))
         }
         "lasagna_contract_diff" => {
@@ -265,7 +267,7 @@ pub fn dispatch_tool_call(root: &Path, tool: &str, args: &Value) -> Result<Value
             let cmd: &dyn CommandPlugin = enabled(&snap.config.plugins.builtin_enabled, "cmd-scaffolder")
                 .then_some(&CmdScaffolderPlugin as &dyn CommandPlugin)
                 .ok_or((-32000, "cmd-scaffolder disabled".into()))?;
-            let code = cmd.run(&argv, &snap, None, None);
+            let code = cmd.run(&argv, Some(&snap), None, None);
             Ok(json!({ "exit_code": code.0 }))
         }
         _ => Err((-32601, format!("unknown tool: {tool}"))),

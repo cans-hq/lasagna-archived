@@ -1,7 +1,12 @@
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use kernel_ir::idl::lifecycle::PhaseSpec;
-use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, QuarantineManifest, SweepReport, UnitScopeSpec};
+use kernel_ir::idl::telemetry::{
+    Diagnostic, ExecutionScope, QuarantineEntry, QuarantineManifest, SweepArtifactRow, SweepReport,
+    SweepViolationKind, UnitScopeSpec,
+};
+use plugin_abi::idl::hooks::{DemotionPlan, TransitionPlan};
 
 use crate::core::quarantine::plan_sweep_targets;
 use crate::core::scope_guard::{
@@ -10,13 +15,17 @@ use crate::core::scope_guard::{
 };
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum ContainmentError {
     NotImplemented,
     HardLockTamper(PathBuf),
     ScopeViolation(PathBuf),
     DirtyTreeRequiresForce,
     GateBlocked(Vec<Diagnostic>),
+    PromoteGateBlocked { plan: Box<TransitionPlan>, blockers: Vec<Diagnostic>, exit_code: u8 },
+    PromoteSignatureDenied { plan: Box<TransitionPlan>, reason: String },
+    DemoteGateBlocked { plan: Box<DemotionPlan>, blockers: Vec<Diagnostic>, exit_code: u8 },
+    DemoteSignatureDenied { plan: Box<DemotionPlan>, reason: String },
     SignatureRequired,
     SignatureInvalid(String),
     GitFault(String),
@@ -154,6 +163,7 @@ pub fn run_sweep_batch(
     Ok(result?)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_sweep_report(
     root: &Path,
     lock_path: &Path,
@@ -161,8 +171,10 @@ pub fn run_sweep_report(
     scope: &ExecutionScope,
     auto_purge_patterns: &[String],
     restore_id: Option<&str>,
+    trace_id: [u8; 16],
     ports: &ContainmentPorts<'_>,
 ) -> Result<SweepReport, ContainmentError> {
+    let started = Instant::now();
     let base_sha = ports.worktree.head_sha(root)?;
     let manifest = match restore_id {
         Some(qid) => {
@@ -173,17 +185,47 @@ pub fn run_sweep_report(
         }
         None => run_sweep_batch(root, lock_path, quarantine_dir, &[], scope, auto_purge_patterns, ports)?,
     };
+    let rows: Vec<SweepArtifactRow> = manifest.entries.iter().map(entry_to_row).collect();
+    let total_bytes: u64 = manifest.entries.iter().map(|e| e.bytes).sum();
+    let tamper_detected = rows.iter().any(|r| r.violation == SweepViolationKind::HardLockTamper);
+    let exit_code = if tamper_detected { 6 } else { 0 };
     Ok(SweepReport {
+        trace_id,
+        elapsed_ms: started.elapsed().as_millis() as u64,
         scope: scope.clone(),
+        non_destructive: true,
         base_sha,
         quarantine_id: manifest.quarantine_id,
         quarantine_dir: quarantine_dir.to_path_buf(),
-        tamper_detected: false,
+        tamper_detected,
         total_artifacts: manifest.entries.len() as u32,
-        total_bytes: 0,
-        rows: Vec::new(),
+        total_bytes,
+        rows,
         post_sweep_warning: None,
-        exit_code: 0,
+        exit_code,
         next_actions: Vec::new(),
     })
+}
+
+fn classify_entry_kind(reason: &str) -> SweepViolationKind {
+    if reason.contains("HARD_LOCK_TAMPER") {
+        SweepViolationKind::HardLockTamper
+    } else if reason.contains("LEGACY_EXPANSION") {
+        SweepViolationKind::LegacyExpansion
+    } else if reason.contains("AUTO_PURGE") {
+        SweepViolationKind::AutoPurgeStem
+    } else {
+        SweepViolationKind::OutOfScope
+    }
+}
+
+fn entry_to_row(e: &QuarantineEntry) -> SweepArtifactRow {
+    let hex: String = e.pre_blake3[..4].iter().map(|b| format!("{b:02x}")).collect();
+    SweepArtifactRow {
+        violation: classify_entry_kind(&e.reason),
+        path: e.original_path.to_string_lossy().into_owned(),
+        pre_blake3_short: hex,
+        disposition: e.quarantined_path.to_string_lossy().into_owned(),
+        count: 1,
+    }
 }

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use kernel_ir::idl::telemetry::{
     Diagnostic, PipelineLayer, PluginDoctorReport, PluginHealthRow, Severity,
@@ -8,6 +9,13 @@ use kernel_ir::idl::workspace::{IndexedCommandSpec, LockfileManifest, PluginInde
 use crate::core::abi_verifier::{find_command, validate_command_index, verify_abi_major};
 use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri, RegistryFault};
 use crate::ports::registry_io::{LockfileStorePort, RemoteFetchPort};
+
+#[derive(Debug, Clone)]
+pub struct PluginProbeResult {
+    pub id: String,
+    pub rule_id: Option<String>,
+    pub diagnostic: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistryError {
@@ -98,8 +106,11 @@ pub fn doctor_locked_plugins(
     stdio_timeout_ms: u64,
     env_scrub_count: u32,
     remediation_hint: &str,
+    trace_id: [u8; 16],
+    probes: &[PluginProbeResult],
     ports: &RegistryPorts<'_>,
 ) -> Result<PluginDoctorReport, RegistryError> {
+    let started = Instant::now();
     let manifest = ports.store.read_lockfile(lockfile_path)?;
     let mut rows = Vec::new();
     let mut faults = Vec::new();
@@ -120,11 +131,17 @@ pub fn doctor_locked_plugins(
     let verified = ports.store.verify_artifacts_batch(&batch)?;
     for ((id, entry), (_, sha_ok, actual)) in manifest.plugins.iter().zip(verified) {
         let uri_ok = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
-        let passed = uri_ok && sha_ok;
+        let cap_denied = entry.capabilities.net || entry.capabilities.fs_write.iter().any(|g| g == "**");
+        let probe_fail = probes.iter().find(|p| &p.id == id && p.rule_id.is_some());
+        let passed = uri_ok && sha_ok && !cap_denied && probe_fail.is_none();
         let (rule_id, msg) = if !uri_ok {
             ("MUTABLE_SOURCE_URI", format!("MUTABLE_SOURCE_URI (`{}`)", entry.source))
         } else if !sha_ok {
             ("LOCKFILE_SHA_MISMATCH", format!("LOCKFILE_SHA_MISMATCH (locked {} != cached {actual})", entry.sha256))
+        } else if cap_denied {
+            ("CAPABILITY_DENIED", "CAPABILITY_DENIED (requested `net: true` or `fs_write: [\"**\"]`)".into())
+        } else if let Some(pf) = probe_fail {
+            (pf.rule_id.as_deref().unwrap_or("PLUGIN_SANDBOX_FAULT"), pf.diagnostic.clone().unwrap_or_default())
         } else {
             ("", format!("abi: {abi_version} · verified"))
         };
@@ -154,6 +171,8 @@ pub fn doctor_locked_plugins(
         }
     }
     Ok(PluginDoctorReport {
+        trace_id,
+        elapsed_ms: started.elapsed().as_millis() as u64,
         lockfile: lockfile_path.to_path_buf(),
         abi_version: abi_version.into(),
         offline: true,

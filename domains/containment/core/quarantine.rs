@@ -13,10 +13,9 @@ pub fn required_demote_approval(_current: ApprovalPolicy, _target: ApprovalPolic
 }
 
 pub fn plan_sweep_targets(
-    dirty: &[PathBuf],
+    _dirty: &[PathBuf],
     _scope: &ExecutionScope,
     _auto_purge_patterns: &[String],
 ) -> SweepPlan {
-    let _ = dirty;
     todo!("classify dirty/untracked paths into quarantine_targets") // stub-until: P3
 }

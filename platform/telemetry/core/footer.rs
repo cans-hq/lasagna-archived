@@ -12,6 +12,7 @@ pub fn resolve_pagination_policy(
     _page: u32,
     _requested_limit: Option<u32>,
     _total_pages: u32,
+    _total_items: u32,
     _format: &str,
     _is_file_sink: bool,
     _cfg: &PaginationConfig,
@@ -43,11 +44,11 @@ pub fn render_tty_hud(_report: &CheckReport) -> String {
 }
 
 pub fn render_tty_screen(_screen: &ScreenPayload<'_>) -> String {
-    todo!("render TTY screen fixture from typed report") // stub-until: P3
+    todo!("render TTY screen fixture from typed report")
 }
 
 pub fn render_tty_envelope(_envelope: &LasagnaAgentScreenEnvelope) -> String {
-    todo!("render TTY screen from LasagnaAgentScreenEnvelope") // stub-until: P3
+    todo!("render TTY screen from LasagnaAgentScreenEnvelope")
 }
 
 pub fn check_report_to_envelope(

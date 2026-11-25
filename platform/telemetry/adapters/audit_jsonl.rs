@@ -45,11 +45,12 @@ impl JsonlTelemetrySink {
         page: u32,
         limit: Option<u32>,
         total_pages: u32,
+        total_items: u32,
         format: &str,
         is_file_sink: bool,
         cfg: &PaginationConfig,
     ) -> PaginationResolution {
-        footer::resolve_pagination_policy(page, limit, total_pages, format, is_file_sink, cfg)
+        footer::resolve_pagination_policy(page, limit, total_pages, total_items, format, is_file_sink, cfg)
     }
 
     pub fn apply_pagination(state: &mut Option<PaginationState>, res: &PaginationResolution) {

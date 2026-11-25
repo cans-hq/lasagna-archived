@@ -1,6 +1,7 @@
 #[path = "cli.wiring.rs"]
 mod wiring;
 
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -153,13 +154,21 @@ enum Commands {
         #[arg(long, default_value = "tty")]
         format: String,
     },
-    Domain { args: Vec<String> },
+    Domain {
+        args: Vec<String>,
+        #[arg(long, default_value = "tty")]
+        format: String,
+    },
     Contract {
         args: Vec<String>,
         #[arg(long, default_value = "tty")]
         format: String,
     },
-    Preset { args: Vec<String> },
+    Preset {
+        args: Vec<String>,
+        #[arg(long, default_value = "tty")]
+        format: String,
+    },
     Plugin {
         args: Vec<String>,
         #[arg(long, default_value = "tty")]
@@ -281,21 +290,23 @@ fn main() -> ExitCode {
             if let Some(v) = adopt { args.extend(["--adopt".into(), v]); }
             if let Some(v) = domain { args.extend(["--domain".into(), v]); }
             if yes { args.push("--yes".into()); }
-            wiring::run_scaffold_command(
+            wiring::run_init_command(
                 Path::new("."),
                 &args,
+                yes,
+                std::io::stdout().is_terminal(),
                 &format,
                 cli.output.output.as_deref(),
                 cli.output.allow_out_of_scope_write,
             )
         }
-        Commands::Domain { args } => {
+        Commands::Domain { args, format } => {
             let mut full = vec!["domain".into()];
             full.extend(args);
             wiring::run_scaffold_command(
                 Path::new("."),
                 &full,
-                "tty",
+                &format,
                 cli.output.output.as_deref(),
                 cli.output.allow_out_of_scope_write,
             )
@@ -307,10 +318,10 @@ fn main() -> ExitCode {
             cli.output.output.as_deref(),
             cli.output.allow_out_of_scope_write,
         ),
-        Commands::Preset { args } => {
+        Commands::Preset { args, format } => {
             let mut full = vec!["preset".into()];
             full.extend(args);
-            wiring::run_scaffold_command(Path::new("."), &full, "tty", cli.output.output.as_deref(), cli.output.allow_out_of_scope_write)
+            wiring::run_scaffold_command(Path::new("."), &full, &format, cli.output.output.as_deref(), cli.output.allow_out_of_scope_write)
         }
         Commands::Plugin { args, format } => wiring::run_plugin_command(Path::new("."), &args, &format, cli.output.output.as_deref(), cli.output.allow_out_of_scope_write),
         Commands::Mcp { stdio, sse } => {

@@ -16,6 +16,30 @@ use crate::core::quarantine::required_demote_approval;
 use crate::flow::guard_scope::{ContainmentError, ContainmentPorts};
 use crate::ports::git_containment::WorktreePort;
 
+#[derive(Debug, Clone)]
+pub struct PromoteOutcome {
+    pub plan: TransitionPlan,
+    pub signer: Option<String>,
+}
+
+fn verify_sig_or_deny(
+    root: &Path,
+    sign_requested: bool,
+    sig_path: Option<&Path>,
+    unit_id: &str,
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+) -> Result<String, String> {
+    if !sign_requested && sig_path.is_none() {
+        return Err("missing --sign or --sig".into());
+    }
+    let signers = root.join(&snap.config.telemetry.allowed_signers);
+    ports
+        .signer
+        .verify_signature(&signers, sig_path, unit_id.as_bytes())
+        .map_err(|e| format!("{e:?}"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn execute_promote(
     root: &Path,
@@ -31,45 +55,60 @@ pub fn execute_promote(
     ports: &ContainmentPorts<'_>,
     telemetry: Option<&dyn TelemetrySink>,
     sync: Option<&dyn SyncPlugin>,
-) -> Result<TransitionPlan, ContainmentError> {
+) -> Result<PromoteOutcome, ContainmentError> {
     let plan = lifecycle
         .plan_promote(unit, target, opts, graph, snap)
-        .map_err(ContainmentError::GateBlocked)?;
+        .map_err(|b| ContainmentError::PromoteGateBlocked {
+            plan: Box::new(b.plan),
+            blockers: b.blockers,
+            exit_code: b.exit_code,
+        })?;
+    let mut signer = None;
     if plan.requires_signature && !opts.dry_run {
-        if !sign_requested && sig_path.is_none() {
-            return Err(ContainmentError::SignatureRequired);
-        }
-        let signers = root.join(&snap.config.telemetry.allowed_signers);
-        ports.signer.verify_signature(&signers, sig_path, unit.manifest.id.0.as_bytes())?;
+        let principal = verify_sig_or_deny(root, sign_requested, sig_path, &unit.manifest.id.0, snap, ports)
+            .map_err(|reason| ContainmentError::PromoteSignatureDenied {
+                plan: Box::new(plan.clone()),
+                reason,
+            })?;
+        signer = Some(principal);
     }
     if !opts.dry_run {
-        ports.worktree.acquire_lock(lock_path)?;
-        let sha = ports.worktree.head_sha(root)?;
-        let updates = lifecycle.build_transition_manifests(unit, target, &sha, &[], false, snap);
-        ports.signer.write_manifests_batch(&updates)?;
-        ports.worktree.release_lock(lock_path)?;
-        if let Some(sp) = sync {
-            sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, ports.worktree)?;
-        }
-        lifecycle.on_transitioned(TransitionEvent {
+        commit_promote(root, lock_path, unit, target, &plan, lifecycle, snap, ports, telemetry, sync)?;
+    }
+    Ok(PromoteOutcome { plan, signer })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_promote(
+    root: &Path,
+    lock_path: &Path,
+    unit: &UnitState,
+    target: &PhaseId,
+    plan: &TransitionPlan,
+    lifecycle: &dyn LifecyclePlugin,
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+    telemetry: Option<&dyn TelemetrySink>,
+    sync: Option<&dyn SyncPlugin>,
+) -> Result<(), ContainmentError> {
+    ports.worktree.acquire_lock(lock_path)?;
+    let sha = ports.worktree.head_sha(root)?;
+    let updates = lifecycle.build_transition_manifests(unit, target, &sha, &[], false, snap);
+    ports.signer.write_manifests_batch(&updates)?;
+    ports.worktree.release_lock(lock_path)?;
+    if let Some(sp) = sync {
+        sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, ports.worktree)?;
+    }
+    lifecycle
+        .on_transitioned(TransitionEvent {
             unit: plan.unit.clone(),
             from_phase: plan.from_phase.clone(),
             to_phase: plan.to_phase.clone(),
-            anchor_sha: sha.clone(),
+            anchor_sha: sha,
         })
         .map_err(|e| ContainmentError::GitFault(e.message))?;
-        emit_transition_audit(
-            telemetry,
-            TransitionKind::Promote,
-            unit,
-            &plan.from_phase,
-            &plan.to_phase,
-            Vec::new(),
-            None,
-            None,
-        );
-    }
-    Ok(plan)
+    emit_transition_audit(telemetry, TransitionKind::Promote, unit, &plan.from_phase, &plan.to_phase, Vec::new(), None, None);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -92,13 +131,19 @@ pub fn execute_demote(
 ) -> Result<DemotionPlan, ContainmentError> {
     let plan = lifecycle
         .plan_demote(unit, target, opts, graph, snap)
-        .map_err(ContainmentError::GateBlocked)?;
-    if required_demote_approval(current_approval, target_approval) == ApprovalPolicy::Signed {
-        if !sign_requested && sig_path.is_none() {
-            return Err(ContainmentError::SignatureRequired);
-        }
-        let signers = root.join(&snap.config.telemetry.allowed_signers);
-        ports.signer.verify_signature(&signers, sig_path, unit.manifest.id.0.as_bytes())?;
+        .map_err(|b| ContainmentError::DemoteGateBlocked {
+            plan: Box::new(b.plan),
+            blockers: b.blockers,
+            exit_code: b.exit_code,
+        })?;
+    let needs_sig = plan.requires_signature
+        || required_demote_approval(current_approval, target_approval) == ApprovalPolicy::Signed;
+    if needs_sig {
+        verify_sig_or_deny(root, sign_requested, sig_path, &unit.manifest.id.0, snap, ports)
+            .map_err(|reason| ContainmentError::DemoteSignatureDenied {
+                plan: Box::new(plan.clone()),
+                reason,
+            })?;
     }
     ports.worktree.acquire_lock(lock_path)?;
     let (kind, pre_hash, cascade) = match opts.mode {

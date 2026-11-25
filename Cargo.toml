@@ -47,6 +47,8 @@ minijinja = "2.5.0"
 uuid = { version = "1.11.0", features = ["v7"] }
 globset = "0.4.15"
 which = "7.0.0"
+crossterm = "0.28.1"
+ratatui = { version = "0.29.0", default-features = false, features = ["crossterm"] }
 
 # Minimum-resource profile: minimal RAM, zero debug symbols, single codegen unit, no incremental cache bloat
 [profile.min-res]
