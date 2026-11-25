@@ -7,7 +7,7 @@ pub mod adapters;
 
 use std::path::Path;
 
-use kernel_ir::idl::telemetry::CodegenReport;
+use kernel_ir::idl::reports::CodegenReport;
 use plugin_abi::idl::hooks::{CodegenPlugin, PluginErr};
 
 pub struct CodegenIdlPlugin;

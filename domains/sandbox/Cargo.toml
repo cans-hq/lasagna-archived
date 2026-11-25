@@ -11,5 +11,6 @@ path = "lib.rs"
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
+serde.workspace = true
 serde_json.workspace = true
 which.workspace = true

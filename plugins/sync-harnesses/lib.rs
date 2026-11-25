@@ -16,4 +16,8 @@ impl SyncPlugin for SyncHarnessesPlugin {
         flow::target_files(root, &adapters::fs_targets::FsHarnessTargetAdapter)
     }
     fn render_fence(&self, map: &RepoMapSummary) -> String { flow::render_fence(map) }
+    fn inject_fence(&self, existing: &str, fence_body: &str) -> String {
+        flow::inject_fence(existing, fence_body)
+    }
+    fn render_repo_map(&self, map: &RepoMapSummary) -> String { flow::render_repo_map(map) }
 }

@@ -1,18 +1,19 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use kernel_ir::idl::lifecycle::PhaseSpec;
-use kernel_ir::idl::telemetry::{
-    ActorIdentity, ArtifactRef, AuditCategory, AuditEvent, AuditOutcome, Diagnostic,
-    ExecutionScope, QuarantineEntry, QuarantineManifest, RepoContext, SweepArtifactRow,
-    SweepReport, SweepViolationKind, TelemetrySink, UnitScopeSpec,
+use kernel_ir::idl::audit::{
+    ActorIdentity, ArtifactRef, AuditCategory, AuditEvent, AuditOutcome, QuarantineEntry,
+    QuarantineManifest, RepoContext, TelemetrySink,
 };
+use kernel_ir::idl::lifecycle::PhaseSpec;
+use kernel_ir::idl::reports::{SweepArtifactRow, SweepReport, SweepViolationKind};
+use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use plugin_abi::idl::hooks::{DemotionPlan, TransitionPlan};
 
 use crate::core::quarantine::plan_sweep_targets;
 use crate::core::scope_guard::{
     evaluate_hard_locks, evaluate_scope_and_write_rules, evaluate_scope_and_write_rules_units,
-    normalize_lexical, path_starts_with_os,
+    is_live_unit_target, normalize_lexical, path_starts_with_os, validate_filename_template,
 };
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 
@@ -21,6 +22,9 @@ pub enum ContainmentError {
     NotImplemented,
     HardLockTamper(PathBuf),
     ScopeViolation(PathBuf),
+    LiveSourceOutputForbidden(PathBuf),
+    InvalidFilenameTemplate(String),
+    LiveSourceOutputTarget(PathBuf),
     DirtyTreeRequiresForce,
     GateBlocked(Vec<Diagnostic>),
     PromoteGateBlocked { plan: Box<TransitionPlan>, blockers: Vec<Diagnostic>, exit_code: u8 },
@@ -66,36 +70,45 @@ fn expand_unit_specs(units: &[UnitScopeSpec]) -> Vec<UnitScopeSpec> {
         .map(|u| {
             let mut spec = u.clone();
             let root_s = u.root_dir.to_string_lossy();
+            let short_unit = u.root_dir.file_name().and_then(|s| s.to_str()).unwrap_or(&u.unit.0);
             for wr in &mut spec.phase.write_rules {
-                wr.target = wr.target.replace("{unit_root}", &root_s).replace("{unit}", &u.unit.0);
+                wr.target = wr.target.replace("{unit_root}", &root_s).replace("{unit}", short_unit);
             }
             spec
         })
         .collect()
 }
 
+fn repo_relative_lexical(target: &Path, root: &Path) -> PathBuf {
+    let norm_target = normalize_lexical(target);
+    let norm_root = normalize_lexical(root);
+    norm_target.strip_prefix(&norm_root).map(PathBuf::from).unwrap_or(norm_target)
+}
+
 pub fn check_out_of_scope_output(
+    root: &Path,
     target: &Path,
     output_dir: &Path,
     hard_locks: &[String],
+    live_unit_files: &[PathBuf],
     allow_out_of_scope: bool,
 ) -> Result<(), ContainmentError> {
-    let norm_target = normalize_lexical(target);
-    let norm_out = normalize_lexical(output_dir);
+    let rel_target = repo_relative_lexical(target, root);
+    let rel_out = repo_relative_lexical(output_dir, root);
+    if live_unit_files.iter().any(|f| repo_relative_lexical(f, root) == rel_target) {
+        return Err(ContainmentError::LiveSourceOutputTarget(rel_target));
+    }
     if hard_locks.iter().any(|l| {
         let prefix = normalize_lexical(Path::new(l.trim_end_matches("/**")));
-        path_starts_with_os(&norm_target, &prefix)
-    }) && !path_starts_with_os(&norm_target, &norm_out)
+        path_starts_with_os(&rel_target, &prefix)
+    }) && !path_starts_with_os(&rel_target, &rel_out)
     {
-        return Err(ContainmentError::HardLockTamper(norm_target));
+        return Err(ContainmentError::HardLockTamper(rel_target));
     }
-    if path_starts_with_os(&norm_target, &norm_out) {
+    if path_starts_with_os(&rel_target, &rel_out) || allow_out_of_scope {
         return Ok(());
     }
-    if allow_out_of_scope {
-        return Ok(());
-    }
-    Err(ContainmentError::ScopeViolation(norm_target))
+    Err(ContainmentError::ScopeViolation(rel_target))
 }
 
 pub fn verify_l0_hard_locks(

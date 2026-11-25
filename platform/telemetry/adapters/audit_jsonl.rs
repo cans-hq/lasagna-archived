@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use kernel_ir::idl::audit::{AuditEvent, TelemetrySink, TraceSpan};
 use kernel_ir::idl::config::PaginationConfig;
+use kernel_ir::idl::reports::{CheckReport, ScreenPayload};
 use kernel_ir::idl::telemetry::{
-    AuditEvent, CheckReport, CheckStateFooter, LasagnaAgentScreenEnvelope, PaginationResolution,
-    PaginationState, ScreenId, ScreenPayload, TelemetryError, TelemetrySink, TraceSpan,
+    CheckStateFooter, LasagnaAgentScreenEnvelope, PaginationResolution, PaginationState,
+    ScreenId, TelemetryError,
 };
 
 #[derive(Debug, Clone)]

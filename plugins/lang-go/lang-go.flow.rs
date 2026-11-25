@@ -9,10 +9,17 @@ use plugin_abi::idl::hooks::{CompilerSpec, GrammarSource, LanguageGrammar, Seman
 use crate::core::{delegate, resolver};
 use crate::ports::GoWorkspacePort;
 
+const CANONICAL_QUERY_KEYS: &[&str] = &[
+    "exports", "imports", "stubs", "sql_tables", "tests", "purity",
+    "flow_math", "loop_io", "primitives", "slop", "stems",
+];
+
 pub fn grammar() -> LanguageGrammar {
     let scm = include_str!("assets/go.scm");
     let mut queries_scm = BTreeMap::new();
-    queries_scm.insert("imports".into(), scm.into());
+    for key in CANONICAL_QUERY_KEYS {
+        queries_scm.insert((*key).into(), scm.into());
+    }
     LanguageGrammar { language_id: "go".into(), grammar_source: GrammarSource::BuiltIn, queries_scm }
 }
 
@@ -27,8 +34,8 @@ pub fn compiler_cmd(unit: &UnitState, port: &dyn GoWorkspacePort) -> Option<Comp
     port.has_gomod(&unit.root_dir).then(|| delegate::go_vet_spec(unit)).flatten()
 }
 
-pub fn semantic_analyzer_cmd(_unit: &UnitState, _port: &dyn GoWorkspacePort) -> Option<CompilerSpec> {
-    None
+pub fn semantic_analyzer_cmd(unit: &UnitState, port: &dyn GoWorkspacePort) -> Option<CompilerSpec> {
+    port.has_gomod(&unit.root_dir).then(|| delegate::golangci_lint_spec(unit)).flatten()
 }
 
 pub fn evaluate_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {

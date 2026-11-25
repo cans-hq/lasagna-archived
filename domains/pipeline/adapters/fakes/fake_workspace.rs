@@ -24,6 +24,10 @@ impl WorkspaceReaderPort for FakeWorkspaceReader {
         todo!("fake load BaselineFile")
     }
 
+    fn verify_l0_lockfiles(&self, _root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
+        todo!("fake verify L0 lockfile integrity")
+    }
+
     fn collect_modules(&self, _snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
         todo!("fake collect ParsedModules")
     }

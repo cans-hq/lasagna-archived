@@ -26,6 +26,17 @@
     "rule-dag-purity/require-reachability-bfs",
     "rule-dag-purity/require-pinned-dependencies",
     "rule-dag-purity/zero-dead-exports",
-    "rule-dag-purity/zero-unused-deps"
+    "rule-dag-purity/zero-unused-deps",
+    "rule-dag-purity/no-premature-caching",
+    "rule-dag-purity/no-silent-resilience",
+    "rule-dag-purity/no-lossy-primitives",
+    "rule-dag-purity/no-unbounded-queries",
+    "rule-dag-purity/require-idempotent-mutations",
+    "rule-dag-purity/no-high-cardinality-labels",
+    "rule-dag-purity/no-debug-noise",
+    "rule-dag-purity/no-insecure-dev-shortcuts",
+    "rule-dag-purity/no-shared-mutable-test-state",
+    "rule-dag-purity/enforce-expand-and-contract-ddl",
+    "rule-dag-purity/no-stale-feature-flags"
   ]
 }

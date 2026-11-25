@@ -38,7 +38,7 @@ pub fn run_demote_command(
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_ctx_command(
-    _root: &Path, _unit: Option<&str>, _contracts_all: bool, _layer: Option<&str>, _tier: &str,
+    _root: &Path, _unit: Option<&str>, _contracts_all: bool, _app: Option<&str>, _layer: Option<&str>, _tier: &str,
     _budget: bool, _cursor: Option<&str>, _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
 ) -> ExitCode {
     todo!("wire ctx command")
@@ -55,6 +55,18 @@ pub fn run_scaffold_command(
     _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
 ) -> ExitCode {
     todo!("wire scaffold command")
+}
+
+pub fn run_domain_command(
+    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+) -> ExitCode {
+    todo!("wire domain add command")
+}
+
+pub fn run_preset_command(
+    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+) -> ExitCode {
+    todo!("wire preset command")
 }
 
 pub fn run_contract_command(

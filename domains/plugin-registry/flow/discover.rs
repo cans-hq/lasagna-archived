@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use kernel_ir::idl::telemetry::{
-    Diagnostic, PipelineLayer, PluginDoctorReport, PluginHealthRow, Severity,
+use kernel_ir::idl::config::PluginsConfig;
+use kernel_ir::idl::reports::{PluginDoctorReport, PluginHealthRow};
+use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
+use kernel_ir::idl::workspace::{
+    IndexedCommandSpec, LockfileManifest, LockfilePluginEntry, PlatformTriple, PluginIndex,
 };
-use kernel_ir::idl::workspace::{IndexedCommandSpec, LockfileManifest, PluginIndex};
 
 use crate::core::abi_verifier::{find_command, validate_command_index, verify_abi_major};
 use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri, RegistryFault};
@@ -26,6 +28,8 @@ pub enum RegistryError {
     AbiMajorMismatch { expected: String, actual: String },
     ReservedVerbShadowed(String),
     OfflineNetworkForbidden,
+    CapabilityDenied(String),
+    MissingPlatformBinary { plugin_id: String, triple: PlatformTriple },
     IoFault(String),
 }
 
@@ -38,6 +42,8 @@ impl From<RegistryFault> for RegistryError {
             RegistryFault::AbiMajorMismatch { expected, actual } => Self::AbiMajorMismatch { expected, actual },
             RegistryFault::ReservedVerbShadowed(s) => Self::ReservedVerbShadowed(s),
             RegistryFault::OfflineNetworkForbidden => Self::OfflineNetworkForbidden,
+            RegistryFault::CapabilityDenied(s) => Self::CapabilityDenied(s),
+            RegistryFault::MissingPlatformBinary { plugin_id, triple } => Self::MissingPlatformBinary { plugin_id, triple },
             RegistryFault::IoFault(s) => Self::IoFault(s),
         }
     }
@@ -70,6 +76,42 @@ pub fn load_verified_index(
     Ok(index)
 }
 
+pub fn register_commands(
+    ports: &RegistryPorts<'_>,
+    index_path: &Path,
+    specs: &[IndexedCommandSpec],
+) -> Result<PluginIndex, RegistryError> {
+    let mut index = ports.store.read_index(index_path)?;
+    index.commands.retain(|c| !specs.iter().any(|s| s.name == c.name));
+    index.commands.extend(specs.iter().cloned());
+    validate_command_index(&index)?;
+    ports.store.write_index(index_path, &index)?;
+    Ok(index)
+}
+
+pub fn unregister_plugin_commands(
+    ports: &RegistryPorts<'_>,
+    index_path: &Path,
+    plugin_id: &str,
+) -> Result<PluginIndex, RegistryError> {
+    let mut index = ports.store.read_index(index_path)?;
+    index.commands.retain(|c| c.plugin_id != plugin_id);
+    ports.store.write_index(index_path, &index)?;
+    Ok(index)
+}
+
+pub fn reconcile_plugin_registry(
+    ports: &RegistryPorts<'_>,
+    cfg: &PluginsConfig,
+    lockfile_path: &Path,
+    index_path: &Path,
+) -> Result<(LockfileManifest, PluginIndex), RegistryError> {
+    let lock = ports.store.read_lockfile(lockfile_path)?;
+    let index = load_verified_index(ports, index_path)?;
+    reconcile_external_plugins(cfg, &lock, &index)?;
+    Ok((lock, index))
+}
+
 pub fn route_external_command<'a>(
     index: &'a PluginIndex,
     verb: &str,
@@ -85,6 +127,33 @@ pub fn plugin_binary_path(download_dir: &Path, id: &str) -> PathBuf {
     download_dir.join(format!("{id}{}", std::env::consts::EXE_SUFFIX))
 }
 
+pub fn host_platform_triple() -> Option<PlatformTriple> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => Some(PlatformTriple::X86_64UnknownLinuxGnu),
+        ("linux", "aarch64") => Some(PlatformTriple::Aarch64UnknownLinuxGnu),
+        ("macos", "aarch64") => Some(PlatformTriple::Aarch64AppleDarwin),
+        ("macos", "x86_64") => Some(PlatformTriple::X86_64AppleDarwin),
+        ("windows", "x86_64") => Some(PlatformTriple::X86_64PcWindowsMsvc),
+        _ => None,
+    }
+}
+
+pub(crate) fn resolve_expected_sha256(entry: &LockfilePluginEntry) -> String {
+    let Some(bins) = &entry.platform_binaries else {
+        return entry.sha256.clone();
+    };
+    let Some(triple) = host_platform_triple() else {
+        return entry.sha256.clone();
+    };
+    let Some(url) = bins.get(&triple) else {
+        return entry.sha256.clone();
+    };
+    url.split("#sha256:")
+        .nth(1)
+        .map(String::from)
+        .unwrap_or_else(|| entry.sha256.clone())
+}
+
 pub fn verify_locked_plugins(
     lockfile_path: &Path,
     download_dir: &Path,
@@ -95,7 +164,8 @@ pub fn verify_locked_plugins(
     for (id, entry) in &manifest.plugins {
         let uri = parse_immutable_uri(&entry.source)?;
         validate_source_uri(&uri)?;
-        batch.push((id.clone(), plugin_binary_path(download_dir, id), entry.sha256.clone()));
+        let expected_sha = resolve_expected_sha256(entry);
+        batch.push((id.clone(), plugin_binary_path(download_dir, id), expected_sha));
     }
     for (id, ok, _) in ports.store.verify_artifacts_batch(&batch)? {
         if !ok {
@@ -107,7 +177,8 @@ pub fn verify_locked_plugins(
 
 fn evaluate_doctor_row(
     id: &str,
-    entry: &kernel_ir::idl::workspace::LockfilePluginEntry,
+    entry: &LockfilePluginEntry,
+    expected_sha: &str,
     sha_ok: bool,
     actual: &str,
     abi_version: &str,
@@ -118,7 +189,7 @@ fn evaluate_doctor_row(
         return (false, "MUTABLE_SOURCE_URI", format!("MUTABLE_SOURCE_URI (`{}`)", entry.source));
     }
     if !sha_ok {
-        return (false, "LOCKFILE_SHA_MISMATCH", format!("LOCKFILE_SHA_MISMATCH (locked {} != cached {actual})", entry.sha256));
+        return (false, "LOCKFILE_SHA_MISMATCH", format!("LOCKFILE_SHA_MISMATCH (locked {expected_sha} != cached {actual})"));
     }
     if entry.capabilities.net || entry.capabilities.fs_write.iter().any(|g| g == "**") {
         return (false, "CAPABILITY_DENIED", "CAPABILITY_DENIED (requested `net: true` or `fs_write: [\"**\"]`)".into());
@@ -154,14 +225,19 @@ pub fn doctor_locked_plugins(
     let manifest = ports.store.read_lockfile(lockfile_path)?;
     let (mut rows, mut faults) = (Vec::new(), Vec::new());
     push_preset_rows(&manifest, &mut rows);
-    let batch: Vec<_> = manifest.plugins.iter().map(|(id, e)| (id.clone(), plugin_binary_path(download_dir, id), e.sha256.clone())).collect();
+    let batch: Vec<_> = manifest
+        .plugins
+        .iter()
+        .map(|(id, e)| (id.clone(), plugin_binary_path(download_dir, id), resolve_expected_sha256(e)))
+        .collect();
     let verified: BTreeMap<String, (bool, String)> = ports.store.verify_artifacts_batch(&batch)?
         .into_iter()
         .map(|(id, ok, actual)| (id, (ok, actual)))
         .collect();
     for (id, entry) in &manifest.plugins {
+        let expected_sha = resolve_expected_sha256(entry);
         let (sha_ok, actual) = verified.get(id).cloned().unwrap_or((false, String::from("missing")));
-        let (passed, rule_id, msg) = evaluate_doctor_row(id, entry, sha_ok, &actual, abi_version, probes);
+        let (passed, rule_id, msg) = evaluate_doctor_row(id, entry, &expected_sha, sha_ok, &actual, abi_version, probes);
         rows.push(PluginHealthRow { id: id.clone(), runtime: entry.runtime.clone().unwrap_or_else(|| "stdio".into()), passed, diagnostic: msg.clone() });
         if !passed {
             faults.push(Diagnostic {

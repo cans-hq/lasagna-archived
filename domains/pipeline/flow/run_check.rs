@@ -2,23 +2,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use kernel_ir::idl::audit::{ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext, TraceSpan};
 use kernel_ir::idl::module_ir::{DomainGraph, ModuleCacheHook, ParsedModule};
+use kernel_ir::idl::reports::CheckReport;
 use kernel_ir::idl::telemetry::{
-    CheckOptions, CheckReport, Diagnostic, LayerStatus, PipelineLayer, TraceSpan,
+    CheckOptions, Diagnostic, LayerStatus, PipelineLayer,
 };
 use kernel_ir::idl::workspace::{BaselineFile, UnitId, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
-    HookBundle, RepoMapSummary, RepoMapUnitEntry, ScopeVerifyHook,
+    HookBundle, LifecyclePlugin, RepoMapSummary, RepoMapUnitEntry, ScopeVerifyHook,
 };
 
 use crate::core::report_plan::{
     apply_baseline_ratchet, build_check_report, build_repo_map_markdown, prune_resolved_baseline,
     split_l1_l2_l3_health,
 };
-use crate::core::stage_plan::{compute_affected_units, filter_modules_by_units, scoped_unit_ids};
+use crate::core::stage_plan::{
+    build_token_budget_diagnostics, compute_affected_units, filter_diagnostics_by_scope,
+    lifecycle_describe_config, scoped_unit_ids, validate_frozen_snapshot,
+};
 use crate::flow::stage_dispatch::{
-    collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_l2_static,
-    run_l3_static, run_l4_compiler, run_l5_tests, run_l6_containment,
+    collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_static,
+    run_l2_static, run_l3_static, run_l4_compiler, run_l5_tests, run_l6_containment,
 };
 use crate::ports::workspace_io::{
     CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
@@ -29,6 +34,7 @@ pub enum PipelineError {
     NotImplemented,
     SnapshotFault(String),
     LockTamper(String),
+    RepoMapDrift(String),
     DelegateFault(String),
 }
 
@@ -38,6 +44,7 @@ impl From<WorkspaceIoError> for PipelineError {
             WorkspaceIoError::NotImplemented => Self::NotImplemented,
             WorkspaceIoError::SnapshotFault(s) => Self::SnapshotFault(s),
             WorkspaceIoError::LockTamper(s) => Self::LockTamper(s),
+            WorkspaceIoError::RepoMapDrift(s) => Self::RepoMapDrift(s),
             WorkspaceIoError::DelegateFault(s) => Self::DelegateFault(s),
         }
     }
@@ -83,6 +90,7 @@ fn finish_report(
     started: Instant,
     opts: &CheckOptions,
     snap: Option<&WorkspaceSnapshot>,
+    scoped_units: &BTreeSet<UnitId>,
     baseline: Option<&BaselineFile>,
     health: [LayerStatus; 7],
     diags: Vec<Diagnostic>,
@@ -91,9 +99,13 @@ fn finish_report(
     cache_hit_pct: Option<f64>,
     stopped_at: Option<PipelineLayer>,
 ) -> CheckReport {
+    let scoped_diags = match snap {
+        Some(s) => filter_diagnostics_by_scope(diags, s, scoped_units, opts.strict),
+        None => diags,
+    };
     let (final_diags, debt, frozen) = match (snap, baseline) {
-        (Some(s), Some(b)) => apply_baseline_ratchet(diags, b, s),
-        _ => (diags, 0, false),
+        (Some(s), Some(b)) => apply_baseline_ratchet(scoped_diags, b, s),
+        _ => (scoped_diags, 0, false),
     };
     let ms = started.elapsed().as_millis() as u64;
     build_check_report(
@@ -139,11 +151,13 @@ fn persist_pass_artifacts(
     all_diags: &[Diagnostic],
     hooks: &HookBundle<'_>,
     writer: Option<&dyn WorkspaceWriterPort>,
+    git_sha: Option<&str>,
 ) -> Result<(), PipelineError> {
     if has_errors(all_diags) { return Ok(()); }
     let Some(w) = writer else { return Ok(()); };
     if opts.prune_baseline {
         w.write_baseline(root, &prune_resolved_baseline(baseline, all_diags))?;
+        emit_prune_audit(hooks.telemetry, opts, git_sha.unwrap_or(""));
     }
     if !opts.no_sync && !opts.strict {
         if let Some(sync) = hooks.sync {
@@ -160,7 +174,35 @@ fn persist_pass_artifacts(
     Ok(w.write_repo_map(root, &build_repo_map_markdown(snap), opts.strict)?)
 }
 
-fn emit_check_span(telemetry: Option<&dyn kernel_ir::idl::telemetry::TelemetrySink>, trace_id: [u8; 16], elapsed_ms: u64) {
+fn emit_prune_audit(
+    telemetry: Option<&dyn kernel_ir::idl::audit::TelemetrySink>,
+    opts: &CheckOptions,
+    head_sha: &str,
+) {
+    let Some(sink) = telemetry else { return };
+    sink.record_audit(AuditEvent {
+        event_id: [0u8; 16],
+        timestamp_utc_ns: 0,
+        trace_id: opts.trace_id,
+        span_id: [0u8; 8],
+        actor: ActorIdentity { key_fingerprint: None },
+        repo_state: RepoContext {
+            repo_id: String::new(), branch: String::new(), head_sha: head_sha.into(),
+            worktree: String::new(), lock_hash: [0u8; 32],
+        },
+        category: AuditCategory::ToolingMutation,
+        outcome: AuditOutcome::Allow,
+        exit_code: 0,
+        forced: false,
+        reason: opts.prune_reason.clone(),
+        target_domain: None,
+        transition: None,
+        supply_chain: None,
+        artifacts: Vec::new(),
+    });
+}
+
+fn emit_check_span(telemetry: Option<&dyn kernel_ir::idl::audit::TelemetrySink>, trace_id: [u8; 16], elapsed_ms: u64) {
     let Some(sink) = telemetry else { return };
     sink.record_span(TraceSpan {
         trace_id, span_id: [0u8; 8], parent_span_id: None,
@@ -169,38 +211,99 @@ fn emit_check_span(telemetry: Option<&dyn kernel_ir::idl::telemetry::TelemetrySi
     });
 }
 
+fn resolve_lifecycle_schema(
+    mut snap: WorkspaceSnapshot,
+    lifecycle: Option<&dyn LifecyclePlugin>,
+) -> Result<WorkspaceSnapshot, PipelineError> {
+    let Some(lc) = lifecycle else { return Ok(snap) };
+    let cfg = lifecycle_describe_config(&snap);
+    snap.lifecycle_schema = lc.describe(&cfg).map_err(|e| PipelineError::SnapshotFault(e.message))?;
+    Ok(snap)
+}
+
+fn run_l1_l2_stages(
+    opts: &CheckOptions,
+    hooks: &HookBundle<'_>,
+    snap: &WorkspaceSnapshot,
+    light: &[ParsedModule],
+    health: &mut [LayerStatus; 7],
+    all_diags: &mut Vec<Diagnostic>,
+) -> Option<PipelineLayer> {
+    let l1_diags = run_l1_static(hooks, light, snap);
+    health[1] = split_l1_l2_l3_health(&l1_diags)[0];
+    all_diags.extend(l1_diags);
+    if opts.fail_fast && has_errors(all_diags) {
+        return Some(PipelineLayer::L1);
+    }
+    let mut l2_diags = run_l2_static(hooks, light, snap);
+    if opts.tokens {
+        l2_diags.extend(build_token_budget_diagnostics(snap, light));
+    }
+    health[2] = split_l1_l2_l3_health(&l2_diags)[1];
+    all_diags.extend(l2_diags);
+    if opts.fail_fast && has_errors(all_diags) {
+        return Some(PipelineLayer::L2);
+    }
+    None
+}
+
 fn run_static_stages(
     root: &Path,
     opts: &CheckOptions,
     ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
-    unit_ids: &BTreeSet<UnitId>,
     cache: Option<&dyn ModuleCacheHook>,
     health: &mut [LayerStatus; 7],
     all_diags: &mut Vec<Diagnostic>,
-) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, PipelineLayer), PipelineError> {
-    let raw_light = ports.reader.collect_modules(snap)?;
-    let light = filter_modules_by_units(&raw_light, unit_ids);
-    let l1_l2 = run_l1_l2_static(hooks, &light, snap);
-    let [l1, l2, _] = split_l1_l2_l3_health(&l1_l2);
-    health[1] = l1;
-    health[2] = l2;
-    all_diags.extend(l1_l2);
-    if opts.fail_fast && has_errors(all_diags) {
-        let stop = if l1 == LayerStatus::Fail { PipelineLayer::L1 } else { PipelineLayer::L2 };
-        return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, stop));
+) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, Option<PipelineLayer>), PipelineError> {
+    let light = ports.reader.collect_modules(snap)?;
+    if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, &light, health, all_diags) {
+        return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
     }
     let (modules, hit_pct) = if ports.cst_pool.is_some() {
-        let (all_mods, pct) = collect_cst_modules(ports, hooks, snap, cache)?;
-        (filter_modules_by_units(&all_mods, unit_ids), pct)
+        collect_cst_modules(ports, hooks, snap, cache)?
     } else {
         (light, None)
     };
-    let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
+    let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap, opts.base_ref.as_deref())?;
     health[3] = split_l1_l2_l3_health(&l3_diags)[2];
     all_diags.extend(l3_diags);
-    Ok((modules, graph, hit_pct, PipelineLayer::L3))
+    let stop = (opts.fail_fast && has_errors(all_diags)).then_some(PipelineLayer::L3);
+    Ok((modules, graph, hit_pct, stop))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_post_static_stages(
+    root: &Path,
+    opts: &CheckOptions,
+    ports: &PipelinePorts<'_>,
+    hooks: &HookBundle<'_>,
+    snap: &WorkspaceSnapshot,
+    modules: &[ParsedModule],
+    graph: &DomainGraph,
+    scoped_units: &BTreeSet<UnitId>,
+    affected_units: Option<&BTreeSet<UnitId>>,
+    scope_guard: Option<&dyn ScopeVerifyHook>,
+    health: &mut [LayerStatus; 7],
+    all_diags: &mut Vec<Diagnostic>,
+) -> Result<Option<PipelineLayer>, PipelineError> {
+    let l4_diags = run_l4_compiler(ports, hooks, snap, modules, graph, scoped_units, affected_units)?;
+    health[4] = layer_status_from(&l4_diags);
+    all_diags.extend(l4_diags);
+    if opts.fail_fast && has_errors(all_diags) {
+        return Ok(Some(PipelineLayer::L4));
+    }
+    let l5_diags = run_l5_tests(ports, hooks, snap, scoped_units, affected_units)?;
+    health[5] = layer_status_from(&l5_diags);
+    all_diags.extend(l5_diags);
+    if opts.fail_fast && has_errors(all_diags) {
+        return Ok(Some(PipelineLayer::L5));
+    }
+    let l6_diags = run_l6_containment(root, &opts.scope, snap, scope_guard)?;
+    health[6] = layer_status_from(&l6_diags);
+    all_diags.extend(l6_diags);
+    Ok(None)
 }
 
 pub fn execute_check_full(
@@ -214,49 +317,41 @@ pub fn execute_check_full(
     let started = Instant::now();
     let mut health = [LayerStatus::Skip; 7];
     let mut all_diags = run_l0_integrity(scope_guard, root, &opts.hard_control_locks)?;
+    all_diags.extend(ports.reader.verify_l0_lockfiles(root)?);
+    let empty_scope = BTreeSet::new();
     health[0] = layer_status_from(&all_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        let report = finish_report(started, opts, None, None, health, all_diags, None, None, None, Some(PipelineLayer::L0));
+        let report = finish_report(started, opts, None, &empty_scope, None, health, all_diags, None, None, None, Some(PipelineLayer::L0));
         emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
         return Ok(report);
     }
 
-    let snap = ports.reader.load_snapshot(root)?;
+    let snap = resolve_lifecycle_schema(ports.reader.load_snapshot(root)?, hooks.lifecycle)?;
     let baseline = ports.reader.load_baseline(root)?;
     let (git_ref, git_sha) = read_head_meta(root, scope_guard)?;
     let scoped_units = scoped_unit_ids(&snap, &opts.scope);
+    if opts.frozen {
+        all_diags.extend(validate_frozen_snapshot(&snap));
+        health[0] = layer_status_from(&all_diags);
+        if opts.fail_fast && has_errors(&all_diags) {
+            let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), health, all_diags, git_ref, git_sha, None, Some(PipelineLayer::L0));
+            emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
+            return Ok(report);
+        }
+    }
     let affected_units = resolve_affected(root, opts, &snap, scope_guard)?;
-    let (modules, graph, cache_hit_pct, stop_layer) =
-        run_static_stages(root, opts, ports, hooks, &snap, &scoped_units, cache, &mut health, &mut all_diags)?;
-    if opts.fail_fast && has_errors(&all_diags) {
-        let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(stop_layer));
-        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
-        return Ok(report);
+    let (modules, graph, cache_hit_pct, mut stop_layer) =
+        run_static_stages(root, opts, ports, hooks, &snap, cache, &mut health, &mut all_diags)?;
+    if stop_layer.is_none() {
+        stop_layer = run_post_static_stages(
+            root, opts, ports, hooks, &snap, &modules, &graph, &scoped_units,
+            affected_units.as_ref(), scope_guard, &mut health, &mut all_diags,
+        )?;
     }
-
-    let l4_diags = run_l4_compiler(ports, hooks, &snap, &modules, &graph, &scoped_units, affected_units.as_ref())?;
-    health[4] = layer_status_from(&l4_diags);
-    all_diags.extend(l4_diags);
-    if opts.fail_fast && has_errors(&all_diags) {
-        let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L4));
-        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
-        return Ok(report);
+    if stop_layer.is_none() {
+        persist_pass_artifacts(root, opts, &snap, &baseline, &all_diags, hooks, ports.writer, git_sha.as_deref())?;
     }
-
-    let l5_diags = run_l5_tests(ports, hooks, &snap, &scoped_units, affected_units.as_ref())?;
-    health[5] = layer_status_from(&l5_diags);
-    all_diags.extend(l5_diags);
-    if opts.fail_fast && has_errors(&all_diags) {
-        let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, Some(PipelineLayer::L5));
-        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
-        return Ok(report);
-    }
-
-    let l6_diags = run_l6_containment(root, &opts.scope, &snap, scope_guard)?;
-    health[6] = layer_status_from(&l6_diags);
-    all_diags.extend(l6_diags);
-    persist_pass_artifacts(root, opts, &snap, &baseline, &all_diags, hooks, ports.writer)?;
-    let report = finish_report(started, opts, Some(&snap), Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, None);
+    let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);
     emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
     Ok(report)
 }

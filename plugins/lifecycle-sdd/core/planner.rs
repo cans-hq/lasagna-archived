@@ -5,7 +5,8 @@ use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::{DomainId, DomainManifest, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
-    DemoteBlocked, DemoteOpts, DemotionPlan, LifecycleEvalInput, PromoteBlocked, PromoteOpts, TransitionPlan,
+    DemoteBlocked, DemoteOpts, DemotionPlan, LifecycleEvalInput, PluginErr, PromoteBlocked,
+    PromoteOpts, TransitionEvent, TransitionPlan,
 };
 
 pub fn evaluate_unit_lifecycle(_input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic> {
@@ -41,4 +42,14 @@ pub fn build_manifest_updates(
     _snap: &WorkspaceSnapshot,
 ) -> Vec<(PathBuf, DomainManifest)> {
     todo!("build updated DomainManifest batch for promote/demote")
+}
+
+pub fn handle_transition_event(event: TransitionEvent) -> Result<(), PluginErr> {
+    if event.anchor_sha.trim().is_empty() {
+        return Err(PluginErr { code: "TRANSITION_ANCHOR_EMPTY".into(), message: "anchor_sha missing".into() });
+    }
+    if event.from_phase == event.to_phase {
+        return Err(PluginErr { code: "TRANSITION_NOOP".into(), message: format!("unchanged phase {}", event.to_phase.0) });
+    }
+    Ok(())
 }

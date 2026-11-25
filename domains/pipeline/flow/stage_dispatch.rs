@@ -10,8 +10,9 @@ use plugin_abi::idl::hooks::{
 };
 
 use crate::core::stage_plan::{
-    build_domain_graph, extract_published_contracts, global_rule_config, resolve_max_workers,
-    unit_scope_specs, unit_stage_enabled, unit_test_globs,
+    active_contract_ids, build_domain_graph, contract_diff_diagnostics,
+    extract_published_contracts, filter_unit_diagnostics, global_rule_config,
+    resolve_max_workers, unit_scope_specs, unit_stage_enabled, unit_test_globs,
 };
 use crate::flow::run_check::{PipelineError, PipelinePorts};
 
@@ -27,18 +28,18 @@ fn resolve_all_imports(hooks: &HookBundle<'_>, root: &Path, modules: &[ParsedMod
     hooks.languages.iter().flat_map(|l| l.resolve_imports(root, modules)).collect()
 }
 
-fn eval_rules_batch(
+fn eval_rules_for_layer(
     hooks: &HookBundle<'_>,
     modules: &[ParsedModule],
     graph: &DomainGraph,
     snap: &WorkspaceSnapshot,
-    l1_l2_only: bool,
+    target_layer: PipelineLayer,
 ) -> Vec<Diagnostic> {
     let cfg = global_rule_config(snap, graph);
     hooks
         .rules
         .iter()
-        .filter(|r| matches!(r.target_layer(), PipelineLayer::L1 | PipelineLayer::L2) == l1_l2_only)
+        .filter(|r| r.target_layer() == target_layer)
         .flat_map(|r| r.evaluate(modules, &cfg))
         .collect()
 }
@@ -81,13 +82,22 @@ pub fn run_l0_integrity(
     }
 }
 
-pub fn run_l1_l2_static(
+pub fn run_l1_static(
     hooks: &HookBundle<'_>,
     modules: &[ParsedModule],
     snap: &WorkspaceSnapshot,
 ) -> Vec<Diagnostic> {
     let empty_graph = DomainGraph { nodes: Vec::new(), edges: Vec::new() };
-    eval_rules_batch(hooks, modules, &empty_graph, snap, true)
+    eval_rules_for_layer(hooks, modules, &empty_graph, snap, PipelineLayer::L1)
+}
+
+pub fn run_l2_static(
+    hooks: &HookBundle<'_>,
+    modules: &[ParsedModule],
+    snap: &WorkspaceSnapshot,
+) -> Vec<Diagnostic> {
+    let empty_graph = DomainGraph { nodes: Vec::new(), edges: Vec::new() };
+    eval_rules_for_layer(hooks, modules, &empty_graph, snap, PipelineLayer::L2)
 }
 
 pub fn run_l3_static(
@@ -98,7 +108,7 @@ pub fn run_l3_static(
 ) -> Result<(Vec<Diagnostic>, DomainGraph), PipelineError> {
     let edges = resolve_all_imports(hooks, root, modules);
     let graph = build_domain_graph(snap, &edges);
-    let mut diags = eval_rules_batch(hooks, modules, &graph, snap, false);
+    let mut diags = eval_rules_for_layer(hooks, modules, &graph, snap, PipelineLayer::L3);
     diags.extend(eval_lifecycle(hooks, modules, &graph, snap));
     Ok((diags, graph))
 }
@@ -109,7 +119,8 @@ pub fn run_l1_to_l3_static(
     modules: &[ParsedModule],
     snap: &WorkspaceSnapshot,
 ) -> Result<(Vec<Diagnostic>, DomainGraph), PipelineError> {
-    let mut diags = run_l1_l2_static(hooks, modules, snap);
+    let mut diags = run_l1_static(hooks, modules, snap);
+    diags.extend(run_l2_static(hooks, modules, snap));
     let (l3_diags, graph) = run_l3_static(root, hooks, modules, snap)?;
     diags.extend(l3_diags);
     Ok((diags, graph))
@@ -127,6 +138,93 @@ pub fn collect_cst_modules(
     }
 }
 
+fn unit_active_for_stage(
+    snap: &WorkspaceSnapshot,
+    uid: &UnitId,
+    unit: &kernel_ir::idl::workspace::UnitState,
+    scoped_units: &BTreeSet<UnitId>,
+    affected_units: Option<&BTreeSet<UnitId>>,
+    stage: u8,
+) -> bool {
+    scoped_units.contains(uid)
+        && affected_units.is_none_or(|a| a.contains(uid))
+        && unit_stage_enabled(snap, unit, stage)
+}
+
+fn collect_l4_specs(
+    langs: &BTreeMap<String, &dyn LanguagePlugin>,
+    snap: &WorkspaceSnapshot,
+    scoped_units: &BTreeSet<UnitId>,
+    affected_units: Option<&BTreeSet<UnitId>>,
+) -> Vec<CompilerSpec> {
+    let mut specs = Vec::new();
+    for (uid, unit) in &snap.units {
+        if !unit_active_for_stage(snap, uid, unit, scoped_units, affected_units, 4) {
+            continue;
+        }
+        let Some(lang) = langs.get(&unit.manifest.language) else { continue };
+        specs.extend(lang.compiler_cmd(unit));
+        specs.extend(lang.semantic_analyzer_cmd(unit));
+    }
+    specs
+}
+
+fn unit_in_scope(
+    uid: &UnitId,
+    unit: &kernel_ir::idl::workspace::UnitState,
+    snap: &WorkspaceSnapshot,
+    scoped: &BTreeSet<UnitId>,
+    affected: Option<&BTreeSet<UnitId>>,
+    stage: u8,
+) -> bool {
+    scoped.contains(uid)
+        && !affected.is_some_and(|a| !a.contains(uid))
+        && unit_stage_enabled(snap, unit, stage)
+}
+
+fn collect_compiler_specs(
+    langs: &BTreeMap<String, &dyn LanguagePlugin>,
+    snap: &WorkspaceSnapshot,
+    scoped: &BTreeSet<UnitId>,
+    affected: Option<&BTreeSet<UnitId>>,
+) -> Vec<CompilerSpec> {
+    snap.units
+        .iter()
+        .filter(|(uid, u)| unit_in_scope(uid, u, snap, scoped, affected, 4))
+        .filter_map(|(_, u)| langs.get(&u.manifest.language).map(|l| (u, *l)))
+        .flat_map(|(u, l)| l.compiler_cmd(u).into_iter().chain(l.semantic_analyzer_cmd(u)))
+        .collect()
+}
+
+fn eval_unit_semantics(
+    langs: &BTreeMap<String, &dyn LanguagePlugin>,
+    snap: &WorkspaceSnapshot,
+    modules: &[ParsedModule],
+    graph: &DomainGraph,
+    compiler_diags: &[Diagnostic],
+    scoped: &BTreeSet<UnitId>,
+    affected: Option<&BTreeSet<UnitId>>,
+) -> Vec<Diagnostic> {
+    let published = extract_published_contracts(snap);
+    snap.units
+        .iter()
+        .filter(|(uid, u)| unit_in_scope(uid, u, snap, scoped, affected, 4))
+        .filter_map(|(_, u)| langs.get(&u.manifest.language).map(|l| (u, *l)))
+        .flat_map(|(unit, lang)| {
+            let unit_compiler_diags = filter_unit_diagnostics(compiler_diags, unit);
+            let input = SemanticEvalInput {
+                unit,
+                modules,
+                graph,
+                compiler_diagnostics: &unit_compiler_diags,
+                target_phase: unit.manifest.phase.clone(),
+                published_contracts: &published,
+            };
+            lang.evaluate_semantics(&input)
+        })
+        .collect()
+}
+
 pub fn run_l4_compiler(
     ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
@@ -137,46 +235,24 @@ pub fn run_l4_compiler(
     affected_units: Option<&BTreeSet<UnitId>>,
 ) -> Result<Vec<Diagnostic>, PipelineError> {
     let langs = language_index(hooks);
-    let mut specs: Vec<CompilerSpec> = Vec::new();
-    for (uid, unit) in &snap.units {
-        if !scoped_units.contains(uid)
-            || affected_units.is_some_and(|a| !a.contains(uid))
-            || !unit_stage_enabled(snap, unit, 4)
-        {
-            continue;
-        }
-        if let Some(lang) = langs.get(&unit.manifest.language) {
-            if let Some(spec) = lang.compiler_cmd(unit) {
-                specs.push(spec);
-            }
-            if let Some(spec) = lang.semantic_analyzer_cmd(unit) {
-                specs.push(spec);
-            }
-        }
-    }
+    let specs = collect_l4_specs(&langs, snap, scoped_units, affected_units);
     let workers = resolve_max_workers(&snap.config.pipeline.l4_l5_max_workers);
-    let mut diags = if specs.is_empty() { Vec::new() } else { ports.runner.run_compilers_batch(&specs, workers)? };
+    let mut compiler_diags = if specs.is_empty() { Vec::new() } else { ports.runner.run_compilers_batch(&specs, workers)? };
     let published = extract_published_contracts(snap);
+    let mut semantic_diags = Vec::new();
     for (uid, unit) in &snap.units {
-        if !scoped_units.contains(uid)
-            || affected_units.is_some_and(|a| !a.contains(uid))
-            || !unit_stage_enabled(snap, unit, 4)
-        {
+        if !unit_active_for_stage(snap, uid, unit, scoped_units, affected_units, 4) {
             continue;
         }
-        if let Some(lang) = langs.get(&unit.manifest.language) {
-            let input = SemanticEvalInput {
-                unit,
-                modules,
-                graph,
-                compiler_diagnostics: &diags,
-                target_phase: unit.manifest.phase.clone(),
-                published_contracts: &published,
-            };
-            diags.extend(lang.evaluate_semantics(&input));
-        }
+        let Some(lang) = langs.get(&unit.manifest.language) else { continue };
+        let input = SemanticEvalInput {
+            unit, modules, graph, compiler_diagnostics: &compiler_diags,
+            target_phase: unit.manifest.phase.clone(), published_contracts: &published,
+        };
+        semantic_diags.extend(lang.evaluate_semantics(&input));
     }
-    Ok(diags)
+    compiler_diags.extend(semantic_diags);
+    Ok(compiler_diags)
 }
 
 fn push_unit_tests(
@@ -188,10 +264,7 @@ fn push_unit_tests(
 ) -> BTreeSet<kernel_ir::idl::workspace::DomainId> {
     let mut owners = BTreeSet::new();
     for (uid, unit) in &snap.units {
-        if !scoped.contains(uid)
-            || affected.is_some_and(|a| !a.contains(uid))
-            || !unit_stage_enabled(snap, unit, 5)
-        {
+        if !unit_active_for_stage(snap, uid, unit, scoped, affected, 5) {
             continue;
         }
         owners.insert(unit.manifest.id.clone());
@@ -201,6 +274,19 @@ fn push_unit_tests(
         }
     }
     owners
+}
+
+fn push_contract_tests(
+    langs: &BTreeMap<String, &dyn LanguagePlugin>,
+    snap: &WorkspaceSnapshot,
+    active_owners: &BTreeSet<kernel_ir::idl::workspace::DomainId>,
+    specs: &mut Vec<CompilerSpec>,
+) {
+    let owner_langs: BTreeMap<_, _> = snap.units.values().map(|u| (&u.manifest.id, u.manifest.language.as_str())).collect();
+    for contract in snap.contracts.values().filter(|c| active_owners.contains(&c.owner_domain)) {
+        let Some(lang) = owner_langs.get(&contract.owner_domain).and_then(|id| langs.get(*id)) else { continue };
+        specs.extend(lang.behavioral_test_cmd(contract));
+    }
 }
 
 pub fn run_l5_tests(
@@ -213,18 +299,7 @@ pub fn run_l5_tests(
     let langs = language_index(hooks);
     let mut specs: Vec<CompilerSpec> = Vec::new();
     let active_owners = push_unit_tests(&langs, snap, scoped_units, affected_units, &mut specs);
-    let owner_langs: BTreeMap<_, _> = snap.units.values()
-        .map(|u| (&u.manifest.id, u.manifest.language.as_str()))
-        .collect();
-    for contract in snap.contracts.values() {
-        if active_owners.contains(&contract.owner_domain) {
-            if let Some(lang_id) = owner_langs.get(&contract.owner_domain) {
-                if let Some(lang) = langs.get(*lang_id) {
-                    specs.extend(lang.behavioral_test_cmd(contract));
-                }
-            }
-        }
-    }
+    push_contract_tests(&langs, snap, &active_owners, &mut specs);
     let workers = resolve_max_workers(&snap.config.pipeline.l4_l5_max_workers);
     if specs.is_empty() { Ok(Vec::new()) } else { Ok(ports.runner.run_tests_batch(&specs, workers)?) }
 }

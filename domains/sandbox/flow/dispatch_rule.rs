@@ -6,8 +6,8 @@ use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::PluginHookKind;
 use plugin_abi::idl::wire::{BatchRuleEvalRequest, InitRequest};
 
-use crate::core::capability_guard::{validate_caps_subset, validate_hook_capabilities};
-use crate::flow::dispatch_cmd::{SandboxError, SandboxPorts};
+use crate::core::capability_guard::validate_hook_capabilities;
+use crate::flow::dispatch_cmd::{emit_sandbox_audit, verify_plugin_manifest, SandboxError, SandboxPorts};
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_rule_plugin_batch(
@@ -25,19 +25,19 @@ pub fn run_rule_plugin_batch(
         modules,
         config: plugin_cfg,
     };
-    let (manifest, resp) = ports.process.dispatch_rule_batch(bin_path, env_scrub, timeout_ms, init, &req)?;
-    let host_major = init.abi_version.split('.').next().unwrap_or("");
-    let plugin_major = manifest.abi_version.split('.').next().unwrap_or("");
-    if host_major.is_empty() || host_major != plugin_major {
-        return Err(SandboxError::ProtocolFault(format!("abi mismatch: {} != {}", init.abi_version, manifest.abi_version)));
+    let (manifest, resp) = ports.process.dispatch_rule_batch(
+        bin_path,
+        granted_caps,
+        &[PluginHookKind::RulePlugin],
+        env_scrub,
+        timeout_ms,
+        init,
+        &req,
+    )?;
+    if let Err(err) = verify_plugin_manifest(init, &manifest, PluginHookKind::RulePlugin, granted_caps) {
+        emit_sandbox_audit(ports.telemetry, false, 7, Some(format!("{err:?}")));
+        return Err(err);
     }
-    if !manifest.hooks.contains(&PluginHookKind::RulePlugin) {
-        return Err(SandboxError::CapabilityDenied {
-            hook: PluginHookKind::RulePlugin,
-            detail: "manifest does not declare RulePlugin hook".into(),
-        });
-    }
-    validate_hook_capabilities(&manifest.hooks, &manifest.requested_caps)?;
-    validate_caps_subset(&manifest.requested_caps, granted_caps)?;
+    emit_sandbox_audit(ports.telemetry, true, 0, Some(manifest.id));
     Ok(resp.diagnostics)
 }

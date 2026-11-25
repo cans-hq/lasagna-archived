@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use kernel_ir::idl::telemetry::QuarantineManifest;
+use kernel_ir::idl::audit::QuarantineManifest;
 use kernel_ir::idl::workspace::DomainManifest;
 
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
@@ -67,6 +67,10 @@ impl WorktreePort for FakeWorktreeAdapter {
 
     fn sync_harnesses_batch(&self, _updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
         todo!("fake sync harness fences batch")
+    }
+
+    fn write_repo_map_atomic(&self, _path: &Path, _content: &str) -> Result<(), ContainmentFault> {
+        todo!("fake write REPO_MAP.md atomically")
     }
 }
 

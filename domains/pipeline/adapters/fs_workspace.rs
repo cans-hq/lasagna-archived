@@ -21,6 +21,10 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
         Err(WorkspaceIoError::NotImplemented)
     }
 
+    fn verify_l0_lockfiles(&self, _root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
+        Err(WorkspaceIoError::NotImplemented)
+    }
+
     fn collect_modules(&self, _snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
         Err(WorkspaceIoError::NotImplemented)
     }

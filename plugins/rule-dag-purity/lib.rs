@@ -6,7 +6,8 @@ mod core;
 pub mod adapters;
 
 use kernel_ir::idl::module_ir::ParsedModule;
-use kernel_ir::idl::telemetry::{ContractDiffReport, Diagnostic, PipelineLayer};
+use kernel_ir::idl::reports::ContractDiffReport;
+use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer};
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use plugin_abi::idl::hooks::{ContractDiffHook, RulePlugin};
 use serde_json::Value;

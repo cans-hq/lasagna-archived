@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lasagna-cli.local/schemas/test-plan/catalogue.schema.json",
+  "title": "LASAGNA Test Catalogue Schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "suite", "scenarios"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "suite": {
+      "type": "string",
+      "enum": ["pipeline", "lifecycle", "cli", "adversarial", "rules"]
+    },
+    "description": { "type": "string", "minLength": 1 },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/Scenario" }
+    }
+  },
+  "$defs": {
+    "Scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "rule_id",
+        "quadrant",
+        "subsystem",
+        "tier",
+        "language",
+        "base_hull",
+        "mutations",
+        "steps"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^SCN-[A-Z0-9]+(-[A-Z0-9]+)+$" },
+        "title": { "type": "string", "minLength": 5 },
+        "rule_id": { "type": "string", "minLength": 2 },
+        "spec_refs": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(WP|ARCH) §[0-9]+(\\.[0-9]+)*$" },
+          "default": []
+        },
+        "quadrant": { "type": "string", "enum": ["TP", "TN", "FP_guard", "FN_evasion"] },
+        "subsystem": {
+          "type": "string",
+          "enum": ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "cli", "mcp", "sandbox", "ctx", "lifecycle", "containment"]
+        },
+        "tier": { "type": "string", "enum": ["unit", "contract", "integration", "e2e"] },
+        "language": { "type": "string", "enum": ["rust", "typescript", "go", "python", "polyglot", "agnostic"] },
+        "threat_vector": {
+          "type": ["string", "null"],
+          "enum": [
+            "path_traversal_symlink_case", "control_plane_tamper", "forged_unsigned_approval",
+            "unchecked_demotion_wipe", "locked_contract_bypass", "shell_redirection_escape",
+            "hostile_buggy_plugin", "floating_remote_dep", "legacy_strangler_bypass",
+            "namespace_hijack", "silent_slop_insertion", null
+          ]
+        },
+        "base_hull": {
+          "type": "string",
+          "enum": ["p1_empty_contract", "p2_flow_stubbed", "p3_full_domain", "polyglot_workspace", "custom"]
+        },
+        "hull_overrides": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "mutations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MutationOp" }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/Step" }
+        }
+      }
+    },
+    "MutationOp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "write_file", "append_file", "delete_file", "create_symlink",
+            "create_hardlink", "create_case_collision", "mkdir_empty",
+            "git_commit", "git_stage", "tamper_lock", "tamper_cache"
+          ]
+        },
+        "path": { "type": "string" },
+        "target": { "type": "string" },
+        "content": { "type": "string" },
+        "index_only": { "type": "boolean", "default": false },
+        "staged": { "type": "boolean", "default": false },
+        "committed": { "type": "boolean", "default": false }
+      }
+    },
+    "Step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["invoke", "expected"],
+      "properties": {
+        "invoke": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["binary", "args"],
+          "properties": {
+            "binary": { "type": "string", "enum": ["lasagna", "lasagna-mcp", "in_process"] },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "stdin": { "type": ["string", "null"] },
+            "env": { "type": "object", "additionalProperties": { "type": "string" }, "default": {} }
+          }
+        },
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["exit_code", "footer_status", "rules", "forbidden_rules"],
+          "properties": {
+            "exit_code": { "type": "integer", "minimum": 0, "maximum": 7 },
+            "footer_status": {
+              "type": "string",
+              "enum": [
+                "Pass", "PhaseIncomplete", "GateBlocked", "ScopeViolation",
+                "ContainmentFault", "InternalFault", "TokenCapBreached",
+                "CompilerFault", "BreakingContractDrift"
+              ]
+            },
+            "rules": { "type": "array", "items": { "type": "string" } },
+            "forbidden_rules": { "type": "array", "items": { "type": "string" } },
+            "layer_health": {
+              "type": "array",
+              "minItems": 7,
+              "maxItems": 7,
+              "items": { "type": "string", "enum": ["Pass", "Warn", "Fail", "Skip"] }
+            },
+            "stdout_kind": {
+              "type": "string",
+              "enum": ["tty", "agent-json", "sarif", "ctx-pack", "json-rpc", "footer_only", "empty"]
+            },
+            "stderr_contains": { "type": "array", "items": { "type": "string" }, "default": [] },
+            "stderr_footer": { "type": "boolean", "default": false },
+            "file_assertions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "state"],
+                "properties": {
+                  "path": { "type": "string" },
+                  "state": { "type": "string", "enum": ["exists", "absent", "quarantined", "unchanged_vs_head"] },
+                  "needle": { "type": "string" }
+                }
+              },
+              "default": []
+            }
+          }
+        }
+      }
+    }
+  }
+}

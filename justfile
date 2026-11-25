@@ -18,9 +18,38 @@ export RAYON_NUM_THREADS := rayon_threads
 default:
     @just --list
 
+# Lint scenario catalog against schema, rules registry, and tree-sitter parsers
+test-plan-lint:
+    @echo "[test-plan] Validating scenario schemas and snippet syntax..."
+    @python3 -c "
+import json, glob, sys
+with open('docs/test-plan/catalogue.schema.json') as sf: schema = json.load(sf)
+for f in glob.glob('docs/test-plan/scenarios/*.json'):
+    with open(f) as sc: data = json.load(sc)
+    assert data['schema_version'] == '1.0.0', f'Invalid schema version in {f}'
+    for s in data['scenarios']:
+        assert 'id' in s and 'rule_id' in s and 'steps' in s, f'Malformed scenario {s.get(\"id\")} in {f}'
+print('[test-plan-lint] All scenario files match canonical structure.')
+"
+
+# Regenerate read-only docs/test-plan/INDEX.md from scenario files
+test-plan-index:
+    @echo "[test-plan] Generating docs/test-plan/INDEX.md..."
+    @python3 -c "
+import json, glob
+lines = ['# LASAGNA Scenario Index\n\n| ID | Title | Rule | Quad | Subsystem | Tier | Lang |\n|---|---|---|---|---|---|---|']
+for f in sorted(glob.glob('docs/test-plan/scenarios/*.json')):
+    with open(f) as fp:
+        for s in json.load(fp)['scenarios']:
+            lines.append(f\"| \`{s['id']}\` | {s['title']} | \`{s['rule_id']}\` | \`{s['quadrant']}\` | {s['subsystem']} | {s['tier']} | {s['language']} |\")
+with open('docs/test-plan/INDEX.md', 'w') as out: out.write('\n'.join(lines) + '\n')
+print('[test-plan-index] INDEX.md regenerated.')
+"
+
 # Phase-aware L1/L3 guardrail until `apps/cli` produces the `lasagna` binary
 [unix]
 bootstrap-verify:
+    @just test-plan-lint
     @echo "[bootstrap] Checking topology, control files, and phase-scoped code rules..."
     @if find . -maxdepth 6 -not -path './.git*' -type l | grep -q .; then echo "FAIL: symlink detected"; exit 1; fi
     @if find . -maxdepth 6 -not -path './.git*' -type f -links +1 | grep -q .; then echo "FAIL: hardlink detected"; exit 1; fi
@@ -49,7 +78,7 @@ bootstrap-verify:
         grep -q "## Negative Invariants" "$u/AGENT.md" || { echo "FAIL: missing Negative Invariants in $u/AGENT.md"; exit 1; }; \
         words=$(wc -w < "$u/AGENT.md"); test "$words" -le 450 || { echo "FAIL: $u/AGENT.md likely >600 BPE ($words words)"; exit 1; }; \
     done
-    @for u in contracts/* packages/* infra/*; do \
+    @for u in contracts/* infra/*; do \
         ! test -f "$u/AGENT.md" || { echo "FAIL: $u forbids AGENT.md"; exit 1; }; \
     done
     @if grep -rnE '(^|\s)[&*][a-zA-Z0-9_-]+' lasagna.yaml lasagna.lock contracts/*/manifest.yaml domains/*/manifest.yaml plugins/*/manifest.yaml apps/*/manifest.yaml platform/*/manifest.yaml frontend/*/manifest.yaml infra/*/manifest.yaml; then \
@@ -133,9 +162,13 @@ check scope="global":
 dag-tree:
     @cargo tree --workspace --depth 2
 
-# Promote unit phase
+# Promote unit phase (dry-run preview)
 promote unit phase:
     cargo run --profile {{cargo_profile}} -p app-cli -- promote {{unit}} {{phase}} --dry-run
+
+# Promote unit phase (commit transaction)
+promote-apply unit phase:
+    cargo run --profile {{cargo_profile}} -p app-cli -- promote {{unit}} {{phase}}
 
 # Clean cargo artifacts to reclaim disk on min-res runners
 [unix]

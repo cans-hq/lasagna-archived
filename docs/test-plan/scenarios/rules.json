@@ -1,0 +1,349 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "rules",
+  "description": "L1-L3 AST purity, anti-slop, loop purity, stem bans, and Goodhart evasion matrix.",
+  "scenarios": [
+    {
+      "id": "SCN-RULE-SLOP-TP-TS-001",
+      "title": "Empty catch block and dummy boolean return rejected in TypeScript adapter",
+      "rule_id": "SILENT_SLOP_DETECTED",
+      "spec_refs": ["ARCH §5.3", "WP §5.3"],
+      "quadrant": "TP",
+      "subsystem": "L2",
+      "tier": "unit",
+      "language": "typescript",
+      "base_hull": "p3_full_domain",
+      "hull_overrides": { "language": "typescript" },
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/adapters/gateway.ts",
+          "content": "export function charge(): boolean { try { callApi(); } catch (e) {} return true; }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing", "--format", "agent-json"] },
+          "expected": {
+            "exit_code": 4,
+            "footer_status": "GateBlocked",
+            "rules": ["SILENT_SLOP_DETECTED"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Fail", "Skip", "Skip", "Skip", "Skip"],
+            "stdout_kind": "agent-json",
+            "stderr_footer": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-SLOP-TN-RS-002",
+      "title": "Explicit Result bubble-up and match arms pass L2 slop guard",
+      "rule_id": "SILENT_SLOP_DETECTED",
+      "spec_refs": ["ARCH §5.3"],
+      "quadrant": "TN",
+      "subsystem": "L2",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/adapters/gateway.rs",
+          "content": "pub fn charge() -> Result<(), String> { match call_api() { Ok(_) => Ok(()), Err(e) => Err(format!(\"failed: {e}\")) } }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": ["SILENT_SLOP_DETECTED"],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-PROXY-FN-RS-003",
+      "title": "Single-hop pass-through wrapper rejected in Rust flow layer",
+      "rule_id": "PROXY_HOP_SLOP",
+      "spec_refs": ["ARCH §5.3", "WP §5.3"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L3",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/flow/submit.rs",
+          "content": "pub fn submit(port: &dyn Port, id: OrderId, qty: u32) -> Result<(), Err> { port.submit(id, qty) }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 4,
+            "footer_status": "GateBlocked",
+            "rules": ["PROXY_HOP_SLOP"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Fail", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-STEM-FN-GO-004",
+      "title": "Banned struct identifier SessionManager caught in Go core",
+      "rule_id": "SEMANTIC_STEM_EVASION",
+      "spec_refs": ["ARCH §5.1", "WP §2.2"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L1",
+      "tier": "unit",
+      "language": "go",
+      "base_hull": "p3_full_domain",
+      "hull_overrides": { "language": "go" },
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/core/token.go",
+          "content": "package core\ntype SessionManager struct {}\nfunc Calc() int { return 1 }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 1,
+            "footer_status": "GateBlocked",
+            "rules": ["SEMANTIC_STEM_EVASION"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Fail", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-STEM-FP-RS-005",
+      "title": "Comments and string literals containing banned stems pass L1 guard",
+      "rule_id": "SEMANTIC_STEM_EVASION",
+      "spec_refs": ["ARCH §5.1"],
+      "quadrant": "FP_guard",
+      "subsystem": "L1",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/core/parse.rs",
+          "content": "// This replaces legacy helpers\npub const BANNED_REASON: &str = \"avoid utils module\";\npub fn parse_code(code: &str) -> bool { !code.is_empty() }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": ["SEMANTIC_STEM_EVASION"],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-LOOP-FN-TS-006",
+      "title": "Unbounded Promise.all map I/O rejected in TypeScript flow",
+      "rule_id": "IO_IN_LOOP_DETECTED",
+      "spec_refs": ["ARCH §5.3", "WP §2.2"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L3",
+      "tier": "unit",
+      "language": "typescript",
+      "base_hull": "p3_full_domain",
+      "hull_overrides": { "language": "typescript" },
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/flow/dispatch.ts",
+          "content": "export async function sendAll(ids: string[]) { await Promise.all(ids.map(async (id) => ports.send(id))); }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 3,
+            "footer_status": "GateBlocked",
+            "rules": ["IO_IN_LOOP_DETECTED"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Fail", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-LOOP-TN-RS-007",
+      "title": "Bounded chunked dispatch loop passes L3 purity guard",
+      "rule_id": "IO_IN_LOOP_DETECTED",
+      "spec_refs": ["ARCH §5.3", "WP §2.2"],
+      "quadrant": "TN",
+      "subsystem": "L3",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/flow/dispatch.rs",
+          "content": "pub fn send_batched(ports: &dyn Port, ids: &[Id]) -> Result<(), Err> { for b in ids.chunks(50) { ports.send_batch(b)?; } Ok(()) }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": ["IO_IN_LOOP_DETECTED", "FLOW_PURITY_LEAK"],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-CORE-FP-RS-008",
+      "title": "Pure non-capturing iterator transforms in core pass L3 purity guard",
+      "rule_id": "CORE_IMPURE_CALL",
+      "spec_refs": ["ARCH §5.3", "WP §2.2"],
+      "quadrant": "FP_guard",
+      "subsystem": "L3",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/core/calc.rs",
+          "content": "pub fn sum_doubled(items: &[i64]) -> i64 { items.iter().map(|x| x * 2).sum() }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": ["CORE_IMPURE_CALL", "CORE_IMPURE_SIGNATURE"],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-PHASE-TP-PY-009",
+      "title": "Smuggled executable logic in P2 core rejected by stub-only-impl",
+      "rule_id": "IMPL_FORBIDDEN_IN_P2",
+      "spec_refs": ["ARCH §5.3", "WP §2.2"],
+      "quadrant": "TP",
+      "subsystem": "L3",
+      "tier": "unit",
+      "language": "python",
+      "base_hull": "p2_flow_stubbed",
+      "hull_overrides": { "language": "python" },
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/core/calc.py",
+          "content": "def compute_tax(amount: int) -> int:\n    if amount > 100:\n        return 10\n    return 0\n"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 3,
+            "footer_status": "PhaseIncomplete",
+            "rules": ["IMPL_FORBIDDEN_IN_P2"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Fail", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-DAG-TP-RS-010",
+      "title": "Intra-domain cyclic dependency triggers Tarjan SCC DAG cycle rejection",
+      "rule_id": "DAG_CYCLE_DETECTED",
+      "spec_refs": ["ARCH §5.3", "WP §4.1"],
+      "quadrant": "TP",
+      "subsystem": "L3",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/core/a.rs",
+          "content": "use crate::core::b::b_val;\npub fn a_val() -> u32 { b_val() + 1 }"
+        },
+        {
+          "op": "write_file",
+          "path": "domains/billing/core/b.rs",
+          "content": "use crate::core::a::a_val;\npub fn b_val() -> u32 { a_val() + 1 }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 3,
+            "footer_status": "GateBlocked",
+            "rules": ["DAG_CYCLE_DETECTED"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Fail", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-RULE-ALIAS-FN-TS-011",
+      "title": "Export aliasing rejected across boundary layers",
+      "rule_id": "EXPORT_ALIASING_FORBIDDEN",
+      "spec_refs": ["ARCH §5.3"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L3",
+      "tier": "unit",
+      "language": "typescript",
+      "base_hull": "p3_full_domain",
+      "hull_overrides": { "language": "typescript" },
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/core/export.ts",
+          "content": "const InternalCharge = 1;\nexport { InternalCharge as PublicCharge };"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 3,
+            "footer_status": "GateBlocked",
+            "rules": ["EXPORT_ALIASING_FORBIDDEN"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Fail", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    }
+  ]
+}

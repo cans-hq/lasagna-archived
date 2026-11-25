@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use kernel_ir::idl::telemetry::{AuditEvent, TelemetrySink, TraceSpan};
+use kernel_ir::idl::audit::{AuditEvent, TelemetrySink, TraceSpan};
 
 #[derive(Default)]
 pub struct RecordingTelemetrySink {

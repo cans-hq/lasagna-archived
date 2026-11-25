@@ -1,4 +1,4 @@
-use kernel_ir::idl::telemetry::ContextPackReport;
+use kernel_ir::idl::reports::ContextPackReport;
 use plugin_abi::idl::hooks::{ContextSlice, PluginErr};
 
 pub fn pack_context_slice(_slice: &ContextSlice) -> Result<ContextPackReport, PluginErr> {

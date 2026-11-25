@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use kernel_ir::idl::telemetry::{Diagnostic, QuarantineManifest};
+use kernel_ir::idl::audit::QuarantineManifest;
+use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::DomainManifest;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub trait WorktreePort: Send + Sync {
         unit_root: &Path,
     ) -> Result<(), ContainmentFault>;
     fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault>;
+    fn write_repo_map_atomic(&self, path: &Path, content: &str) -> Result<(), ContainmentFault>;
 }
 
 pub trait SignerVerifyPort: Send + Sync {

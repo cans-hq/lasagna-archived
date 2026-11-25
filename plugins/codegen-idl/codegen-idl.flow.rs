@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use kernel_ir::idl::telemetry::CodegenReport;
+use kernel_ir::idl::reports::CodegenReport;
 use plugin_abi::idl::hooks::PluginErr;
 
 use crate::core::{compiler, registry};

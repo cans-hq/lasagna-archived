@@ -1,0 +1,139 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "lifecycle",
+  "description": "P0-P4 state transitions, sequential promote gates, signed approvals, demote cascades, and contract drift.",
+  "scenarios": [
+    {
+      "id": "SCN-LIFE-PROMOTE-TP-RS-001",
+      "title": "Unsigned P4 promotion fails Signed approval policy gate",
+      "rule_id": "SIGNATURE_REQUIRED",
+      "spec_refs": ["ARCH §0.3", "ARCH §9.1", "ARCH §9.2"],
+      "quadrant": "TP",
+      "subsystem": "lifecycle",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["promote", "billing", "P4"] },
+          "expected": {
+            "exit_code": 2,
+            "footer_status": "GateBlocked",
+            "rules": ["SIGNATURE_REQUIRED"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-LIFE-PROMOTE-TN-RS-002",
+      "title": "Promotion to P4 succeeds with valid SSH allowed_signers signature",
+      "rule_id": "SIGNATURE_REQUIRED",
+      "spec_refs": ["ARCH §9.1", "ARCH §9.2"],
+      "quadrant": "TN",
+      "subsystem": "lifecycle",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": ".lasagna/allowed_signers", "content": "alice namespaces=\"lasagna\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyValidSigner" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["promote", "billing", "P4", "--sign"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": ["SIGNATURE_REQUIRED"],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-LIFE-DRIFT-TP-RS-003",
+      "title": "Mutating breaking signature in published P4 contract triggers CONTRACT_DRIFT_DETECTED",
+      "rule_id": "CONTRACT_DRIFT_DETECTED",
+      "spec_refs": ["ARCH §5.4", "ARCH §9.3"],
+      "quadrant": "TP",
+      "subsystem": "lifecycle",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p1_empty_contract",
+      "mutations": [
+        { "op": "tamper_lock", "path": "contracts/billing/manifest.yaml", "content": "\nphase: P4\npublished_anchor: \"d2a167b4146eca57a2935cc5811b0a325416c8da\"" },
+        { "op": "write_file", "path": "contracts/billing/idl/orders.rs", "content": "pub trait BillingPort { fn charge(&self, id: &OrderId, amount: u64) -> Result<(), ()>; }" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["contract", "diff", "--base", "HEAD~1"] },
+          "expected": {
+            "exit_code": 2,
+            "footer_status": "BreakingContractDrift",
+            "rules": ["CONTRACT_DRIFT_DETECTED"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-LIFE-DEMOTE-DIRTY-FN-RS-004",
+      "title": "Demote restore on dirty working tree blocked without --force flag",
+      "rule_id": "DIRTY_TREE_REQUIRES_FORCE",
+      "spec_refs": ["ARCH §0.3", "ARCH §8.3", "ARCH §9.2"],
+      "quadrant": "FN_evasion",
+      "subsystem": "lifecycle",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": "domains/billing/core/uncommitted.rs", "content": "pub fn dirty() {}" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["demote", "billing", "P2", "--restore", "--reason", "rollback test"] },
+          "expected": {
+            "exit_code": 2,
+            "footer_status": "GateBlocked",
+            "rules": ["DIRTY_TREE_REQUIRES_FORCE"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-LIFE-DEMOTE-RESTORE-TN-RS-005",
+      "title": "Demote restore with --force snapshots pre_restore_diff_hash and checks out target anchor",
+      "rule_id": "DIRTY_TREE_REQUIRES_FORCE",
+      "spec_refs": ["ARCH §8.3", "ARCH §9.2"],
+      "quadrant": "TN",
+      "subsystem": "lifecycle",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": "domains/billing/core/uncommitted.rs", "content": "pub fn dirty() {}" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["demote", "billing", "P2", "--restore", "--force", "--reason", "rollback authorized"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": ["DIRTY_TREE_REQUIRES_FORCE"],
+            "file_assertions": [
+              { "path": "domains/billing/core/uncommitted.rs", "state": "absent" }
+            ],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    }
+  ]
+}

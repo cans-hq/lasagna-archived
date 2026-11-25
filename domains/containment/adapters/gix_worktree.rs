@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, QuarantineManifest, UnitScopeSpec};
+use kernel_ir::idl::audit::QuarantineManifest;
 use kernel_ir::idl::workspace::DomainManifest;
-use plugin_abi::idl::hooks::{PluginErr, ScopeVerifyHook};
 
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 
@@ -64,6 +63,10 @@ impl WorktreePort for GixWorktreeAdapter {
     fn sync_harnesses_batch(&self, _updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
         Err(ContainmentFault::NotImplemented)
     }
+
+    fn write_repo_map_atomic(&self, _path: &Path, _content: &str) -> Result<(), ContainmentFault> {
+        Err(ContainmentFault::NotImplemented)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -92,32 +95,5 @@ impl SignerVerifyPort for SshSignerAdapter {
         _updates: &[(PathBuf, DomainManifest)],
     ) -> Result<(), ContainmentFault> {
         Err(ContainmentFault::NotImplemented)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct GixScopeHook;
-
-impl ScopeVerifyHook for GixScopeHook {
-    fn verify_l0_hard_locks(&self, _root: &Path, _hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr> {
-        todo!("verify L0 hard locks via gix worktree adapter")
-    }
-
-    fn verify_l6_scope_batch(
-        &self,
-        _root: &Path,
-        _scope: &ExecutionScope,
-        _units: &[UnitScopeSpec],
-        _legacy_paths: &[PathBuf],
-    ) -> Result<Vec<Diagnostic>, PluginErr> {
-        todo!("verify L6 scope batch via gix worktree adapter")
-    }
-
-    fn dirty_paths(&self, _root: &Path, _base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
-        todo!("read dirty paths via gix worktree adapter")
-    }
-
-    fn head_metadata(&self, _root: &Path) -> Result<(String, String), PluginErr> {
-        todo!("read HEAD metadata via gix worktree adapter")
     }
 }

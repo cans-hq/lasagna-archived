@@ -6,6 +6,10 @@ pub fn mypy_spec(_unit: &UnitState) -> Option<CompilerSpec> {
     todo!("build mypy CompilerSpec")
 }
 
+pub fn ruff_spec(_unit: &UnitState) -> Option<CompilerSpec> {
+    todo!("build ruff CompilerSpec")
+}
+
 pub fn pytest_contract_spec(_contract: &ContractState) -> Option<CompilerSpec> {
     todo!("build pytest contract suite spec") // stub-until: P3
 }

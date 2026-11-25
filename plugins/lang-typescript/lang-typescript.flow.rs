@@ -9,10 +9,15 @@ use plugin_abi::idl::hooks::{CompilerSpec, GrammarSource, LanguageGrammar, Seman
 use crate::core::{delegate, resolver};
 use crate::ports::TsWorkspacePort;
 
+const CANONICAL_QUERY_KEYS: &[&str] = &[
+    "exports", "imports", "stubs", "sql_tables", "tests", "purity",
+    "flow_math", "loop_io", "primitives", "slop", "stems",
+];
+
 pub fn grammar() -> LanguageGrammar {
     let scm = include_str!("assets/typescript.scm");
     let mut queries_scm = BTreeMap::new();
-    for key in ["imports", "exports"] {
+    for key in CANONICAL_QUERY_KEYS {
         queries_scm.insert(key.into(), scm.into());
     }
     LanguageGrammar { language_id: "typescript".into(), grammar_source: GrammarSource::BuiltIn, queries_scm }
@@ -29,8 +34,8 @@ pub fn compiler_cmd(unit: &UnitState, port: &dyn TsWorkspacePort) -> Option<Comp
     port.has_tsconfig(&unit.root_dir).then(|| delegate::tsc_spec(unit)).flatten()
 }
 
-pub fn semantic_analyzer_cmd(_unit: &UnitState, _port: &dyn TsWorkspacePort) -> Option<CompilerSpec> {
-    None
+pub fn semantic_analyzer_cmd(unit: &UnitState, port: &dyn TsWorkspacePort) -> Option<CompilerSpec> {
+    port.has_tsconfig(&unit.root_dir).then(|| delegate::eslint_spec(unit)).flatten()
 }
 
 pub fn evaluate_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {

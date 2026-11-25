@@ -15,13 +15,17 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use kernel_ir::idl::lifecycle::{CapabilitySpec, PhaseId};
-use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule};
-use kernel_ir::idl::telemetry::{CodegenReport, ContextPackReport, Diagnostic};
-use kernel_ir::idl::workspace::{ContractId, DomainId, PluginHookKind, UnitState};
+use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
+use kernel_ir::idl::reports::{CodegenReport, ContextPackReport, ContractDiffReport};
+use kernel_ir::idl::telemetry::Diagnostic;
+use kernel_ir::idl::workspace::{ContractId, ContractState, DomainId, DomainManifest, PluginHookKind, UnitState, WorkspaceSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::hooks::{CommandSpec, ContextSlice, RepoMapSummary};
+use super::hooks::{
+    CommandSpec, CompilerSpec, ContextSlice, DemoteBlocked, DemoteOpts, DemotionPlan,
+    LanguageGrammar, PromoteBlocked, PromoteOpts, RepoMapSummary, TransitionEvent, TransitionPlan,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -142,4 +146,87 @@ pub struct CodegenCompileRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodegenCompileResponse {
     pub report: CodegenReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrammarResponse {
+    pub grammar: LanguageGrammar,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveImportsRequest {
+    pub root: PathBuf,
+    pub modules: Vec<ParsedModule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveImportsResponse {
+    pub edges: Vec<ImportEdge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnitCompilerCmdRequest {
+    pub unit: UnitState,
+    pub globs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractTestCmdRequest {
+    pub contract: ContractState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompilerCmdResponse {
+    pub spec: Option<CompilerSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractDiffRequest {
+    pub base_ref: String,
+    pub target: Option<String>,
+    pub allow_contract_change: bool,
+    pub snap: WorkspaceSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractDiffResponse {
+    pub report: ContractDiffReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanPromoteRequest {
+    pub unit: UnitState,
+    pub target: PhaseId,
+    pub opts: PromoteOpts,
+    pub graph: DomainGraph,
+    pub snap: WorkspaceSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanPromoteResponse {
+    pub result: Result<TransitionPlan, PromoteBlocked>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanDemoteRequest {
+    pub unit: UnitState,
+    pub target: PhaseId,
+    pub opts: DemoteOpts,
+    pub graph: DomainGraph,
+    pub snap: WorkspaceSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanDemoteResponse {
+    pub result: Result<DemotionPlan, DemoteBlocked>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildManifestsResponse {
+    pub updates: Vec<(PathBuf, DomainManifest)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransitionEventRequest {
+    pub event: TransitionEvent,
 }

@@ -11,10 +11,15 @@ use plugin_abi::idl::hooks::{
 use crate::core::{delegate, resolver};
 use crate::ports::RustWorkspacePort;
 
+const CANONICAL_QUERY_KEYS: &[&str] = &[
+    "exports", "imports", "stubs", "sql_tables", "tests", "purity",
+    "flow_math", "loop_io", "primitives", "slop", "stems",
+];
+
 pub fn grammar() -> LanguageGrammar {
     let scm = include_str!("assets/rust.scm");
     let mut queries_scm = BTreeMap::new();
-    for key in ["imports", "stubs", "purity"] {
+    for key in CANONICAL_QUERY_KEYS {
         queries_scm.insert(key.into(), scm.into());
     }
     LanguageGrammar { language_id: "rust".into(), grammar_source: GrammarSource::BuiltIn, queries_scm }

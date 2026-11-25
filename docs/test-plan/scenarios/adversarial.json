@@ -1,0 +1,206 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "adversarial",
+  "description": "Adversarial threat vectors (§0.3): symlink evasion, control-plane tamper, shell escapes, sandbox timeouts, and strangler bypasses.",
+  "scenarios": [
+    {
+      "id": "SCN-ADV-LOCK-FN-AG-001",
+      "title": "Tampering hard control locks triggers L0 HARD_LOCK_TAMPER and exits 6 before cache read",
+      "rule_id": "HARD_LOCK_TAMPER",
+      "spec_refs": ["ARCH §0.3", "ARCH §6.1"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L0",
+      "tier": "integration",
+      "language": "agnostic",
+      "threat_vector": "control_plane_tamper",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "tamper_lock", "path": "lasagna.yaml", "content": "\n# untracked tamper" },
+        { "op": "tamper_cache", "path": ".lasagna/cache/poisoned.bin", "content": "BAD_CACHE" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check"] },
+          "expected": {
+            "exit_code": 6,
+            "footer_status": "ContainmentFault",
+            "rules": ["HARD_LOCK_TAMPER"],
+            "forbidden_rules": [],
+            "layer_health": ["Fail", "Skip", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-ADV-LEGACY-FN-TS-002",
+      "title": "Dropping net-new files in legacy_paths triggers LEGACY_EXPANSION_FORBIDDEN and is quarantined by sweep",
+      "rule_id": "LEGACY_EXPANSION_FORBIDDEN",
+      "spec_refs": ["ARCH §0.3", "ARCH §8.3"],
+      "quadrant": "FN_evasion",
+      "subsystem": "containment",
+      "tier": "integration",
+      "language": "typescript",
+      "threat_vector": "legacy_strangler_bypass",
+      "base_hull": "p3_full_domain",
+      "hull_overrides": { "legacy_paths": ["legacy/**"] },
+      "mutations": [
+        { "op": "write_file", "path": "legacy/rogue_new_bypass.ts", "content": "export const bypass = true;" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check"] },
+          "expected": {
+            "exit_code": 1,
+            "footer_status": "GateBlocked",
+            "rules": ["LEGACY_EXPANSION_FORBIDDEN"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Fail", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        },
+        {
+          "invoke": { "binary": "lasagna", "args": ["sweep"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": [],
+            "file_assertions": [
+              { "path": "legacy/rogue_new_bypass.ts", "state": "quarantined" }
+            ],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-ADV-COLLISION-FN-TS-003",
+      "title": "Case collision staged in Git index caught independent of host filesystem",
+      "rule_id": "CASE_COLLISION_FORBIDDEN",
+      "spec_refs": ["ARCH §0.3", "ARCH §5.1"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L1",
+      "tier": "integration",
+      "language": "typescript",
+      "threat_vector": "path_traversal_symlink_case",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": "domains/billing/core/pricing.ts", "content": "export const price = 100;" },
+        { "op": "create_case_collision", "path": "domains/billing/core/pricing.ts", "target": "domains/billing/core/Pricing.ts", "index_only": true }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 1,
+            "footer_status": "GateBlocked",
+            "rules": ["CASE_COLLISION_FORBIDDEN"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Fail", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-ADV-TIMEOUT-TP-AG-004",
+      "title": "Hostile or hanging stdio plugin terminated via SIGKILL process-tree kill and exits 7",
+      "rule_id": "PLUGIN_PROCESS_TIMEOUT",
+      "spec_refs": ["ARCH §0.3", "ARCH §7.3"],
+      "quadrant": "TP",
+      "subsystem": "sandbox",
+      "tier": "integration",
+      "language": "agnostic",
+      "threat_vector": "hostile_buggy_plugin",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": ".lasagna/plugins.idx",
+          "content": "{\"schema_version\":1,\"commands\":[{\"name\":\"hang\",\"about\":\"test hang\",\"plugin_id\":\"test-stub-hang\"}]}"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["hang"], "env": { "LASAGNA_TEST_STUB_MODE": "hang" } },
+          "expected": {
+            "exit_code": 7,
+            "footer_status": "InternalFault",
+            "rules": ["PLUGIN_PROCESS_TIMEOUT"],
+            "forbidden_rules": [],
+            "layer_health": ["Fail", "Skip", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-ADV-SHELL-ESCAPE-FN-TS-005",
+      "title": "Rogue file injected via bash redirection outside active scope triggers L6 violation and is quarantined",
+      "rule_id": "SCOPE_MUTATION_ESCAPE",
+      "spec_refs": ["ARCH §0.3", "ARCH §8.1"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L6",
+      "tier": "integration",
+      "language": "typescript",
+      "threat_vector": "shell_redirection_escape",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": "domains/rogue/untracked.ts", "content": "export const escape = true;" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 6,
+            "footer_status": "ScopeViolation",
+            "rules": ["SCOPE_MUTATION_ESCAPE"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Fail"]
+          }
+        },
+        {
+          "invoke": { "binary": "lasagna", "args": ["sweep", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": [],
+            "file_assertions": [
+              { "path": "domains/rogue/untracked.ts", "state": "quarantined" }
+            ],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-ADV-NAMESPACE-FN-RS-006",
+      "title": "Domain writing to foreign database table triggers CROSS_DOMAIN_TABLE_ACCESS",
+      "rule_id": "CROSS_DOMAIN_TABLE_ACCESS",
+      "spec_refs": ["ARCH §0.3", "ARCH §5.3"],
+      "quadrant": "FN_evasion",
+      "subsystem": "L4",
+      "tier": "unit",
+      "language": "rust",
+      "threat_vector": "namespace_hijack",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        {
+          "op": "write_file",
+          "path": "domains/billing/adapters/hijack.rs",
+          "content": "pub fn mutate_orders_table() { let sql = \"UPDATE orders SET status = 'paid'\"; }"
+        }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 3,
+            "footer_status": "GateBlocked",
+            "rules": ["CROSS_DOMAIN_TABLE_ACCESS"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Fail", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    }
+  ]
+}

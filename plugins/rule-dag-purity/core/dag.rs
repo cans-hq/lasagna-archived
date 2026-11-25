@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule};
-use kernel_ir::idl::telemetry::{ContractDiffReport, Diagnostic};
+use kernel_ir::idl::reports::ContractDiffReport;
+use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use serde_json::Value;
 

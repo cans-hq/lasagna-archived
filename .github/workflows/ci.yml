@@ -32,7 +32,6 @@ jobs:
       - uses: extractions/setup-just@v2
 
       - name: Bootstrap Topology & DAG Gate
-        if: runner.os == 'Linux'
         run: |
           just bootstrap-verify
           just dag-guard
@@ -70,5 +69,5 @@ jobs:
           fi
 
       - name: Self-Hosted LASAGNA Check
-        if: runner.os == 'Linux' && steps.members.outputs.has_crates == 'true'
+        if: steps.members.outputs.has_crates == 'true'
         run: just check global

@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use kernel_ir::idl::module_ir::ParsedModule;
-use kernel_ir::idl::telemetry::{ContractDiffReport, Diagnostic};
+use kernel_ir::idl::reports::ContractDiffReport;
+use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use serde_json::Value;
 
@@ -22,7 +23,7 @@ pub fn diff_contracts(
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = dag::evaluate_batch(batch, cfg);
     for m in batch {
-        diags.extend(purity::evaluate_core_purity(m));
+        diags.extend(purity::evaluate_core_purity(m, cfg));
     }
     diags
 }

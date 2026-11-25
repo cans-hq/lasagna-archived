@@ -1,7 +1,8 @@
 use kernel_ir::idl::config::PaginationConfig;
+use kernel_ir::idl::reports::{CheckReport, ScreenPayload};
 use kernel_ir::idl::telemetry::{
-    CheckReport, CheckStateFooter, FooterStatus, LasagnaAgentScreenEnvelope,
-    PaginationResolution, PaginationState, ScreenId, ScreenPayload, TelemetryError,
+    CheckStateFooter, FooterStatus, LasagnaAgentScreenEnvelope, PaginationResolution,
+    PaginationState, ScreenId, TelemetryError,
 };
 
 pub fn status_for_exit_code(_exit_code: u8) -> FooterStatus {

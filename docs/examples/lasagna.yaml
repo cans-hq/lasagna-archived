@@ -236,7 +236,7 @@ lifecycle:
         - { rule_id: "rule-dag-purity/zero-cross-domain-imports", target: "**" }
         - { rule_id: "rule-dag-purity/no-pre-ship-compat-shims", target: "**" }
         - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
-        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
+        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**", non_inheritable: true }
       ci_plan: { stages: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
     P1:
@@ -249,7 +249,7 @@ lifecycle:
         - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
         - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
         - { rule_id: "rule-dag-purity/no-untyped-escape-hatches", target: "contracts/**", exclude: "contracts/*/gen/**" }
-        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**" }
+        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**", non_inheritable: true }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
       ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
 
@@ -268,6 +268,7 @@ lifecycle:
         - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**|adapters/**|routes/**|workers/**|wiring/**" }
         - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**|adapters/**|routes/**|workers/**|wiring/**", params: { max: 15 } }
         - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
+        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**", non_inheritable: true }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
       ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: DevFlagged, strict: false }
 
@@ -296,7 +297,7 @@ lifecycle:
         - { rule_id: "rule-dag-purity/no-insecure-dev-shortcuts", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/no-shared-mutable-test-state", target: "tests/**" }
         - { rule_id: "rule-dag-purity/require-behavioral-contract-pass", target: "**" }
-        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**|plugins/*/tests/**" }
+        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**|plugins/*/tests/**", non_inheritable: true }
         - { rule_id: "rule-topology/freeze-baseline", target: "**" }
       quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
       ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["contracts/*/tests/**", "*.smoke.*"], app_mount_policy: Staging, strict: false }

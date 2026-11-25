@@ -1,4 +1,5 @@
-use kernel_ir::idl::telemetry::{CheckReport, Diagnostic, TelemetryError};
+use kernel_ir::idl::reports::CheckReport;
+use kernel_ir::idl::telemetry::{Diagnostic, TelemetryError};
 
 pub fn render_sarif_2_1_0(
     _report: &CheckReport,

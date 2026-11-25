@@ -1,0 +1,142 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "pipeline",
+  "description": "L0-L6 pipeline stages, exit precedence, baseline ratchets, and fail-fast behavior.",
+  "scenarios": [
+    {
+      "id": "SCN-PIPE-PREC-TP-RS-001",
+      "title": "Multi-stage errors under --no-fail-fast resolve to highest precedence exit 6 over 3, 1, 4",
+      "rule_id": "PRECEDENCE_RESOLUTION",
+      "spec_refs": ["ARCH §6.1", "ARCH §9.3"],
+      "quadrant": "TP",
+      "subsystem": "L6",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "tamper_lock", "path": "lasagna.yaml", "content": "\n# tampered" },
+        { "op": "write_file", "path": "domains/billing/core/helpers.rs", "content": "pub fn bad() {}" },
+        { "op": "write_file", "path": "domains/billing/adapters/slop.rs", "content": "pub fn s() -> bool { true }" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--no-fail-fast"] },
+          "expected": {
+            "exit_code": 6,
+            "footer_status": "ContainmentFault",
+            "rules": ["HARD_LOCK_TAMPER", "SEMANTIC_STEM_EVASION"],
+            "forbidden_rules": [],
+            "layer_health": ["Fail", "Fail", "Pass", "Fail", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-PIPE-BASE-TP-RS-002",
+      "title": "Pre-existing baseline debt passes at P2 but net-new debt triggers immediate failure",
+      "rule_id": "BASELINE_RATCHET_VIOLATION",
+      "spec_refs": ["ARCH §5.2", "ARCH §6.3"],
+      "quadrant": "TP",
+      "subsystem": "L1",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p2_flow_stubbed",
+      "mutations": [
+        { "op": "write_file", "path": ".lasagna/baseline.json", "content": "{\"schema_version\":1,\"entries\":[{\"rule_id\":\"SEMANTIC_STEM_EVASION\",\"file\":\"domains/billing/core/legacy_helpers.rs\",\"normalized_ast_hash\":12345}]}" },
+        { "op": "write_file", "path": "domains/billing/core/legacy_helpers.rs", "content": "pub fn legacy_calc() -> u64 { todo!(\"legacy\") }" },
+        { "op": "write_file", "path": "domains/billing/core/new_helpers.rs", "content": "pub fn new_calc() -> u64 { todo!(\"new\") }" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 1,
+            "footer_status": "GateBlocked",
+            "rules": ["SEMANTIC_STEM_EVASION"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Fail", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-PIPE-BASE-FROZEN-TP-RS-003",
+      "title": "Modifying baselined files in frozen P3 units emits BASELINE_FROZEN_ERROR",
+      "rule_id": "BASELINE_FROZEN_ERROR",
+      "spec_refs": ["ARCH §5.2", "ARCH §9.1"],
+      "quadrant": "TP",
+      "subsystem": "L1",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": ".lasagna/baseline.json", "content": "{\"schema_version\":1,\"entries\":[{\"rule_id\":\"SEMANTIC_STEM_EVASION\",\"file\":\"domains/billing/core/helpers.rs\",\"normalized_ast_hash\":12345}]}" },
+        { "op": "write_file", "path": "domains/billing/core/helpers.rs", "content": "pub fn mutate() -> u32 { 42 }" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 2,
+            "footer_status": "GateBlocked",
+            "rules": ["BASELINE_FROZEN_ERROR"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Fail", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-PIPE-EMPTY-TP-RS-004",
+      "title": "Zero-LOC source file fails Layer 1 structural check",
+      "rule_id": "ZERO_LOC_FILE_FORBIDDEN",
+      "spec_refs": ["ARCH §5.1"],
+      "quadrant": "TP",
+      "subsystem": "L1",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": "domains/billing/core/empty.rs", "content": "" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 1,
+            "footer_status": "GateBlocked",
+            "rules": ["ZERO_LOC_FILE_FORBIDDEN"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Fail", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-PIPE-COMPILER-TP-RS-005",
+      "title": "L4 compiler syntax error terminates with exit code 5",
+      "rule_id": "COMPILER_DELEGATE_FAULT",
+      "spec_refs": ["ARCH §6.1", "ARCH §9.3"],
+      "quadrant": "TP",
+      "subsystem": "L4",
+      "tier": "integration",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [
+        { "op": "write_file", "path": "domains/billing/core/broken.rs", "content": "pub fn invalid_rust( { 123" }
+      ],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--scope", "billing"] },
+          "expected": {
+            "exit_code": 5,
+            "footer_status": "CompilerFault",
+            "rules": ["COMPILER_DELEGATE_FAULT"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Fail", "Skip", "Skip"]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -135,7 +135,7 @@ lasagna-cli/
 │   ├── lifecycle-sdd/           # Default P0–P4 LifecycleSchema + transition planner
 │   ├── rule-topology/           # Whitelist FS, depth<=3, banned stems, 3-tier config cascade
 │   ├── rule-dag-purity/         # Tarjan SCC, cross-domain check, Rule-of-3 clones, BFS zombies, contract diff
-│   ├── ctx-bpe/                 # tiktoken BPE counter, signature stripper, budget profiler
+│   ├── ctx-bpe/                 # tiktoken BPE counter, L2 token RulePlugin, signature stripper, budget profiler
 │   ├── sync-harnesses/          # AGENTS.md fenced block injector
 │   ├── cmd-scaffolder/          # init, preset, domain/contract add, REPO_MAP.md generator
 │   └── codegen-idl/             # Strict IDL codegen for Protobuf/OpenAPI/JSON Schema
@@ -512,6 +512,7 @@ pub struct CapabilitySpec {
     pub net: bool,
 }
 ```
+* **Two-Phase Import & Package-Edge Resolution:** `domains/pipeline` emits `RawImport` specifiers; `LanguagePlugin::resolve_imports` resolves aliases and package-manifest edges (`Cargo.toml` path deps, `package.json`, `go.mod` `replace`) to canonical `ImportEdge`s. Dynamic imports (`import()`, `require(expr)`, `importlib`, `#[path]`, `include!`) and `pub use` re-exports bypassing crate-private `core/` in `lib.rs` are rejected; flat-layer Rust entrypoints (`lib.rs`, `*.routes.rs`) declaring `#[path = "<unit>.<layer>.rs"]` per `topology.naming.flat_pattern` are exempt.
 
 ### 3.2 `ParsedModule` IR
 Emitted once per source file by `domains/pipeline` via `LanguagePlugin` queries and cached by `platform/cache`:

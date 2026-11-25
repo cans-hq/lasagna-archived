@@ -46,6 +46,6 @@ pub fn build_manifests(
     planner::build_manifest_updates(unit, target, anchor_sha, cascaded, cascade, snap)
 }
 
-pub fn on_transitioned(_event: TransitionEvent) -> Result<(), PluginErr> {
-    Ok(())
+pub fn on_transitioned(event: TransitionEvent) -> Result<(), PluginErr> {
+    planner::handle_transition_event(event)
 }

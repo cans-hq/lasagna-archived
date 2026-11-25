@@ -4,9 +4,13 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, LifecycleSchema, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
+use kernel_ir::idl::audit::TelemetrySink;
+use kernel_ir::idl::reports::{
+    CascadeImpactRow, CodegenReport, CommitLedgerEntry, ContextPackReport, ContractDiffReport,
+    GateCheckItem, MutabilityShift,
+};
 use kernel_ir::idl::telemetry::{
-    CascadeImpactRow, CodegenReport, CommitLedgerEntry, ContextPackReport, ContractDiffReport, Diagnostic,
-    ExecutionScope, GateCheckItem, MutabilityShift, PipelineLayer, TelemetrySink, UnitScopeSpec,
+    Diagnostic, ExecutionScope, PipelineLayer, UnitScopeSpec,
 };
 use kernel_ir::idl::workspace::{
     ContractId, ContractState, DomainId, DomainManifest, LayerKind, UnitId, UnitState,
@@ -230,6 +234,8 @@ pub struct RepoMapSummary {
 pub trait SyncPlugin: Send + Sync {
     fn target_files(&self, root: &Path) -> Vec<PathBuf>;
     fn render_fence(&self, map: &RepoMapSummary) -> String;
+    fn inject_fence(&self, existing: &str, fence_body: &str) -> String;
+    fn render_repo_map(&self, map: &RepoMapSummary) -> String;
 }
 
 pub trait CodegenPlugin: Send + Sync {

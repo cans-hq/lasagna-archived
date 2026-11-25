@@ -10,12 +10,14 @@ pub(crate) enum WorkspaceIoError {
     NotImplemented,
     SnapshotFault(String),
     LockTamper(String),
+    RepoMapDrift(String),
     DelegateFault(String),
 }
 
 pub trait WorkspaceReaderPort: Send + Sync {
     fn load_snapshot(&self, root: &Path) -> Result<WorkspaceSnapshot, WorkspaceIoError>;
     fn load_baseline(&self, root: &Path) -> Result<BaselineFile, WorkspaceIoError>;
+    fn verify_l0_lockfiles(&self, root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError>;
     fn collect_modules(&self, snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, WorkspaceIoError>;
 }
 

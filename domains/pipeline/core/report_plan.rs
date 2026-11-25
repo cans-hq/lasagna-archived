@@ -1,5 +1,6 @@
+use kernel_ir::idl::reports::CheckReport;
 use kernel_ir::idl::telemetry::{
-    CheckOptions, CheckReport, Diagnostic, DiagnosticPage, LayerStatus, PipelineLayer,
+    CheckOptions, Diagnostic, DiagnosticPage, LayerStatus, PipelineLayer,
 };
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
 

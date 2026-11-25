@@ -1,0 +1,157 @@
+{
+  "schema_version": "1.0.0",
+  "suite": "cli",
+  "description": "CLI scope resolution, pagination clamping, report sinks, ctx packing, and MCP transport.",
+  "scenarios": [
+    {
+      "id": "SCN-CLI-SCOPE-DEFAULT-TN-AG-001",
+      "title": "Validation check command without --scope defaults to global workspace",
+      "rule_id": "GLOBAL_SCOPE_DEFAULT",
+      "spec_refs": ["ARCH §4.0.1"],
+      "quadrant": "TN",
+      "subsystem": "cli",
+      "tier": "integration",
+      "language": "agnostic",
+      "base_hull": "p3_full_domain",
+      "mutations": [],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-CLI-TARGET-REQ-TP-AG-002",
+      "title": "Target-mandatory commands promote and demote fail at parse time when target is missing",
+      "rule_id": "TARGET_REQUIRED",
+      "spec_refs": ["ARCH §4.0.1"],
+      "quadrant": "TP",
+      "subsystem": "cli",
+      "tier": "unit",
+      "language": "agnostic",
+      "base_hull": "p3_full_domain",
+      "mutations": [],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["promote"] },
+          "expected": {
+            "exit_code": 1,
+            "footer_status": "GateBlocked",
+            "rules": ["TARGET_REQUIRED"],
+            "forbidden_rules": [],
+            "layer_health": ["Fail", "Skip", "Skip", "Skip", "Skip", "Skip", "Skip"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-CLI-OUT-OF-SCOPE-TP-AG-003",
+      "title": "--output path landing outside reporting.output_dir rejected with Exit 6",
+      "rule_id": "OUT_OF_SCOPE_WRITE_FORBIDDEN",
+      "spec_refs": ["ARCH §4.0.3", "ARCH §9.3"],
+      "quadrant": "TP",
+      "subsystem": "containment",
+      "tier": "integration",
+      "language": "agnostic",
+      "base_hull": "p3_full_domain",
+      "mutations": [],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--output", "outside_report.json"] },
+          "expected": {
+            "exit_code": 6,
+            "footer_status": "ContainmentFault",
+            "rules": ["OUT_OF_SCOPE_WRITE_FORBIDDEN"],
+            "forbidden_rules": [],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-CLI-OUT-OF-SCOPE-TN-AG-004",
+      "title": "--output outside reporting.output_dir passes when --allow-out-of-scope-write is passed",
+      "rule_id": "OUT_OF_SCOPE_WRITE_FORBIDDEN",
+      "spec_refs": ["ARCH §4.0.3", "ARCH §9.3"],
+      "quadrant": "TN",
+      "subsystem": "containment",
+      "tier": "integration",
+      "language": "agnostic",
+      "base_hull": "p3_full_domain",
+      "mutations": [],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--output", "outside_report.json", "--allow-out-of-scope-write"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": ["OUT_OF_SCOPE_WRITE_FORBIDDEN"],
+            "file_assertions": [
+              { "path": "outside_report.json", "state": "exists" }
+            ],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-CLI-SARIF-BYPASS-TN-AG-005",
+      "title": "SARIF export bypasses pagination and writes unpaginated results to target",
+      "rule_id": "SARIF_PAGINATION_BYPASS",
+      "spec_refs": ["ARCH §4.0.2"],
+      "quadrant": "TN",
+      "subsystem": "cli",
+      "tier": "integration",
+      "language": "agnostic",
+      "base_hull": "p3_full_domain",
+      "mutations": [],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["check", "--format", "sarif", "--page", "2", "--limit", "10"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": [],
+            "stdout_kind": "sarif",
+            "stderr_contains": ["--format sarif bypasses pagination"],
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCN-CLI-CTX-STRIP-TN-RS-006",
+      "title": "Context packing executes Tier C function body stripping within BPE budget",
+      "rule_id": "CTX_BODY_STRIP",
+      "spec_refs": ["ARCH §5.5"],
+      "quadrant": "TN",
+      "subsystem": "ctx",
+      "tier": "unit",
+      "language": "rust",
+      "base_hull": "p3_full_domain",
+      "mutations": [],
+      "steps": [
+        {
+          "invoke": { "binary": "lasagna", "args": ["ctx", "billing", "--tier", "sigs"] },
+          "expected": {
+            "exit_code": 0,
+            "footer_status": "Pass",
+            "rules": [],
+            "forbidden_rules": [],
+            "stdout_kind": "ctx-pack",
+            "layer_health": ["Pass", "Pass", "Pass", "Pass", "Pass", "Pass", "Pass"]
+          }
+        }
+      ]
+    }
+  ]
+}

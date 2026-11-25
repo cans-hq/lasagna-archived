@@ -13,3 +13,11 @@ pub fn target_files(root: &Path, port: &dyn HarnessTargetPort) -> Vec<PathBuf> {
 pub fn render_fence(map: &RepoMapSummary) -> String {
     fence_render::render_summary_fence(map)
 }
+
+pub fn inject_fence(existing: &str, fence_body: &str) -> String {
+    targets::inject_fenced_content(existing, fence_body)
+}
+
+pub fn render_repo_map(map: &RepoMapSummary) -> String {
+    fence_render::render_repo_map_markdown(map)
+}

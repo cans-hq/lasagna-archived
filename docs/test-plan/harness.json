@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0.0",
+  "audit_targets": {
+    "scenarios_glob": "docs/test-plan/scenarios/*.json",
+    "schema_path": "docs/test-plan/catalogue.schema.json",
+    "fixtures_path": "docs/test-plan/fixtures.json",
+    "rules_registry": "plugins/*/assets/rules.json",
+    "generated_index": "docs/test-plan/INDEX.md"
+  },
+  "completeness_gate": {
+    "require_quadrants_per_rule": ["TP", "TN", "FP_guard", "FN_evasion"],
+    "require_exit_codes_covered": [0, 1, 2, 3, 4, 5, 6, 7],
+    "require_threat_vectors_covered": [
+      "path_traversal_symlink_case",
+      "control_plane_tamper",
+      "forged_unsigned_approval",
+      "unchecked_demotion_wipe",
+      "locked_contract_bypass",
+      "shell_redirection_escape",
+      "hostile_buggy_plugin",
+      "floating_remote_dep",
+      "legacy_strangler_bypass",
+      "namespace_hijack",
+      "silent_slop_insertion"
+    ],
+    "polyglot_languages": ["rust", "typescript", "go", "python"]
+  },
+  "execution_invariants": {
+    "require_real_binary_for_tiers": ["e2e"],
+    "require_real_git_oracle_diff": true,
+    "normalize_crlf_stdout": true,
+    "strip_ansi_on_assert": true,
+    "ban_fakes_in_paths": ["contracts/*/tests/**", "apps/*/tests/**", "**/*integration*"]
+  },
+  "detector_mutation_kill_switches": [
+    { "id": "MUT-DAG-CYCLE", "target": "plugins/rule-dag-purity", "rule_id": "DAG_CYCLE_DETECTED" },
+    { "id": "MUT-SILENT-SLOP", "target": "plugins/rule-dag-purity", "rule_id": "SILENT_SLOP_DETECTED" },
+    { "id": "MUT-PROXY-HOP", "target": "plugins/rule-dag-purity", "rule_id": "PROXY_HOP_SLOP" },
+    { "id": "MUT-STEM-BAN", "target": "plugins/rule-topology", "rule_id": "SEMANTIC_STEM_EVASION" },
+    { "id": "MUT-LOCK-L0", "target": "domains/containment", "rule_id": "HARD_LOCK_TAMPER" },
+    { "id": "MUT-LEGACY-ADD", "target": "plugins/rule-topology", "rule_id": "LEGACY_EXPANSION_FORBIDDEN" },
+    { "id": "MUT-IO-LOOP", "target": "plugins/rule-dag-purity", "rule_id": "IO_IN_LOOP_DETECTED" },
+    { "id": "MUT-CASE-COLLISION", "target": "plugins/rule-topology", "rule_id": "CASE_COLLISION_FORBIDDEN" }
+  ]
+}
