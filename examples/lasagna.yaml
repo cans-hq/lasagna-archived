@@ -5,6 +5,9 @@
 # ==============================================================================
 schema_version: 1
 
+workspace:
+  mode: greenfield                     # greenfield | brownfield
+
 # ==============================================================================
 # 1. SPATIAL TOPOLOGY & STRUCTURAL GEOMETRY (WHAT & WHERE: PHASE-INVARIANT)
 # ==============================================================================
@@ -194,6 +197,7 @@ token_budget:
   caps:
     per_file: 3000                     # Base cap * language.token_multiplier
     agent_spec: 600                    # AGENT.md hard ceiling
+    agent_spec_slim: 300               # app/plugin AGENT.md ceiling
     task_pack: 12000                   # Tier 2 + Tier 3 combined cap for `lasagna ctx`
     state_footer: 250                  # CheckStateFooter ceiling
     sync_fence: 400                    # Fenced injection cap for harness sync

@@ -8,7 +8,7 @@
 
 - **Workspace Mode:** `{{ workspace.mode }}` *(greenfield | brownfield)*
 - **Lifecycle Preset:** `{{ lifecycle.preset }}` · plugin: `{{ lifecycle.plugin }}` · monotonic tightening: `{{ lifecycle.enforce_monotonic_tightening }}` · cumulative lower-phase rules: `{{ lifecycle.inherit_lower_phase_rules }}`
-- **Token Budgets (`{{ token_budget.tokenizer }}`):** warn at `{{ token_budget.warn_threshold }}` · base `per_file={{ token_budget.caps.per_file }}` · `<unit>/AGENT.md={{ token_budget.caps.agent_spec }}` · `ctx task_pack={{ token_budget.caps.task_pack }}` · `footer={{ token_budget.caps.state_footer }}`
+- **Token Budgets (`{{ token_budget.tokenizer }}`):** warn at `{{ token_budget.warn_threshold }}` · base `per_file={{ token_budget.caps.per_file }}` · `domain/kernel AGENT.md={{ token_budget.caps.agent_spec }}` · `app/plugin AGENT.md={{ token_budget.caps.agent_spec_slim }}` · `ctx task_pack={{ token_budget.caps.task_pack }}` · `footer={{ token_budget.caps.state_footer }}`
 - **Contract Mode:** `{{ contracts.default_mode }}` (max dependents: `{{ contracts.default_max_dependents }}` · consumer parity: `{{ contracts.enforce_consumer_parity }}`)
 - **Unit Roots (`topology.units.unit_roots`):**
 {% for name in topology.units.unit_roots %}  - `{{ name }}` → `{{ topology.units.unit_roots[name] }}`
@@ -79,7 +79,8 @@ Every tracked file MUST sit in an allowed macro-unit, `root_allowlist`, or `lega
 5. `tests/` — Tiered suites (`*.smoke.*`, `*.flow.*`, `*.unit.*`, `*.prop.*`, `*.integration.*`, `*.e2e.*`). Contract tests live in `contracts/<id>/tests/`.
 
 ### Unit Control Metadata
-- Every `domain` and `kernel` unit MUST contain `<unit_root>/AGENT.md` (strictly `<= agent_spec` BPE) and MUST include a `## Negative Invariants` heading.
+- **`AGENT.md` Placement:** Mandatory on `domain` and `kernel` units (`<= {{ token_budget.caps.agent_spec }}` BPE, requires `## Negative Invariants`); optional on `app`, `plugin`, and `platform` (`<= {{ token_budget.caps.agent_spec_slim }}` BPE); **strictly forbidden** on `contract`, `package`, and `infra` units (`Exit 1: REDUNDANT_AGENT_SPEC`).
+- **`manifest.yaml` on Contracts:** Owned contracts (`domains/<id>` with `contract_mode: owned`) **MUST NOT** contain a local `manifest.yaml` (`Exit 1: OWNED_CONTRACT_MANIFEST_FORBIDDEN`); all state and phase anchors derive from the domain. Only standalone shared contracts (`kind: contract`) carry a minimal 5-field manifest.
 - Generated contract code (`contracts/*/gen/**`) MUST NEVER be hand-edited; regenerate via `lasagna contract codegen <id> --strict`.
 
 ---

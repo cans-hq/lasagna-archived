@@ -933,7 +933,7 @@ $$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Do
 * **Normalized Token Cap & Early Warning:** Computes `effective_cap = base_cap * profile.token_multiplier` (`[WP §7.1]`). Emits a Layer 2 warning at `token_budget.warn_threshold` (`0.8`) and fails at `1.0` (`per_file` or `AGENT.md > 600` BPE tokens).
 * **Target & Dependency Assembly (`ctx`):**
   1. **Target Domain / Wave Scope:** Reads target layer files (or `--layer <L>` scope). Global mode (`--contracts-all`) collects all `contracts/*` signatures and unit `manifest.yaml` definitions.
-  2. **Contract Ingestion:** Ingests full public signatures from all `depends_on` `contracts/<dep>/*` (and declared `reachability.external_roots` aliases) without stripping unused contract symbols. Foreign domain implementation files are never read.
+  2. **Contract Ingestion:** Ingests types and signatures from `contracts/<dep>/*` (and declared `reachability.external_roots` aliases) per `manifest.yaml` `depends_on`. Ignores non-code files (`manifest.yaml`, `README*`). Foreign domain implementation files are never read.
   3. **Tier Fallbacks & Pagination:** Emits full contract signatures + full target domain (Tier B), then strips private/local function bodies (Tier C). When output exceeds `12,000` tokens, emits deterministic pagination cursor.
 * **Syntax-Preserving Tier C Stripping:** Tier C replaces local function bodies with language-valid no-op sentinels and re-parses CST syntax in-memory (`< 5 ms`), rolling back to Tier B on any CST syntax error.
 
@@ -1117,7 +1117,7 @@ All external resources (presets and plugins) resolve via unambiguous, content-ad
 Floating references (`HEAD`, branch names, naked semver tags) are rejected at resolution time (`Exit 7`).
 
 #### Binary Platform Portability Constraint
-Remote stdio plugins MUST declare pre-built platform binaries via `targets.<os-arch>` with explicit SHA-256 digests.
+Remote stdio plugins MUST declare pre-built platform binaries via `platform_binaries.<os-arch>` with explicit SHA-256 digests.
 
 #### Cold-Start Preset Scaffolding (`lasagna init`)
 When `--preset <uri>` is supplied to `init`:
@@ -1136,7 +1136,7 @@ When `--preset <uri>` is supplied to `init`:
 Every active plugin traverses six deterministic states per invocation:
 1. **`DISCOVER`:** Resolve enabled plugins from `lasagna.yaml` + `.lasagna/plugins.idx`.
 2. **`VERIFY`:** Assert binary SHA-256 against `lasagna.lock` and check `abi_version` SemVer major equality. Mismatch aborts immediately (Exit `7`).
-3. **`HANDSHAKE`:** Send `InitRequest { repo_root, resolved_config, active_domains }` → receive `PluginManifest { hooks, commands, requested_caps }`.
+3. **`HANDSHAKE`:** Send `InitRequest { repo_root, resolved_config, active_domains }` → receive `PluginHandshakeResponse { hooks, commands, requested_caps }`.
 4. **`CAPABILITY_SANDBOX`:** Enforce `§7.4` permissions; terminate plugins requesting undeclared or forbidden capabilities.
 5. **`EXECUTE`:** Dispatch batch IR payload (`rule-*`, `lifecycle-*`, `lang-*`) or hand over stdio (`cmd-*`) with W3C `traceparent` under strict execution bounds.
 6. **`TEARDOWN`:** Issue `shutdown` signal, record execution duration, and `SIGKILL` lingering child processes after `10s` default timeout.
