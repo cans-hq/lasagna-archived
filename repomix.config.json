@@ -30,7 +30,7 @@
   "include": 
     
     [
-//        "docs/"
+ //       "docs/"
 
 ]
     ,
@@ -39,6 +39,7 @@
     "useDotIgnore": true,
     "useDefaultPatterns": true,
     "customPatterns": [
+        "ROADMAP.md",
             "patch.md",
             "README.md",
             "repomix.md",
