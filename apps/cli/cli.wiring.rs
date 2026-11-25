@@ -2,44 +2,43 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 
-use domain_containment::adapters::gix_worktree::WorktreePort;
-use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use domain_containment::adapters::gix_worktree::{
+    gix_containment_ports, GixScopeHook, GixWorktreeAdapter, SshSignerAdapter,
+};
 use domain_containment::flow::guard_scope::{
-    check_out_of_scope_output, run_sweep_report, verify_l0_hard_locks,
-    verify_l6_scope_and_locks_batch,
+    check_out_of_scope_output, run_sweep_report, sync_harness_files,
 };
 use domain_containment::flow::transition::{execute_demote, execute_promote};
 use domain_pipeline::adapters::fs_workspace::{
-    CacheBridgePort, CheckOptions, FsWorkspaceReader, HookBundle, OsDelegateRunner,
-    PipelineError, RayonTreeSitterPool, ScopeVerifyPort, WorkspaceReaderPort,
+    os_pipeline_ports, FsWorkspaceReader, OsDelegateRunner, RayonTreeSitterPool,
 };
-use domain_pipeline::flow::run_check::execute_check_full;
+use domain_pipeline::flow::run_check::{
+    collect_workspace_modules, execute_check_full, load_workspace_snapshot,
+};
 use domain_pipeline::flow::stage_dispatch::run_l1_to_l3_static;
-use domain_plugin_registry::adapters::fs_registry::{FsRegistryStore, LockfileStorePort};
+use domain_plugin_registry::adapters::fs_registry::{fs_registry_ports, FsRegistryStore};
 use domain_plugin_registry::flow::discover::{
-    doctor_locked_plugins, load_verified_index, plugin_binary_path, route_external_command, verify_locked_plugins,
+    doctor_locked_plugins, load_verified_index, plugin_binary_path, read_lockfile_manifest,
+    route_external_command, verify_locked_plugins,
 };
+use domain_sandbox::adapters::stdio_sandbox::{os_sandbox_ports, OsStdioSandbox};
 use domain_sandbox::flow::dispatch_cmd::run_cmd_plugin;
-use domain_sandbox::adapters::stdio_sandbox::OsStdioSandbox;
+use domain_sandbox::flow::dispatch_rule::run_rule_plugin_batch;
 use kernel_ir::idl::config::PaginationConfig;
-use kernel_ir::idl::lifecycle::{ApprovalPolicy, PhaseId};
-use kernel_ir::idl::module_ir::DomainGraph;
-use kernel_ir::idl::module_ir::ParsedModule;
+use kernel_ir::idl::lifecycle::{ApprovalPolicy, CapabilitySpec, PhaseId};
+use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule};
 use kernel_ir::idl::telemetry::{
-    CheckStateFooter, DemoteReport, Diagnostic, ExecutionScope, FooterStatus, InitReport,
-    LayerStatus, PromoteReport, ScreenId, UnitScopeSpec,
+    CheckOptions, CheckStateFooter, DemoteReport, Diagnostic, ExecutionScope, FooterStatus,
+    LasagnaAgentScreenEnvelope, LayerStatus, PipelineLayer, PromoteReport, ScreenId,
+    ScreenPayload, Severity,
 };
-use kernel_ir::idl::workspace::{DomainId, LayerKind};
-use platform_cache::adapters::fs_store::{compute_module_key, CacheKeyInputs, FsCacheStore, ModuleCacheStore};
-use platform_telemetry::adapters::audit_jsonl::{
-    apply_pagination_state, check_report_to_envelope, render_agent_json, render_sarif_2_1_0,
-    render_tty_footer, render_tty_hud, render_tty_screen, resolve_pagination_policy,
-    screen_to_envelope, JsonlTelemetrySink, ScreenPayload,
-};
+use kernel_ir::idl::workspace::{DomainId, LayerKind, WorkspaceSnapshot};
+use platform_cache::adapters::fs_store::FsCacheStore;
+use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 use plugin_abi::idl::hooks::{
     CodegenPlugin, CommandPlugin, ContextPlugin, ContextSlice, ContextTier, ContractDiffHook,
-    DemoteMode, DemoteOpts, LanguagePlugin, LifecyclePlugin, PluginErr, PromoteOpts, ReportSink,
-    RepoMapSummary, RepoMapUnitEntry, RulePlugin, SyncPlugin,
+    DemoteMode, DemoteOpts, HookBundle, LanguagePlugin, LifecyclePlugin, PluginErr, PromoteOpts,
+    ReportSink, RepoMapSummary, RepoMapUnitEntry, RulePlugin, SyncPlugin,
 };
 use plugin_abi::idl::wire::InitRequest;
 use plugin_cmd_scaffolder::CmdScaffolderPlugin;
@@ -53,6 +52,8 @@ use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_rule_dag_purity::RuleDagPurityPlugin;
 use plugin_rule_topology::RuleTopologyPlugin;
 use plugin_sync_harnesses::SyncHarnessesPlugin;
+
+const KERNEL_ABI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct BuiltinPlugins {
     pub lang_rust: LangRustPlugin,
@@ -87,74 +88,109 @@ impl Default for BuiltinPlugins {
 }
 
 impl BuiltinPlugins {
-    pub fn language_count(&self) -> usize {
-        let langs: [&dyn LanguagePlugin; 4] =
-            [&self.lang_rust, &self.lang_ts, &self.lang_go, &self.lang_python];
-        langs.len()
+    fn enabled(list: &[String], id: &str) -> bool {
+        list.is_empty() || list.iter().any(|x| x == id)
     }
 
-    pub fn other_hooks_registered(&self) -> bool {
-        let _: &dyn LifecyclePlugin = &self.lifecycle;
-        let _: &dyn ContextPlugin = &self.ctx;
-        let _: &dyn SyncPlugin = &self.sync;
-        let _: &dyn CommandPlugin = &self.scaffolder;
-        let _: &dyn CodegenPlugin = &self.codegen;
-        true
+    pub fn languages(&self, enabled: &[String]) -> Vec<&dyn LanguagePlugin> {
+        let all: [(&str, &dyn LanguagePlugin); 4] = [
+            ("lang-rust", &self.lang_rust),
+            ("lang-typescript", &self.lang_ts),
+            ("lang-go", &self.lang_go),
+            ("lang-python", &self.lang_python),
+        ];
+        all.into_iter().filter(|(id, _)| Self::enabled(enabled, id)).map(|(_, p)| p).collect()
+    }
+
+    pub fn rules(&self, enabled: &[String]) -> Vec<&dyn RulePlugin> {
+        let all: [(&str, &dyn RulePlugin); 2] = [
+            ("rule-topology", &self.rule_topology),
+            ("rule-dag-purity", &self.rule_dag_purity),
+        ];
+        all.into_iter().filter(|(id, _)| Self::enabled(enabled, id)).map(|(_, p)| p).collect()
+    }
+
+    pub fn lifecycle(&self, id: &str) -> Option<&dyn LifecyclePlugin> {
+        (id == "lifecycle-sdd").then_some(&self.lifecycle as &dyn LifecyclePlugin)
+    }
+
+    pub fn ctx(&self, enabled: &[String]) -> Option<&dyn ContextPlugin> {
+        Self::enabled(enabled, "ctx-bpe").then_some(&self.ctx as &dyn ContextPlugin)
+    }
+
+    pub fn sync(&self, enabled: &[String]) -> Option<&dyn SyncPlugin> {
+        Self::enabled(enabled, "sync-harnesses").then_some(&self.sync as &dyn SyncPlugin)
+    }
+
+    pub fn codegen(&self, enabled: &[String]) -> Option<&dyn CodegenPlugin> {
+        Self::enabled(enabled, "codegen-idl").then_some(&self.codegen as &dyn CodegenPlugin)
+    }
+
+    pub fn scaffolder(&self, enabled: &[String]) -> Option<&dyn CommandPlugin> {
+        Self::enabled(enabled, "cmd-scaffolder").then_some(&self.scaffolder as &dyn CommandPlugin)
+    }
+
+    pub fn contract_diff(&self, enabled: &[String]) -> Option<&dyn ContractDiffHook> {
+        Self::enabled(enabled, "rule-dag-purity").then_some(&self.rule_dag_purity as &dyn ContractDiffHook)
     }
 }
 
-struct ContainmentScopeBridge<'a>(&'a GixWorktreeAdapter);
+struct SandboxedRulePlugin<'a> {
+    id: String,
+    bin_path: PathBuf,
+    caps: CapabilitySpec,
+    env_scrub: Vec<String>,
+    timeout_ms: u64,
+    init: InitRequest,
+    ports: domain_sandbox::flow::dispatch_cmd::SandboxPorts<'a>,
+}
 
-impl<'a> ScopeVerifyPort for ContainmentScopeBridge<'a> {
-    fn verify_l0_hard_locks(&self, root: &Path, hard_locks: &[String]) -> Result<Vec<Diagnostic>, PipelineError> {
-        verify_l0_hard_locks(root, hard_locks, self.0)
-            .map_err(|e| PipelineError::LockTamper(format!("{e:?}")))
-    }
-
-    fn verify_l6_scope_batch(
-        &self,
-        root: &Path,
-        scope: &ExecutionScope,
-        units: &[UnitScopeSpec],
-        legacy_paths: &[PathBuf],
-    ) -> Result<Vec<Diagnostic>, PipelineError> {
-        verify_l6_scope_and_locks_batch(root, scope, units, legacy_paths, self.0)
-            .map_err(|e| PipelineError::LockTamper(format!("{e:?}")))
+impl RulePlugin for SandboxedRulePlugin<'_> {
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &serde_json::Value) -> Vec<Diagnostic> {
+        match run_rule_plugin_batch(
+            &self.bin_path,
+            &self.caps,
+            &self.env_scrub,
+            self.timeout_ms,
+            &self.init,
+            batch.to_vec(),
+            cfg.clone(),
+            &self.ports,
+        ) {
+            Ok(diags) => diags,
+            Err(err) => vec![Diagnostic {
+                rule_id: "PLUGIN_SANDBOX_FAULT".into(),
+                severity: Severity::Error,
+                domain: None,
+                file: self.bin_path.clone(),
+                span: None,
+                message: format!("{}: {err:?}", self.id),
+                agent_fix_hint: "lasagna plugin doctor".into(),
+                exit_code: 7,
+                pipeline_layer: PipelineLayer::L0,
+                unit: Some(self.id.clone()),
+                phase: None,
+                symbol: None,
+                snippet: None,
+                actions: Vec::new(),
+            }],
+        }
     }
 }
 
-struct FsCacheBridge<'a> {
-    store: &'a FsCacheStore,
-    domain_config_hash: [u8; 32],
-    preset_sha256: [u8; 32],
-    lang_profile_hash: [u8; 32],
-    resolver_configs_hash: [u8; 32],
-    external_contracts_hash: [u8; 32],
-    plugin_abi_hash: [u8; 32],
-    baseline_hash: [u8; 32],
+fn default_hard_locks() -> Vec<String> {
+    vec![".git/**".into(), ".lasagna/**".into(), "lasagna.yaml".into(), "lasagna.lock".into(), "AGENTS.md".into()]
 }
 
-impl<'a> CacheBridgePort for FsCacheBridge<'a> {
-    fn cached_modules_batch(&self, keys: &[(Option<DomainId>, [u8; 32])]) -> Vec<Option<ParsedModule>> {
-        keys.iter()
-            .map(|(_, blake3)| {
-                let key = compute_module_key(&CacheKeyInputs {
-                    file_bytes: blake3,
-                    domain_config_hash: &self.domain_config_hash,
-                    preset_sha256: &self.preset_sha256,
-                    lang_profile_hash: &self.lang_profile_hash,
-                    resolver_configs_hash: &self.resolver_configs_hash,
-                    external_contracts_hash: &self.external_contracts_hash,
-                    plugin_abi_hash: &self.plugin_abi_hash,
-                    baseline_hash: &self.baseline_hash,
-                });
-                self.store.get_module(&key).ok().flatten()
-            })
-            .collect()
-    }
-    fn store_modules_batch(&self, _modules: &[ParsedModule]) -> Result<(), PipelineError> {
-        Err(PipelineError::NotImplemented)
-    }
+fn kernel_lock_path(root: &Path) -> PathBuf {
+    root.join(".lasagna/.lock")
+}
+
+fn load_snap_opt(root: &Path) -> Option<WorkspaceSnapshot> {
+    let reader = FsWorkspaceReader;
+    let runner = OsDelegateRunner;
+    let ports = os_pipeline_ports(&reader, &runner, None);
+    load_workspace_snapshot(root, &ports).ok()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -180,54 +216,77 @@ pub fn run_check_command(
     let trace_id = JsonlTelemetrySink::new_trace_id();
     let resolved_out = resolve_output_path(output_path, "check", &scope, trace_id, format);
     let is_file_sink = resolved_out.is_some();
+    let snap_opt = load_snap_opt(root);
+    let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
+    let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
     if let Some(out) = resolved_out.as_deref() {
-        if let Some(code) = enforce_output_containment(root, &out.to_string_lossy(), allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(out, &out_dir, &hard_locks, allow_out_of_scope) {
             return code;
         }
     }
-    if verify_locked_plugins(&root.join("lasagna.lock"), &root.join(".lasagna/cache/sources"), &FsRegistryStore).is_err() {
+    let lockfile = cfg_ref.map(|c| root.join(&c.plugins.lockfile)).unwrap_or_else(|| root.join("lasagna.lock"));
+    let download_dir = cfg_ref.map(|c| root.join(&c.plugins.remote.download_dir)).unwrap_or_else(|| root.join(".lasagna/cache/sources"));
+    let reg_ports = fs_registry_ports(&FsRegistryStore, None);
+    let Ok(lock_manifest) = verify_locked_plugins(&lockfile, &download_dir, &reg_ports) else {
         return emit_fault(7, FooterStatus::InternalFault);
-    }
-    let cache = FsCacheStore::new(root.join(".lasagna/cache"));
-    let snap_opt = FsWorkspaceReader.load_snapshot(root).ok();
-    let cache_bridge = FsCacheBridge {
-        store: &cache,
-        domain_config_hash: snap_opt.as_ref().map(|s| s.resolver_configs_hash).unwrap_or([0u8; 32]),
-        preset_sha256: snap_opt.as_ref().and_then(|s| s.locked_presets.values().next().map(|p| p.sha256)).unwrap_or([0u8; 32]),
-        lang_profile_hash: [0u8; 32],
-        resolver_configs_hash: snap_opt.as_ref().map(|s| s.resolver_configs_hash).unwrap_or([0u8; 32]),
-        external_contracts_hash: snap_opt.as_ref().map(|s| s.external_contracts_hash).unwrap_or([0u8; 32]),
-        plugin_abi_hash: snap_opt.as_ref().and_then(|s| s.locked_plugins.values().next().map(|p| p.sha256)).unwrap_or([0u8; 32]),
-        baseline_hash: [0u8; 32],
     };
+    let cache_dir = cfg_ref.map(|c| root.join(&c.platform.cache_dir)).unwrap_or_else(|| root.join(".lasagna/cache"));
+    let mut cache = FsCacheStore::new(cache_dir);
+    if let Some(s) = snap_opt.as_ref() {
+        cache.domain_config_hash = s.resolver_configs_hash;
+        cache.preset_sha256 = s.locked_presets.values().next().map(|p| p.sha256).unwrap_or([0u8; 32]);
+        cache.resolver_configs_hash = s.resolver_configs_hash;
+        cache.external_contracts_hash = s.external_contracts_hash;
+        cache.plugin_abi_hash = s.locked_plugins.values().next().map(|p| p.sha256).unwrap_or([0u8; 32]);
+    }
     let screen_id = match scope {
         ExecutionScope::Global => ScreenId::CheckGlobal,
         _ => ScreenId::CheckScoped,
     };
-    let pag_cfg = PaginationConfig {
-        default_page_size: 50,
-        max_page_size: 500,
-        bypass_on_file_output: true,
-        bypass_for_sarif: true,
-    };
-    let pag_probe = resolve_pagination_policy(page, limit, 1, format, is_file_sink, &pag_cfg);
+    let pag_cfg = cfg_ref.map(|c| c.reporting.pagination.clone()).unwrap_or(PaginationConfig {
+        default_page_size: 50, max_page_size: 500, bypass_on_file_output: true, bypass_for_sarif: true,
+    });
+    let pag_probe = JsonlTelemetrySink::resolve_pagination(page, limit, 1, format, is_file_sink, &pag_cfg);
 
     let builtins = BuiltinPlugins::default();
-    let langs: [&dyn LanguagePlugin; 4] = [
-        &builtins.lang_rust,
-        &builtins.lang_ts,
-        &builtins.lang_go,
-        &builtins.lang_python,
-    ];
-    let rules: [&dyn RulePlugin; 2] = [&builtins.rule_topology, &builtins.rule_dag_purity];
-    let sink = JsonlTelemetrySink::new(root.join(".lasagna/audit/events.jsonl"));
+    let builtin_ids = cfg_ref.map(|c| c.plugins.builtin_enabled.as_slice()).unwrap_or(&[]);
+    let langs = builtins.languages(builtin_ids);
+    let stdio_sandbox = OsStdioSandbox;
+    let ext_rules: Vec<SandboxedRulePlugin<'_>> = snap_opt
+        .as_ref()
+        .map(|s| {
+            s.config.plugins.external_enabled.iter().filter(|e| e.hooks.iter().any(|h| h == "RulePlugin")).filter_map(|e| {
+                let entry = lock_manifest.plugins.get(&e.id)?;
+                Some(SandboxedRulePlugin {
+                    id: e.id.clone(),
+                    bin_path: plugin_binary_path(&download_dir, &e.id),
+                    caps: entry.capabilities.clone(),
+                    env_scrub: s.config.containment.isolation.env_scrub.clone(),
+                    timeout_ms: s.config.plugins.sandbox.stdio_process_timeout_ms,
+                    init: InitRequest {
+                        abi_version: KERNEL_ABI_VERSION.into(),
+                        repo_root: root.to_path_buf(),
+                        plugin_config: s.config.plugin_configs.get(&e.id).cloned().unwrap_or_default(),
+                        active_domains: s.units.values().map(|u| u.manifest.id.clone()).collect(),
+                    },
+                    ports: os_sandbox_ports(&stdio_sandbox),
+                })
+            }).collect()
+        })
+        .unwrap_or_default();
+    let mut rules = builtins.rules(builtin_ids);
+    rules.extend(ext_rules.iter().map(|r| r as &dyn RulePlugin));
+    let audit_path = cfg_ref.map(|c| root.join(&c.telemetry.audit_log)).unwrap_or_else(|| root.join(".lasagna/audit/events.jsonl"));
+    let sink = JsonlTelemetrySink::new(audit_path);
+    let lc_id = cfg_ref.map(|c| c.lifecycle.plugin.as_str()).unwrap_or("lifecycle-sdd");
     let hooks = HookBundle {
         languages: &langs,
         rules: &rules,
-        lifecycle: Some(&builtins.lifecycle),
+        lifecycle: builtins.lifecycle(lc_id),
         telemetry: Some(&sink),
-        sync: Some(&builtins.sync),
-        contract_diff: Some(&builtins.rule_dag_purity),
+        sync: builtins.sync(builtin_ids),
+        contract_diff: builtins.contract_diff(builtin_ids),
     };
     let opts = CheckOptions {
         scope,
@@ -245,34 +304,35 @@ pub fn run_check_command(
         trace_id,
         prune_baseline,
         prune_reason,
+        hard_control_locks: hard_locks,
     };
-    let worktree = GixWorktreeAdapter;
-    let bridge = ContainmentScopeBridge(&worktree);
+    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, Some(&RayonTreeSitterPool));
+    let scope_hook = GixScopeHook;
 
-    match execute_check_full(root, &opts, &FsWorkspaceReader, &OsDelegateRunner, &hooks, Some(&RayonTreeSitterPool), Some(&bridge), Some(&cache_bridge)) {
+    match execute_check_full(root, &opts, &p_ports, &hooks, Some(&scope_hook), Some(&cache)) {
         Ok(mut report) => {
             let total_pages = report.diagnostics_page.total_pages;
-            let pag = resolve_pagination_policy(page, limit, total_pages, format, is_file_sink, &pag_cfg);
+            let pag = JsonlTelemetrySink::resolve_pagination(page, limit, total_pages, format, is_file_sink, &pag_cfg);
             for w in &pag.warnings {
                 eprintln!("{w}");
             }
-            apply_pagination_state(&mut report.pagination, &pag);
+            JsonlTelemetrySink::apply_pagination(&mut report.pagination, &pag);
             if report.exit_code == 0 && !no_sync && !strict {
                 if let Some(s) = snap_opt.as_ref() {
-                    let _ = sync_check_harnesses(root, s, &builtins.sync, &worktree);
+                    if let Some(sp) = hooks.sync {
+                        let _ = sync_check_harnesses(root, s, sp);
+                    }
                 }
             }
-            let taxa: Vec<String> = snap_opt.as_ref().map(|s| s.config.telemetry.sarif_taxonomies.clone()).unwrap_or_else(|| vec!["CWE".into(), "SOC2".into(), "ISO27001".into()]);
-            let rendered = match format {
-                "agent-json" => render_agent_json(&check_report_to_envelope(&report, "lasagna check", screen_id)).ok(),
-                "sarif" => render_sarif_2_1_0(&report, &report.diagnostics_page.items, &taxa).ok(),
-                _ => Some(render_tty_hud(&report)),
-            };
-            let Some(body) = rendered else {
+            let taxa = cfg_ref.map(|c| c.telemetry.sarif_taxonomies.clone()).unwrap_or_default();
+            let Ok(body) = JsonlTelemetrySink::render_check_output(&report, screen_id, format, &taxa) else {
                 return emit_fault(7, FooterStatus::InternalFault);
             };
+            let max_bytes = cfg_ref.map(|c| c.reporting.max_bytes).unwrap_or(10_485_760);
+            let atomic = cfg_ref.map(|c| c.reporting.atomic_write).unwrap_or(true);
+            let parents = cfg_ref.map(|c| c.reporting.create_parent_dirs).unwrap_or(true);
             if let Some(path) = resolved_out.as_deref() {
-                if JsonlTelemetrySink::write_report_atomic(path, &body, format == "tty", true, true, 10_485_760).is_err() {
+                if JsonlTelemetrySink::write_report_atomic(path, &body, format == "tty", atomic, parents, max_bytes).is_err() {
                     return emit_fault(7, FooterStatus::InternalFault);
                 }
             } else {
@@ -283,7 +343,7 @@ pub fn run_check_command(
                     eprintln!("{json}");
                 }
             } else {
-                println!("{}", render_tty_footer(&report.footer));
+                println!("{}", JsonlTelemetrySink::render_footer(&report.footer));
             }
             ExitCode::from(report.exit_code)
         }
@@ -301,14 +361,19 @@ pub fn run_sweep_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let snap_opt = load_snap_opt(root);
+    let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
+    let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(root, out, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, allow_out_of_scope) {
             return code;
         }
     }
-    let worktree = GixWorktreeAdapter;
-    let qdir = root.join(".lasagna/quarantine");
-    match run_sweep_report(root, &qdir, &scope, &[], restore, &worktree) {
+    let qdir = cfg_ref.map(|c| root.join(&c.containment.sweep.quarantine_dir)).unwrap_or_else(|| root.join(".lasagna/quarantine"));
+    let patterns = cfg_ref.map(|c| c.containment.sweep.auto_purge_patterns.as_slice()).unwrap_or(&[]);
+    let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
+    match run_sweep_report(root, &kernel_lock_path(root), &qdir, &scope, patterns, restore, &c_ports) {
         Ok(report) => emit_screen_report(&ScreenPayload::Sweep(&report), "lasagna sweep", ScreenId::SweepReceipt, format, output_path, report.exit_code),
         Err(_) => ExitCode::from(7),
     }
@@ -327,18 +392,21 @@ pub fn run_promote_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let (Some(uid), Some(ph)) = (unit_id, phase) else { return ExitCode::from(1) };
+    let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(root, out, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
             return code;
         }
     }
-    let (Some(uid), Some(ph)) = (unit_id, phase) else { return ExitCode::from(1) };
-    let Ok(snap) = FsWorkspaceReader.load_snapshot(root) else { return ExitCode::from(7) };
     let Some(unit) = snap.units.values().find(|u| u.manifest.id.0 == uid) else { return ExitCode::from(1) };
-    let graph = build_runtime_domain_graph(root, &snap);
-    let sink = JsonlTelemetrySink::new(root.join(".lasagna/audit/events.jsonl"));
+    let builtins = BuiltinPlugins::default();
+    let Some(lc) = builtins.lifecycle(&snap.config.lifecycle.plugin) else { return ExitCode::from(7) };
+    let graph = build_runtime_domain_graph(root, &snap, &builtins);
+    let sink = JsonlTelemetrySink::new(root.join(&snap.config.telemetry.audit_log));
     let opts = PromoteOpts { wave: wave.map(|w| PhaseId(w.into())), dry_run };
-    match execute_promote(root, unit, &PhaseId(ph.into()), &opts, sign, sig.map(Path::new), &LifecycleSddPlugin, &graph, &snap, &GixWorktreeAdapter, &SshSignerAdapter, Some(&sink), Some(&SyncHarnessesPlugin)) {
+    let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
+    match execute_promote(root, &kernel_lock_path(root), unit, &PhaseId(ph.into()), &opts, sign, sig.map(Path::new), lc, &graph, &snap, &c_ports, Some(&sink), builtins.sync(&snap.config.plugins.builtin_enabled)) {
         Ok(plan) => {
             let report = PromoteReport {
                 unit: plan.unit,
@@ -377,22 +445,25 @@ pub fn run_demote_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(root, out, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
             return code;
         }
     }
-    let Ok(snap) = FsWorkspaceReader.load_snapshot(root) else { return ExitCode::from(7) };
     let Some(unit) = snap.units.values().find(|u| u.manifest.id.0 == unit_id) else { return ExitCode::from(1) };
+    let builtins = BuiltinPlugins::default();
+    let Some(lc) = builtins.lifecycle(&snap.config.lifecycle.plugin) else { return ExitCode::from(7) };
     let approval_for = |p: &PhaseId| -> ApprovalPolicy {
         snap.lifecycle_schema.phases.iter().find(|s| &s.id == p).map(|s| s.approval).unwrap_or(ApprovalPolicy::Signed)
     };
     let target = PhaseId(phase.into());
-    let graph = build_runtime_domain_graph(root, &snap);
-    let sink = JsonlTelemetrySink::new(root.join(".lasagna/audit/events.jsonl"));
+    let graph = build_runtime_domain_graph(root, &snap, &builtins);
+    let sink = JsonlTelemetrySink::new(root.join(&snap.config.telemetry.audit_log));
     let mode = if soft { DemoteMode::Soft { cascade } } else { DemoteMode::Restore };
     let opts = DemoteOpts { mode, reason: reason.into(), forced };
-    match execute_demote(root, unit, &target, &opts, approval_for(&unit.manifest.phase), approval_for(&target), sign, sig.map(Path::new), &LifecycleSddPlugin, &graph, &snap, &GixWorktreeAdapter, &SshSignerAdapter, Some(&sink), Some(&SyncHarnessesPlugin)) {
+    let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
+    match execute_demote(root, &kernel_lock_path(root), unit, &target, &opts, approval_for(&unit.manifest.phase), approval_for(&target), sign, sig.map(Path::new), lc, &graph, &snap, &c_ports, Some(&sink), builtins.sync(&snap.config.plugins.builtin_enabled)) {
         Ok(plan) => {
             let report = DemoteReport {
                 unit: plan.unit,
@@ -431,13 +502,16 @@ pub fn run_ctx_command(
     if unit.is_none() && !contracts_all {
         return ExitCode::from(1);
     }
+    let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(root, out, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
             return code;
         }
     }
-    let Ok(snap) = FsWorkspaceReader.load_snapshot(root) else { return ExitCode::from(7) };
-    let Ok(modules) = FsWorkspaceReader.collect_modules(&snap) else { return ExitCode::from(7) };
+    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, None);
+    let Ok(modules) = collect_workspace_modules(&snap, &p_ports) else { return ExitCode::from(7) };
+    let builtins = BuiltinPlugins::default();
+    let Some(ctx_plugin) = builtins.ctx(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
     let parsed_tier = match tier {
         "full" => ContextTier::Full,
         "sigs" => ContextTier::Sigs,
@@ -454,7 +528,7 @@ pub fn run_ctx_command(
         modules,
         contracts: snap.contracts.into_values().collect(),
     };
-    match CtxBpePlugin.serialize(&slice) {
+    match ctx_plugin.serialize(&slice) {
         Ok(report) => emit_screen_report(&ScreenPayload::Ctx(&report), "lasagna ctx", ScreenId::CtxPack, format, output_path, report.exit_code),
         Err(_) => ExitCode::from(4),
     }
@@ -477,17 +551,26 @@ pub fn run_scaffold_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(root, out, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
             return code;
         }
     }
-    let Ok(snap) = FsWorkspaceReader.load_snapshot(root) else { return ExitCode::from(7) };
+    let builtins = BuiltinPlugins::default();
+    let Some(scaffolder) = builtins.scaffolder(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
     let sink = BufferedReportSink(Mutex::new(Vec::new()));
-    let code = CmdScaffolderPlugin.run(args, &snap, None, Some(&sink));
+    let code = scaffolder.run(args, &snap, None, Some(&sink));
     if let Ok(bytes) = sink.0.lock() {
-        if let Ok(report) = serde_json::from_slice::<InitReport>(&bytes) {
-            return emit_screen_report(&ScreenPayload::Init(&report), "lasagna init", ScreenId::InitReceipt, format, output_path, code.0);
+        if let Ok(env) = serde_json::from_slice::<LasagnaAgentScreenEnvelope>(&bytes) {
+            let Ok(body) = JsonlTelemetrySink::render_envelope_output(&env, format) else {
+                return ExitCode::from(7);
+            };
+            if let Some(path) = output_path.filter(|p| *p != "-") {
+                let _ = JsonlTelemetrySink::write_report_atomic(Path::new(path), &body, format == "tty", snap.config.reporting.atomic_write, snap.config.reporting.create_parent_dirs, snap.config.reporting.max_bytes);
+            } else {
+                println!("{body}");
+            }
         }
     }
     ExitCode::from(code.0)
@@ -500,27 +583,29 @@ pub fn run_contract_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(root, out, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &root.join(&snap.config.reporting.output_dir), &snap.config.containment.hard_control_locks, allow_out_of_scope) {
             return code;
         }
     }
+    let builtins = BuiltinPlugins::default();
     match args.first().map(String::as_str) {
         Some("codegen") => {
             if let Some(idl) = args.get(1) {
                 let strict = args.iter().any(|a| a == "--strict");
-                return match CodegenIdlPlugin.compile_idl(&root.join(idl), &root.join("contracts"), strict) {
+                let Some(cg) = builtins.codegen(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
+                return match cg.compile_idl(&root.join(idl), &root.join("contracts"), strict) {
                     Ok(report) => emit_screen_report(&ScreenPayload::Codegen(&report), "lasagna contract codegen", ScreenId::ContractCodegenReport, format, output_path, report.exit_code),
                     Err(_) => ExitCode::from(1),
                 };
             }
         }
         Some("diff") => {
-            let Ok(snap) = FsWorkspaceReader.load_snapshot(root) else { return ExitCode::from(7) };
             let base = args.windows(2).find(|w| w[0] == "--base").map(|w| w[1].as_str()).unwrap_or("HEAD~1");
             let allow = args.iter().any(|a| a == "--allow-contract-change");
             let target = args.get(1).filter(|s| !s.starts_with('-')).map(String::as_str);
-            let diff_hook: &dyn ContractDiffHook = &RuleDagPurityPlugin;
+            let Some(diff_hook) = builtins.contract_diff(&snap.config.plugins.builtin_enabled) else { return ExitCode::from(7) };
             let report = diff_hook.diff_contracts(base, target, allow, &snap);
             return emit_screen_report(&ScreenPayload::ContractDiff(&report), "lasagna contract diff", ScreenId::ContractDiffReport, format, output_path, report.exit_code);
         }
@@ -541,9 +626,14 @@ pub fn run_plugin_command(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let snap_opt = load_snap_opt(root);
+    let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let lockfile = cfg_ref.map(|c| root.join(&c.plugins.lockfile)).unwrap_or_else(|| root.join("lasagna.lock"));
+    let download_dir = cfg_ref.map(|c| root.join(&c.plugins.remote.download_dir)).unwrap_or_else(|| root.join(".lasagna/cache/sources"));
+    let reg_ports = fs_registry_ports(&FsRegistryStore, None);
     match args.first().map(String::as_str) {
         Some("doctor") | Some("list") | None => run_plugin_doctor(root, format, output_path, allow_out_of_scope),
-        Some("fetch") => match verify_locked_plugins(&root.join("lasagna.lock"), &root.join(".lasagna/cache/sources"), &FsRegistryStore) {
+        Some("fetch") => match verify_locked_plugins(&lockfile, &download_dir, &reg_ports) {
             Ok(_) => ExitCode::from(0),
             Err(_) => ExitCode::from(7),
         },
@@ -557,12 +647,21 @@ pub fn run_plugin_doctor(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let snap_opt = load_snap_opt(root);
+    let cfg_ref = snap_opt.as_ref().map(|s| &s.config);
+    let out_dir = cfg_ref.map(|c| root.join(&c.reporting.output_dir)).unwrap_or_else(|| root.join(".lasagna/reports"));
+    let hard_locks = cfg_ref.map(|c| c.containment.hard_control_locks.clone()).unwrap_or_else(default_hard_locks);
     if let Some(out) = output_path.filter(|p| *p != "-") {
-        if let Some(code) = enforce_output_containment(root, out, allow_out_of_scope) {
+        if let Some(code) = enforce_output_containment(Path::new(out), &out_dir, &hard_locks, allow_out_of_scope) {
             return code;
         }
     }
-    match doctor_locked_plugins(&root.join("lasagna.lock"), &root.join(".lasagna/cache/sources"), "1.0.0", 10_000, 5, &FsRegistryStore) {
+    let lockfile = cfg_ref.map(|c| root.join(&c.plugins.lockfile)).unwrap_or_else(|| root.join("lasagna.lock"));
+    let download_dir = cfg_ref.map(|c| root.join(&c.plugins.remote.download_dir)).unwrap_or_else(|| root.join(".lasagna/cache/sources"));
+    let timeout_ms = cfg_ref.map(|c| c.plugins.sandbox.stdio_process_timeout_ms).unwrap_or(10_000);
+    let scrub_count = cfg_ref.map(|c| c.containment.isolation.env_scrub.len() as u32).unwrap_or(0);
+    let reg_ports = fs_registry_ports(&FsRegistryStore, None);
+    match doctor_locked_plugins(&lockfile, &download_dir, KERNEL_ABI_VERSION, timeout_ms, scrub_count, "lasagna plugin fetch --frozen", &reg_ports) {
         Ok(report) => emit_screen_report(&ScreenPayload::PluginDoctor(&report), "lasagna plugin doctor", ScreenId::PluginListDoctor, format, output_path, report.exit_code),
         Err(_) => ExitCode::from(7),
     }
@@ -586,40 +685,52 @@ pub fn run_mcp_command(stdio: bool, sse: Option<&str>) -> ExitCode {
 
 pub fn run_external_command(root: &Path, args: &[String]) -> ExitCode {
     let Some(verb) = args.first() else { return ExitCode::from(1) };
-    let Ok(snap) = FsWorkspaceReader.load_snapshot(root) else { return ExitCode::from(7) };
-    let Ok(idx) = load_verified_index(&FsRegistryStore, &root.join(".lasagna/plugins.idx")) else {
+    let Some(snap) = load_snap_opt(root) else { return ExitCode::from(7) };
+    let reg_ports = fs_registry_ports(&FsRegistryStore, None);
+    let Ok(idx) = load_verified_index(&reg_ports, &root.join(&snap.config.plugins.index_cache)) else {
         return ExitCode::from(7);
     };
     let Some(spec) = route_external_command(&idx, verb) else {
         return ExitCode::from(1);
     };
-    let Ok(lock) = FsRegistryStore.read_lockfile(&root.join("lasagna.lock")) else { return ExitCode::from(7) };
+    let Ok(lock) = read_lockfile_manifest(&reg_ports, &root.join(&snap.config.plugins.lockfile)) else { return ExitCode::from(7) };
     let Some(entry) = lock.plugins.get(&spec.plugin_id) else { return ExitCode::from(7) };
     let env_scrub = snap.config.containment.isolation.env_scrub.clone();
     let timeout_ms = snap.config.plugins.sandbox.stdio_process_timeout_ms;
     let bin_path = plugin_binary_path(&root.join(&snap.config.plugins.remote.download_dir), &spec.plugin_id);
     let init = InitRequest {
-        abi_version: "1.0.0".into(),
+        abi_version: KERNEL_ABI_VERSION.into(),
         repo_root: root.to_path_buf(),
-        resolved_config: snap.config,
+        plugin_config: snap.config.plugin_configs.get(&spec.plugin_id).cloned().unwrap_or_default(),
         active_domains: snap.units.values().map(|u| u.manifest.id.clone()).collect(),
     };
-    match run_cmd_plugin(&bin_path, &entry.capabilities, &env_scrub, timeout_ms, &init, verb.clone(), args[1..].to_vec(), &OsStdioSandbox) {
+    let s_ports = os_sandbox_ports(&OsStdioSandbox);
+    match run_cmd_plugin(&bin_path, &entry.capabilities, &env_scrub, timeout_ms, &init, verb.clone(), args[1..].to_vec(), &s_ports) {
         Ok(code) => ExitCode::from(code.0),
         Err(_) => ExitCode::from(7),
     }
 }
 
-fn build_runtime_domain_graph(root: &Path, snap: &kernel_ir::idl::workspace::WorkspaceSnapshot) -> DomainGraph {
-    let builtins = BuiltinPlugins::default();
-    let langs: [&dyn LanguagePlugin; 4] = [&builtins.lang_rust, &builtins.lang_ts, &builtins.lang_go, &builtins.lang_python];
-    let rules: [&dyn RulePlugin; 2] = [&builtins.rule_topology, &builtins.rule_dag_purity];
-    let hooks = HookBundle { languages: &langs, rules: &rules, lifecycle: Some(&builtins.lifecycle), telemetry: None, sync: None, contract_diff: Some(&builtins.rule_dag_purity) };
-    let modules = FsWorkspaceReader.collect_modules(snap).unwrap_or_default();
-    run_l1_to_l3_static(root, &hooks, &modules, snap).map(|(_, g)| g).unwrap_or_else(|_| DomainGraph(Default::default()))
+fn build_runtime_domain_graph(root: &Path, snap: &WorkspaceSnapshot, builtins: &BuiltinPlugins) -> DomainGraph {
+    let enabled = &snap.config.plugins.builtin_enabled;
+    let langs = builtins.languages(enabled);
+    let rules = builtins.rules(enabled);
+    let hooks = HookBundle {
+        languages: &langs,
+        rules: &rules,
+        lifecycle: builtins.lifecycle(&snap.config.lifecycle.plugin),
+        telemetry: None,
+        sync: None,
+        contract_diff: builtins.contract_diff(enabled),
+    };
+    let p_ports = os_pipeline_ports(&FsWorkspaceReader, &OsDelegateRunner, None);
+    let modules = collect_workspace_modules(snap, &p_ports).unwrap_or_default();
+    run_l1_to_l3_static(root, &hooks, &modules, snap)
+        .map(|(_, g)| g)
+        .unwrap_or(DomainGraph { nodes: Vec::new(), edges: Vec::new() })
 }
 
-fn sync_check_harnesses(root: &Path, snap: &kernel_ir::idl::workspace::WorkspaceSnapshot, sync: &dyn SyncPlugin, worktree: &GixWorktreeAdapter) -> Result<(), ()> {
+fn sync_check_harnesses(root: &Path, snap: &WorkspaceSnapshot, sync: &dyn SyncPlugin) -> Result<(), ()> {
     let entries = snap.units.values().map(|u| RepoMapUnitEntry {
         unit: kernel_ir::idl::workspace::UnitId(u.manifest.id.0.clone()),
         phase: u.manifest.phase.clone(),
@@ -627,7 +738,8 @@ fn sync_check_harnesses(root: &Path, snap: &kernel_ir::idl::workspace::Workspace
     }).collect();
     let body = sync.render_fence(&RepoMapSummary { units: entries, config: snap.config.clone() });
     let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();
-    worktree.sync_harnesses_batch(&updates).map_err(|_| ())
+    let c_ports = gix_containment_ports(&GixWorktreeAdapter, &SshSignerAdapter);
+    sync_harness_files(&updates, &c_ports).map_err(|_| ())
 }
 
 fn resolve_output_path(raw: Option<&str>, cmd: &str, scope: &ExecutionScope, trace_id: [u8; 16], format: &str) -> Option<PathBuf> {
@@ -645,9 +757,8 @@ fn resolve_output_path(raw: Option<&str>, cmd: &str, scope: &ExecutionScope, tra
     Some(p.to_path_buf())
 }
 
-fn enforce_output_containment(root: &Path, out: &str, allow_out_of_scope: bool) -> Option<ExitCode> {
-    let locks = vec![".git/**".into(), ".lasagna/**".into(), "lasagna.yaml".into(), "lasagna.lock".into(), "AGENTS.md".into()];
-    if check_out_of_scope_output(Path::new(out), &root.join(".lasagna/reports"), &locks, allow_out_of_scope).is_err() {
+fn enforce_output_containment(out: &Path, out_dir: &Path, hard_locks: &[String], allow_out_of_scope: bool) -> Option<ExitCode> {
+    if check_out_of_scope_output(out, out_dir, hard_locks, allow_out_of_scope).is_err() {
         return Some(emit_fault(6, FooterStatus::ScopeViolation));
     }
     None
@@ -661,11 +772,7 @@ fn emit_screen_report(
     output_path: Option<&str>,
     exit_code: u8,
 ) -> ExitCode {
-    let rendered = match format {
-        "agent-json" => render_agent_json(&screen_to_envelope(payload, command, screen_id)).ok(),
-        _ => Some(render_tty_screen(payload)),
-    };
-    let Some(body) = rendered else {
+    let Ok(body) = JsonlTelemetrySink::render_screen_output(payload, command, screen_id, format) else {
         return ExitCode::from(7);
     };
     if let Some(path) = output_path.filter(|p| *p != "-") {

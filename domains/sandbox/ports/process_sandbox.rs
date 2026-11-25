@@ -5,7 +5,7 @@ use plugin_abi::idl::wire::{
     InitRequest, PluginManifest,
 };
 
-use crate::core::capability_guard::SandboxError;
+use crate::core::capability_guard::SandboxFault;
 
 pub trait StdioProcessPort: Send + Sync {
     fn dispatch_rule_batch(
@@ -15,7 +15,7 @@ pub trait StdioProcessPort: Send + Sync {
         timeout_ms: u64,
         init: &InitRequest,
         req: &BatchRuleEvalRequest,
-    ) -> Result<(PluginManifest, BatchRuleEvalResponse), SandboxError>;
+    ) -> Result<(PluginManifest, BatchRuleEvalResponse), SandboxFault>;
 
     fn dispatch_command(
         &self,
@@ -24,5 +24,5 @@ pub trait StdioProcessPort: Send + Sync {
         timeout_ms: u64,
         init: &InitRequest,
         req: &CommandExecRequest,
-    ) -> Result<(PluginManifest, CommandExecResponse), SandboxError>;
+    ) -> Result<(PluginManifest, CommandExecResponse), SandboxFault>;
 }

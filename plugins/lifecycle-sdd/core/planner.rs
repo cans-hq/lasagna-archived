@@ -1,7 +1,9 @@
+use std::path::PathBuf;
+
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::telemetry::Diagnostic;
-use kernel_ir::idl::workspace::{UnitState, WorkspaceSnapshot};
+use kernel_ir::idl::workspace::{DomainId, DomainManifest, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
     DemoteOpts, DemotionPlan, LifecycleEvalInput, PromoteOpts, TransitionPlan,
 };
@@ -28,4 +30,15 @@ pub fn plan_demote_unit(
     _snap: &WorkspaceSnapshot,
 ) -> Result<DemotionPlan, Vec<Diagnostic>> {
     todo!("compute demotion cascade and restore anchor") // stub-until: P3
+}
+
+pub fn build_manifest_updates(
+    _unit: &UnitState,
+    _target: &PhaseId,
+    _anchor_sha: &str,
+    _cascaded_domains: &[DomainId],
+    _cascade: bool,
+    _snap: &WorkspaceSnapshot,
+) -> Vec<(PathBuf, DomainManifest)> {
+    todo!("build updated DomainManifest batch for promote/demote")
 }

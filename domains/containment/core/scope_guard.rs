@@ -3,19 +3,6 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::PhaseSpec;
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ContainmentError {
-    NotImplemented,
-    HardLockTamper(PathBuf),
-    ScopeViolation(PathBuf),
-    DirtyTreeRequiresForce,
-    GateBlocked(Vec<Diagnostic>),
-    SignatureRequired,
-    SignatureInvalid(String),
-    GitFault(String),
-    LockBusy,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct ScopeEvalResult {
     pub diagnostics: Vec<Diagnostic>,
@@ -49,5 +36,5 @@ pub fn evaluate_scope_and_write_rules_units(
     _units: &[UnitScopeSpec],
     _legacy_paths: &[PathBuf],
 ) -> ScopeEvalResult {
-    todo!("evaluate write_rules across units with {{unit_root}}/{{unit}} expansion, legacy_paths, and --scope") // stub-until: P3
+    todo!("evaluate pre-expanded unit write_rules, legacy_paths, and --scope") // stub-until: P3
 }

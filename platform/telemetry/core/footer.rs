@@ -1,36 +1,8 @@
 use kernel_ir::idl::config::PaginationConfig;
 use kernel_ir::idl::telemetry::{
-    BypassReason, CheckReport, CheckStateFooter, CodegenReport, ContextPackReport,
-    ContractDiffReport, DemoteReport, FooterStatus, InitReport, LasagnaAgentScreenEnvelope,
-    PaginationState, PluginDoctorReport, PromoteReport, ScreenId, SweepReport,
+    CheckReport, CheckStateFooter, FooterStatus, LasagnaAgentScreenEnvelope,
+    PaginationResolution, PaginationState, ScreenId, ScreenPayload, TelemetryError,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TelemetryError {
-    NotImplemented,
-    SerializationFault(String),
-    IoFault(String),
-    SizeLimitExceeded(u64),
-}
-
-pub enum ScreenPayload<'a> {
-    Check(&'a CheckReport),
-    Ctx(&'a ContextPackReport),
-    Promote(&'a PromoteReport),
-    Demote(&'a DemoteReport),
-    Sweep(&'a SweepReport),
-    ContractDiff(&'a ContractDiffReport),
-    Codegen(&'a CodegenReport),
-    Init(&'a InitReport),
-    PluginDoctor(&'a PluginDoctorReport),
-}
-
-pub struct PaginationResolution {
-    pub effective_limit: u32,
-    pub bypassed: bool,
-    pub bypass_reason: Option<BypassReason>,
-    pub warnings: Vec<String>,
-}
 
 pub fn status_for_exit_code(_exit_code: u8) -> FooterStatus {
     todo!("map exit_code to FooterStatus")
@@ -72,6 +44,10 @@ pub fn render_tty_hud(_report: &CheckReport) -> String {
 
 pub fn render_tty_screen(_screen: &ScreenPayload<'_>) -> String {
     todo!("render TTY screen fixture from typed report") // stub-until: P3
+}
+
+pub fn render_tty_envelope(_envelope: &LasagnaAgentScreenEnvelope) -> String {
+    todo!("render TTY screen from LasagnaAgentScreenEnvelope") // stub-until: P3
 }
 
 pub fn check_report_to_envelope(

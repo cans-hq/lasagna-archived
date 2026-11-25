@@ -3,28 +3,10 @@ use std::collections::BTreeSet;
 use kernel_ir::idl::lifecycle::{PhaseId, PhaseSpec};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
 use kernel_ir::idl::telemetry::{
-    CheckReport, Diagnostic, DiagnosticPage, ExecutionScope, LayerStatus, UnitScopeSpec,
+    CheckOptions, CheckReport, Diagnostic, DiagnosticPage, ExecutionScope, LayerStatus,
+    UnitScopeSpec,
 };
 use kernel_ir::idl::workspace::{BaselineFile, UnitId, UnitState, WorkspaceSnapshot};
-
-#[derive(Debug, Clone)]
-pub struct CheckOptions {
-    pub scope: ExecutionScope,
-    pub fail_fast: bool,
-    pub strict: bool,
-    pub base_ref: Option<String>,
-    pub page: u32,
-    pub limit: u32,
-    pub tokens: bool,
-    pub all: bool,
-    pub units_page: u32,
-    pub bypass_pagination: bool,
-    pub no_sync: bool,
-    pub frozen: bool,
-    pub trace_id: [u8; 16],
-    pub prune_baseline: bool,
-    pub prune_reason: Option<String>,
-}
 
 pub fn compute_affected_units(_snap: &WorkspaceSnapshot, _dirty: &[String]) -> Vec<String> {
     todo!("reverse topological closure on DomainGraph") // stub-until: P3

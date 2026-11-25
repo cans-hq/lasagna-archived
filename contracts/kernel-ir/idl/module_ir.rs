@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use petgraph::graph::DiGraph;
 use serde::{Deserialize, Serialize};
 
 use super::lifecycle::PhaseId;
@@ -79,18 +78,59 @@ pub struct ParsedModule {
     pub path: PathBuf,
     pub domain: Option<DomainId>,
     pub layer: Option<LayerKind>,
-    pub is_fake_adapter: bool,
     pub blake3_hash: [u8; 32],
     pub bpe_tokens: u32,
     pub exports: Vec<ExportedSymbol>,
     pub raw_imports: Vec<RawImport>,
-    pub has_impl_bodies: bool,
     pub pragmas: Vec<InlinePragma>,
     pub captures: BTreeMap<String, Vec<AstCaptureHit>>,
 }
 
-#[derive(Debug, Clone)]
-pub struct DomainGraph(pub DiGraph<DomainId, Vec<PathBuf>>);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainGraphEdge {
+    pub from: DomainId,
+    pub to: DomainId,
+    pub via_files: Vec<PathBuf>,
+}
 
-#[derive(Debug, Clone)]
-pub struct ModuleReachability(pub DiGraph<PathBuf, ()>);
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainGraph {
+    pub nodes: Vec<DomainId>,
+    pub edges: Vec<DomainGraphEdge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleReachability {
+    pub nodes: Vec<PathBuf>,
+    pub edges: Vec<(PathBuf, PathBuf)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModuleCacheKey(pub [u8; 32]);
+
+pub struct CacheKeyInputs<'a> {
+    pub file_bytes: &'a [u8],
+    pub domain_config_hash: &'a [u8; 32],
+    pub preset_sha256: &'a [u8; 32],
+    pub lang_profile_hash: &'a [u8; 32],
+    pub resolver_configs_hash: &'a [u8; 32],
+    pub external_contracts_hash: &'a [u8; 32],
+    pub plugin_abi_hash: &'a [u8; 32],
+    pub baseline_hash: &'a [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CacheError {
+    NotImplemented,
+    PayloadTooLarge { bytes: usize, limit: usize },
+    CodecFault(String),
+    IoFault(String),
+}
+
+pub trait ModuleCacheHook: Send + Sync {
+    fn cached_modules_batch(
+        &self,
+        keys: &[(Option<DomainId>, [u8; 32])],
+    ) -> Vec<Option<ParsedModule>>;
+    fn store_modules_batch(&self, modules: &[ParsedModule]) -> Result<(), CacheError>;
+}

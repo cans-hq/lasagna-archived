@@ -8,6 +8,5 @@ license.workspace = true
 path = "lib.rs"
 
 [dependencies]
-petgraph.workspace = true
 serde.workspace = true
 serde_json.workspace = true

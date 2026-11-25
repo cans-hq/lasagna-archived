@@ -6,10 +6,11 @@ use kernel_ir::idl::lifecycle::{LifecycleSchema, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
 use kernel_ir::idl::telemetry::{
     CascadeImpactRow, CodegenReport, ContextPackReport, ContractDiffReport, Diagnostic,
-    ExecutionScope, GateCheckItem, MutabilityShift,
+    ExecutionScope, GateCheckItem, MutabilityShift, TelemetrySink, UnitScopeSpec,
 };
 use kernel_ir::idl::workspace::{
-    ContractId, ContractState, DomainId, LayerKind, UnitId, UnitState, WorkspaceSnapshot,
+    ContractId, ContractState, DomainId, DomainManifest, LayerKind, UnitId, UnitState,
+    WorkspaceSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -157,6 +158,15 @@ pub trait LifecyclePlugin: Send + Sync {
         graph: &DomainGraph,
         snap: &WorkspaceSnapshot,
     ) -> Result<DemotionPlan, Vec<Diagnostic>>;
+    fn build_transition_manifests(
+        &self,
+        unit: &UnitState,
+        target: &PhaseId,
+        anchor_sha: &str,
+        cascaded_domains: &[DomainId],
+        cascade: bool,
+        snap: &WorkspaceSnapshot,
+    ) -> Vec<(PathBuf, DomainManifest)>;
     fn on_transitioned(&self, event: TransitionEvent) -> Result<(), PluginErr>;
 }
 
@@ -233,4 +243,30 @@ pub trait CommandPlugin: Send + Sync {
         scope: Option<ExecutionScope>,
         report_sink: Option<&dyn ReportSink>,
     ) -> ExitCode;
+}
+
+pub struct HookBundle<'a> {
+    pub languages: &'a [&'a dyn LanguagePlugin],
+    pub rules: &'a [&'a dyn RulePlugin],
+    pub lifecycle: Option<&'a dyn LifecyclePlugin>,
+    pub telemetry: Option<&'a dyn TelemetrySink>,
+    pub sync: Option<&'a dyn SyncPlugin>,
+    pub contract_diff: Option<&'a dyn ContractDiffHook>,
+}
+
+pub trait ScopeVerifyHook: Send + Sync {
+    fn verify_l0_hard_locks(
+        &self,
+        root: &Path,
+        hard_locks: &[String],
+    ) -> Result<Vec<Diagnostic>, PluginErr>;
+    fn verify_l6_scope_batch(
+        &self,
+        root: &Path,
+        scope: &ExecutionScope,
+        units: &[UnitScopeSpec],
+        legacy_paths: &[PathBuf],
+    ) -> Result<Vec<Diagnostic>, PluginErr>;
+    fn dirty_paths(&self, root: &Path, base_ref: Option<&str>) -> Result<Vec<String>, PluginErr>;
+    fn head_metadata(&self, root: &Path) -> Result<(String, String), PluginErr>;
 }

@@ -13,9 +13,7 @@ kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 blake3.workspace = true
 globset.workspace = true
-gix.workspace = true
 ignore.workspace = true
-petgraph.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
 tree-sitter.workspace = true

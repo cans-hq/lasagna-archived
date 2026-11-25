@@ -1,15 +1,62 @@
 use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::lifecycle::PhaseSpec;
-use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, QuarantineManifest, UnitScopeSpec};
+use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, QuarantineManifest, SweepReport, UnitScopeSpec};
 
 use crate::core::quarantine::plan_sweep_targets;
 use crate::core::scope_guard::{
     evaluate_hard_locks, evaluate_scope_and_write_rules, evaluate_scope_and_write_rules_units,
-    normalize_lexical, path_starts_with_os, ContainmentError,
+    normalize_lexical, path_starts_with_os,
 };
-use crate::ports::git_containment::WorktreePort;
-use kernel_ir::idl::telemetry::SweepReport;
+use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainmentError {
+    NotImplemented,
+    HardLockTamper(PathBuf),
+    ScopeViolation(PathBuf),
+    DirtyTreeRequiresForce,
+    GateBlocked(Vec<Diagnostic>),
+    SignatureRequired,
+    SignatureInvalid(String),
+    GitFault(String),
+    LockBusy,
+}
+
+impl From<ContainmentFault> for ContainmentError {
+    fn from(err: ContainmentFault) -> Self {
+        match err {
+            ContainmentFault::NotImplemented => Self::NotImplemented,
+            ContainmentFault::HardLockTamper(p) => Self::HardLockTamper(p),
+            ContainmentFault::ScopeViolation(p) => Self::ScopeViolation(p),
+            ContainmentFault::DirtyTreeRequiresForce => Self::DirtyTreeRequiresForce,
+            ContainmentFault::GateBlocked(d) => Self::GateBlocked(d),
+            ContainmentFault::SignatureRequired => Self::SignatureRequired,
+            ContainmentFault::SignatureInvalid(s) => Self::SignatureInvalid(s),
+            ContainmentFault::GitFault(s) => Self::GitFault(s),
+            ContainmentFault::LockBusy => Self::LockBusy,
+        }
+    }
+}
+
+pub struct ContainmentPorts<'a> {
+    pub(crate) worktree: &'a dyn WorktreePort,
+    pub(crate) signer: &'a dyn SignerVerifyPort,
+}
+
+fn expand_unit_specs(units: &[UnitScopeSpec]) -> Vec<UnitScopeSpec> {
+    units
+        .iter()
+        .map(|u| {
+            let mut spec = u.clone();
+            let root_s = u.root_dir.to_string_lossy();
+            for wr in &mut spec.phase.write_rules {
+                wr.target = wr.target.replace("{unit_root}", &root_s).replace("{unit}", &u.unit.0);
+            }
+            spec
+        })
+        .collect()
+}
 
 pub fn check_out_of_scope_output(
     target: &Path,
@@ -19,15 +66,14 @@ pub fn check_out_of_scope_output(
 ) -> Result<(), ContainmentError> {
     let norm_target = normalize_lexical(target);
     let norm_out = normalize_lexical(output_dir);
-    let reports_root = Path::new(".lasagna/reports");
     if hard_locks.iter().any(|l| {
         let prefix = normalize_lexical(Path::new(l.trim_end_matches("/**")));
         path_starts_with_os(&norm_target, &prefix)
-    }) && !path_starts_with_os(&norm_target, reports_root)
+    }) && !path_starts_with_os(&norm_target, &norm_out)
     {
         return Err(ContainmentError::HardLockTamper(norm_target));
     }
-    if path_starts_with_os(&norm_target, &norm_out) || path_starts_with_os(&norm_target, reports_root) {
+    if path_starts_with_os(&norm_target, &norm_out) {
         return Ok(());
     }
     if allow_out_of_scope {
@@ -39,9 +85,9 @@ pub fn check_out_of_scope_output(
 pub fn verify_l0_hard_locks(
     root: &Path,
     hard_locks: &[String],
-    worktree: &dyn WorktreePort,
+    ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
-    let dirty = worktree.dirty_files(root)?;
+    let dirty = ports.worktree.dirty_files(root)?;
     Ok(evaluate_hard_locks(&dirty, hard_locks))
 }
 
@@ -50,9 +96,9 @@ pub fn verify_l6_scope_and_locks(
     scope: &ExecutionScope,
     phase: &PhaseSpec,
     legacy_paths: &[PathBuf],
-    worktree: &dyn WorktreePort,
+    ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
-    let dirty = worktree.dirty_files(root)?;
+    let dirty = ports.worktree.dirty_files(root)?;
     Ok(evaluate_scope_and_write_rules(&dirty, scope, phase, legacy_paths).diagnostics)
 }
 
@@ -61,51 +107,71 @@ pub fn verify_l6_scope_and_locks_batch(
     scope: &ExecutionScope,
     units: &[UnitScopeSpec],
     legacy_paths: &[PathBuf],
-    worktree: &dyn WorktreePort,
+    ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
-    let dirty = worktree.dirty_files(root)?;
-    Ok(evaluate_scope_and_write_rules_units(&dirty, scope, units, legacy_paths).diagnostics)
+    let dirty = ports.worktree.dirty_files(root)?;
+    let expanded = expand_unit_specs(units);
+    Ok(evaluate_scope_and_write_rules_units(&dirty, scope, &expanded, legacy_paths).diagnostics)
+}
+
+pub fn read_dirty_paths(
+    root: &Path,
+    ports: &ContainmentPorts<'_>,
+) -> Result<Vec<String>, ContainmentError> {
+    let dirty = ports.worktree.dirty_files(root)?;
+    Ok(dirty.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+pub fn read_head_sha(root: &Path, ports: &ContainmentPorts<'_>) -> Result<String, ContainmentError> {
+    Ok(ports.worktree.head_sha(root)?)
+}
+
+pub fn sync_harness_files(
+    updates: &[(PathBuf, String)],
+    ports: &ContainmentPorts<'_>,
+) -> Result<(), ContainmentError> {
+    Ok(ports.worktree.sync_harnesses_batch(updates)?)
 }
 
 pub fn run_sweep_batch(
     root: &Path,
+    lock_path: &Path,
     quarantine_dir: &Path,
     candidates: &[PathBuf],
     scope: &ExecutionScope,
     auto_purge_patterns: &[String],
-    worktree: &dyn WorktreePort,
+    ports: &ContainmentPorts<'_>,
 ) -> Result<QuarantineManifest, ContainmentError> {
-    let lock = root.join(".lasagna/.lock");
-    worktree.acquire_lock(&lock)?;
+    ports.worktree.acquire_lock(lock_path)?;
     let targets = if candidates.is_empty() {
-        let dirty = worktree.dirty_files(root)?;
+        let dirty = ports.worktree.dirty_files(root)?;
         plan_sweep_targets(&dirty, scope, auto_purge_patterns).quarantine_targets
     } else {
         candidates.to_vec()
     };
-    let result = worktree.move_to_quarantine(root, &targets, quarantine_dir);
-    worktree.release_lock(&lock)?;
-    result
+    let result = ports.worktree.move_to_quarantine(root, &targets, quarantine_dir);
+    ports.worktree.release_lock(lock_path)?;
+    Ok(result?)
 }
 
 pub fn run_sweep_report(
     root: &Path,
+    lock_path: &Path,
     quarantine_dir: &Path,
     scope: &ExecutionScope,
     auto_purge_patterns: &[String],
     restore_id: Option<&str>,
-    worktree: &dyn WorktreePort,
+    ports: &ContainmentPorts<'_>,
 ) -> Result<SweepReport, ContainmentError> {
-    let base_sha = worktree.head_sha(root)?;
+    let base_sha = ports.worktree.head_sha(root)?;
     let manifest = match restore_id {
         Some(qid) => {
-            let lock = root.join(".lasagna/.lock");
-            worktree.acquire_lock(&lock)?;
-            let res = worktree.restore_from_quarantine(root, quarantine_dir, qid);
-            worktree.release_lock(&lock)?;
+            ports.worktree.acquire_lock(lock_path)?;
+            let res = ports.worktree.restore_from_quarantine(root, quarantine_dir, qid);
+            ports.worktree.release_lock(lock_path)?;
             res?
         }
-        None => run_sweep_batch(root, quarantine_dir, &[], scope, auto_purge_patterns, worktree)?,
+        None => run_sweep_batch(root, lock_path, quarantine_dir, &[], scope, auto_purge_patterns, ports)?,
     };
     Ok(SweepReport {
         scope: scope.clone(),

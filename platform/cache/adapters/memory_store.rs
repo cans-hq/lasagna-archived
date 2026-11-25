@@ -2,11 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use kernel_ir::idl::lifecycle::LifecycleSchema;
-use kernel_ir::idl::module_ir::ParsedModule;
+use kernel_ir::idl::module_ir::{CacheError, ModuleCacheKey, ParsedModule};
 
 use super::fs_store::ModuleCacheStore;
-use crate::core::cache_key::ModuleCacheKey;
-use crate::core::codec::CacheError;
 
 #[derive(Default)]
 pub struct MemoryCacheStore {

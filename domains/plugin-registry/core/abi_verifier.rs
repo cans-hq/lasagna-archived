@@ -1,12 +1,12 @@
 use kernel_ir::idl::workspace::{IndexedCommandSpec, PluginIndex};
 
-use super::uri_guard::RegistryError;
+use super::uri_guard::RegistryFault;
 
-pub fn verify_abi_major(_host_abi: &str, _plugin_abi: &str) -> Result<(), RegistryError> {
+pub(crate) fn verify_abi_major(_host_abi: &str, _plugin_abi: &str) -> Result<(), RegistryFault> {
     todo!("verify SemVer major ABI compatibility")
 }
 
-pub fn validate_command_index(_index: &PluginIndex) -> Result<(), RegistryError> {
+pub(crate) fn validate_command_index(_index: &PluginIndex) -> Result<(), RegistryFault> {
     todo!("reject command names shadowing reserved CLI verbs")
 }
 

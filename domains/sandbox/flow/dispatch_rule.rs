@@ -6,9 +6,10 @@ use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::PluginHookKind;
 use plugin_abi::idl::wire::{BatchRuleEvalRequest, InitRequest};
 
-use crate::core::capability_guard::{resolve_scrubbed_env, validate_hook_capabilities, SandboxError};
-use crate::ports::process_sandbox::StdioProcessPort;
+use crate::core::capability_guard::validate_hook_capabilities;
+use crate::flow::dispatch_cmd::{SandboxError, SandboxPorts};
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_rule_plugin_batch(
     bin_path: &Path,
     granted_caps: &CapabilitySpec,
@@ -17,15 +18,14 @@ pub fn run_rule_plugin_batch(
     init: &InitRequest,
     modules: Vec<ParsedModule>,
     plugin_cfg: serde_json::Value,
-    port: &dyn StdioProcessPort,
+    ports: &SandboxPorts<'_>,
 ) -> Result<Vec<Diagnostic>, SandboxError> {
     validate_hook_capabilities(&[PluginHookKind::RulePlugin], granted_caps)?;
-    let scrubbed = if env_scrub.is_empty() { Vec::new() } else { resolve_scrubbed_env(env_scrub) };
     let req = BatchRuleEvalRequest {
         modules,
         config: plugin_cfg,
     };
-    let (manifest, resp) = port.dispatch_rule_batch(bin_path, &scrubbed, timeout_ms, init, &req)?;
+    let (manifest, resp) = ports.process.dispatch_rule_batch(bin_path, env_scrub, timeout_ms, init, &req)?;
     let host_major = init.abi_version.split('.').next().unwrap_or("");
     let plugin_major = manifest.abi_version.split('.').next().unwrap_or("");
     if host_major.is_empty() || host_major != plugin_major {

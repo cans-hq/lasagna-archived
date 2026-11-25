@@ -91,6 +91,54 @@ pub struct CheckStateFooter {
     pub next_actions: Vec<AgentAction>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckOptions {
+    pub scope: ExecutionScope,
+    pub fail_fast: bool,
+    pub strict: bool,
+    pub base_ref: Option<String>,
+    pub page: u32,
+    pub limit: u32,
+    pub tokens: bool,
+    pub all: bool,
+    pub units_page: u32,
+    pub bypass_pagination: bool,
+    pub no_sync: bool,
+    pub frozen: bool,
+    pub trace_id: [u8; 16],
+    pub prune_baseline: bool,
+    pub prune_reason: Option<String>,
+    pub hard_control_locks: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TelemetryError {
+    NotImplemented,
+    SerializationFault(String),
+    IoFault(String),
+    SizeLimitExceeded(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaginationResolution {
+    pub effective_limit: u32,
+    pub bypassed: bool,
+    pub bypass_reason: Option<BypassReason>,
+    pub warnings: Vec<String>,
+}
+
+pub enum ScreenPayload<'a> {
+    Check(&'a CheckReport),
+    Ctx(&'a ContextPackReport),
+    Promote(&'a PromoteReport),
+    Demote(&'a DemoteReport),
+    Sweep(&'a SweepReport),
+    ContractDiff(&'a ContractDiffReport),
+    Codegen(&'a CodegenReport),
+    Init(&'a InitReport),
+    PluginDoctor(&'a PluginDoctorReport),
+}
+
 /// `ExecutionScope` def in `screen-envelope.schema.json`:
 /// `{"kind": "global"|"wave"|"domain"|"app", "target": "..."}`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -394,11 +394,9 @@ name = "domain-pipeline"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "gix",
  "globset",
  "ignore",
  "kernel-ir",
- "petgraph",
  "plugin-abi",
  "rayon",
  "serde_json",
@@ -1561,7 +1559,6 @@ dependencies = [
 name = "kernel-ir"
 version = "0.1.0"
 dependencies = [
- "petgraph",
  "serde",
  "serde_json",
 ]

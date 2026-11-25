@@ -2,7 +2,7 @@ use kernel_ir::idl::lifecycle::CapabilitySpec;
 use kernel_ir::idl::workspace::PluginHookKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SandboxError {
+pub(crate) enum SandboxFault {
     NotImplemented,
     CapabilityDenied { hook: PluginHookKind, detail: String },
     TimeoutKilled { timeout_ms: u64 },
@@ -10,13 +10,13 @@ pub enum SandboxError {
     SpawnFault(String),
 }
 
-pub fn validate_hook_capabilities(
+pub(crate) fn validate_hook_capabilities(
     _hooks: &[PluginHookKind],
     _caps: &CapabilitySpec,
-) -> Result<(), SandboxError> {
+) -> Result<(), SandboxFault> {
     todo!("enforce default-deny CapabilitySpec per PluginHookKind")
 }
 
-pub fn resolve_scrubbed_env(_env_scrub: &[String]) -> Vec<String> {
-    todo!("expand env_scrub glob patterns against process environment") // stub-until: P3
+pub fn filter_scrubbed_env_keys(_env_keys: &[String], _env_scrub: &[String]) -> Vec<String> {
+    todo!("match env_scrub glob patterns against provided key list")
 }

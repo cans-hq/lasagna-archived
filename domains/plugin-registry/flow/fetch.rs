@@ -3,8 +3,8 @@ use std::path::Path;
 use kernel_ir::idl::workspace::{LockfileManifest, SourceUri};
 
 use crate::core::abi_verifier::verify_digest_hex;
-use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri, RegistryError};
-use crate::ports::registry_io::{LockfileStorePort, RemoteFetchPort};
+use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri};
+use crate::flow::discover::{RegistryError, RegistryPorts};
 
 pub fn parse_and_validate_uris(raw: &[String]) -> Result<Vec<SourceUri>, RegistryError> {
     raw.iter()
@@ -21,16 +21,16 @@ pub fn fetch_locked_batch(
     download_dir: &Path,
     offline_runtime: bool,
     uris: &[SourceUri],
-    store: &dyn LockfileStorePort,
-    fetcher: &dyn RemoteFetchPort,
+    ports: &RegistryPorts<'_>,
 ) -> Result<LockfileManifest, RegistryError> {
     if offline_runtime {
         return Err(RegistryError::OfflineNetworkForbidden);
     }
+    let fetcher = ports.fetcher.ok_or(RegistryError::OfflineNetworkForbidden)?;
     for uri in uris {
         validate_source_uri(uri)?;
     }
-    let manifest = store.read_lockfile(lockfile_path)?;
+    let manifest = ports.store.read_lockfile(lockfile_path)?;
     let digests = fetcher.fetch_batch(uris, download_dir, offline_runtime)?;
     for ((id, entry), digest) in manifest.plugins.iter().zip(digests.iter()) {
         if !verify_digest_hex(digest, &entry.sha256) {

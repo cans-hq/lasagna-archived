@@ -5,9 +5,35 @@ use kernel_ir::idl::workspace::PluginHookKind;
 use plugin_abi::idl::hooks::ExitCode;
 use plugin_abi::idl::wire::{CommandExecRequest, InitRequest};
 
-use crate::core::capability_guard::{resolve_scrubbed_env, validate_hook_capabilities, SandboxError};
+use crate::core::capability_guard::{validate_hook_capabilities, SandboxFault};
 use crate::ports::process_sandbox::StdioProcessPort;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SandboxError {
+    NotImplemented,
+    CapabilityDenied { hook: PluginHookKind, detail: String },
+    TimeoutKilled { timeout_ms: u64 },
+    ProtocolFault(String),
+    SpawnFault(String),
+}
+
+impl From<SandboxFault> for SandboxError {
+    fn from(f: SandboxFault) -> Self {
+        match f {
+            SandboxFault::NotImplemented => Self::NotImplemented,
+            SandboxFault::CapabilityDenied { hook, detail } => Self::CapabilityDenied { hook, detail },
+            SandboxFault::TimeoutKilled { timeout_ms } => Self::TimeoutKilled { timeout_ms },
+            SandboxFault::ProtocolFault(s) => Self::ProtocolFault(s),
+            SandboxFault::SpawnFault(s) => Self::SpawnFault(s),
+        }
+    }
+}
+
+pub struct SandboxPorts<'a> {
+    pub(crate) process: &'a dyn StdioProcessPort,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn run_cmd_plugin(
     bin_path: &Path,
     granted_caps: &CapabilitySpec,
@@ -16,12 +42,11 @@ pub fn run_cmd_plugin(
     init: &InitRequest,
     command: String,
     args: Vec<String>,
-    port: &dyn StdioProcessPort,
+    ports: &SandboxPorts<'_>,
 ) -> Result<ExitCode, SandboxError> {
     validate_hook_capabilities(&[PluginHookKind::CommandPlugin], granted_caps)?;
-    let scrubbed = if env_scrub.is_empty() { Vec::new() } else { resolve_scrubbed_env(env_scrub) };
     let req = CommandExecRequest { command, args };
-    let (manifest, resp) = port.dispatch_command(bin_path, &scrubbed, timeout_ms, init, &req)?;
+    let (manifest, resp) = ports.process.dispatch_command(bin_path, env_scrub, timeout_ms, init, &req)?;
     let host_major = init.abi_version.split('.').next().unwrap_or("");
     let plugin_major = manifest.abi_version.split('.').next().unwrap_or("");
     if host_major.is_empty() || host_major != plugin_major {

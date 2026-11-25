@@ -1,7 +1,7 @@
 use kernel_ir::idl::workspace::SourceUri;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RegistryError {
+pub(crate) enum RegistryFault {
     NotImplemented,
     FloatingSourceRejected(String),
     DigestMismatch { plugin_id: String },
@@ -20,10 +20,10 @@ pub fn is_reserved_verb(_name: &str) -> bool {
     todo!("check whether verb is reserved")
 }
 
-pub fn parse_immutable_uri(_raw: &str) -> Result<SourceUri, RegistryError> {
+pub(crate) fn parse_immutable_uri(_raw: &str) -> Result<SourceUri, RegistryFault> {
     todo!("parse github:/git+https:/https:/local: and reject floating refs") // stub-until: P3
 }
 
-pub fn validate_source_uri(_uri: &SourceUri) -> Result<(), RegistryError> {
+pub(crate) fn validate_source_uri(_uri: &SourceUri) -> Result<(), RegistryFault> {
     todo!("validate immutable commit sha or digest on SourceUri")
 }

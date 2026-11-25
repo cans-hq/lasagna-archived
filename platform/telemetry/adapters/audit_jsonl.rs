@@ -1,13 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use kernel_ir::idl::telemetry::{AuditEvent, CheckStateFooter, TelemetrySink, TraceSpan};
-
-pub use crate::core::footer::{
-    apply_pagination_state, check_report_to_envelope, render_agent_json, render_tty_footer,
-    render_tty_hud, render_tty_screen, resolve_pagination_policy, screen_to_envelope,
-    status_for_exit_code, strip_ansi_escapes, PaginationResolution, ScreenPayload, TelemetryError,
+use kernel_ir::idl::config::PaginationConfig;
+use kernel_ir::idl::telemetry::{
+    AuditEvent, CheckReport, CheckStateFooter, LasagnaAgentScreenEnvelope, PaginationResolution,
+    PaginationState, ScreenId, ScreenPayload, TelemetryError, TelemetrySink, TraceSpan,
 };
-pub use crate::core::sarif::render_sarif_2_1_0;
+
+use crate::core::{footer, sarif};
 
 #[derive(Debug, Clone)]
 pub struct JsonlTelemetrySink {
@@ -40,6 +39,66 @@ impl JsonlTelemetrySink {
 
     pub fn footer_target_is_stderr(format: &str, is_file_sink: bool) -> bool {
         is_file_sink || format == "agent-json" || format == "sarif"
+    }
+
+    pub fn resolve_pagination(
+        page: u32,
+        limit: Option<u32>,
+        total_pages: u32,
+        format: &str,
+        is_file_sink: bool,
+        cfg: &PaginationConfig,
+    ) -> PaginationResolution {
+        footer::resolve_pagination_policy(page, limit, total_pages, format, is_file_sink, cfg)
+    }
+
+    pub fn apply_pagination(state: &mut Option<PaginationState>, res: &PaginationResolution) {
+        footer::apply_pagination_state(state, res);
+    }
+
+    pub fn render_check_output(
+        report: &CheckReport,
+        screen_id: ScreenId,
+        format: &str,
+        taxonomies: &[String],
+    ) -> Result<String, TelemetryError> {
+        match format {
+            "agent-json" => {
+                let env = footer::check_report_to_envelope(report, "lasagna check", screen_id);
+                footer::render_agent_json(&env)
+            }
+            "sarif" => sarif::render_sarif_2_1_0(report, &report.diagnostics_page.items, taxonomies),
+            _ => Ok(footer::render_tty_hud(report)),
+        }
+    }
+
+    pub fn render_screen_output(
+        payload: &ScreenPayload<'_>,
+        command: &str,
+        screen_id: ScreenId,
+        format: &str,
+    ) -> Result<String, TelemetryError> {
+        match format {
+            "agent-json" => {
+                let env = footer::screen_to_envelope(payload, command, screen_id);
+                footer::render_agent_json(&env)
+            }
+            _ => Ok(footer::render_tty_screen(payload)),
+        }
+    }
+
+    pub fn render_envelope_output(
+        envelope: &LasagnaAgentScreenEnvelope,
+        format: &str,
+    ) -> Result<String, TelemetryError> {
+        match format {
+            "agent-json" => footer::render_agent_json(envelope),
+            _ => Ok(footer::render_tty_envelope(envelope)),
+        }
+    }
+
+    pub fn render_footer(footer_val: &CheckStateFooter) -> String {
+        footer::render_tty_footer(footer_val)
     }
 
     fn append_jsonl<T: serde::Serialize>(&self, _record: &T) {

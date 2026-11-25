@@ -2,16 +2,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule};
+use kernel_ir::idl::module_ir::{DomainGraph, ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, LayerStatus, Severity};
 use kernel_ir::idl::workspace::{UnitId, WorkspaceSnapshot};
-use plugin_abi::idl::hooks::CompilerSpec;
+use plugin_abi::idl::hooks::{CompilerSpec, HookBundle, ScopeVerifyHook};
 
-use crate::core::precedence::PipelineError;
 use crate::core::stage_plan::{build_domain_graph, unit_phase, unit_scope_specs, unit_stage_enabled};
-use crate::ports::plugin_host::HookBundle;
-use crate::ports::workspace_io::{
-    CacheBridgePort, CstPoolPort, DelegateRunnerPort, ScopeVerifyPort, WorkspaceReaderPort,
+use crate::flow::run_check::{PipelineError, PipelinePorts};
+use crate::ports::plugin_host::{
+    collect_grammars, eval_lifecycle, eval_rules_batch, eval_semantics_all, resolve_all_imports,
 };
 
 pub fn has_errors(diags: &[Diagnostic]) -> bool {
@@ -29,14 +28,13 @@ pub fn layer_status_from(diags: &[Diagnostic]) -> LayerStatus {
 }
 
 pub fn run_l0_integrity(
-    reader: &dyn WorkspaceReaderPort,
-    guard: Option<&dyn ScopeVerifyPort>,
+    guard: Option<&dyn ScopeVerifyHook>,
     root: &Path,
-    default_hard_locks: &[String],
+    hard_locks: &[String],
 ) -> Result<Vec<Diagnostic>, PipelineError> {
     match guard {
-        Some(g) => g.verify_l0_hard_locks(root, default_hard_locks),
-        None => reader.verify_head_locks(root),
+        Some(g) => g.verify_l0_hard_locks(root, hard_locks).map_err(|e| PipelineError::LockTamper(e.message)),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -46,7 +44,7 @@ pub fn run_l1_to_l3_static(
     modules: &[ParsedModule],
     snap: &WorkspaceSnapshot,
 ) -> Result<(Vec<Diagnostic>, DomainGraph), PipelineError> {
-    let edges = hooks.resolve_all_imports(root, modules);
+    let edges = resolve_all_imports(hooks, root, modules);
     let graph = build_domain_graph(snap, &edges);
     let mut diags = Vec::new();
     for unit in snap.units.values() {
@@ -56,27 +54,26 @@ pub fn run_l1_to_l3_static(
             .filter(|m| m.domain.as_ref() == Some(&unit.manifest.id))
             .cloned()
             .collect();
-        diags.extend(hooks.eval_rules_batch(&unit_mods, &graph, snap, phase));
+        diags.extend(eval_rules_batch(hooks, &unit_mods, &graph, snap, phase));
     }
-    diags.extend(hooks.eval_lifecycle(modules, &graph, snap));
+    diags.extend(eval_lifecycle(hooks, modules, &graph, snap));
     Ok((diags, graph))
 }
 
 pub fn collect_cst_modules(
-    reader: &dyn WorkspaceReaderPort,
-    cst_pool: Option<&dyn CstPoolPort>,
+    ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
-    cache: Option<&dyn CacheBridgePort>,
+    cache: Option<&dyn ModuleCacheHook>,
 ) -> Result<(Vec<ParsedModule>, Option<f64>), PipelineError> {
-    match cst_pool {
-        Some(pool) => pool.parse_with_grammars(snap, &hooks.grammars(), cache),
-        None => Ok((reader.collect_modules(snap)?, None)),
+    match ports.cst_pool {
+        Some(pool) => Ok(pool.parse_with_grammars(snap, &collect_grammars(hooks), cache)?),
+        None => Ok((ports.reader.collect_modules(snap)?, None)),
     }
 }
 
 pub fn run_l4_compiler(
-    runner: &dyn DelegateRunnerPort,
+    ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
     modules: &[ParsedModule],
@@ -97,13 +94,13 @@ pub fn run_l4_compiler(
             }
         }
     }
-    let mut diags = if specs.is_empty() { Vec::new() } else { runner.run_compilers_batch(&specs)? };
-    diags.extend(hooks.eval_semantics_all(modules, graph, &diags, snap));
+    let mut diags = if specs.is_empty() { Vec::new() } else { ports.runner.run_compilers_batch(&specs)? };
+    diags.extend(eval_semantics_all(hooks, modules, graph, &diags, snap));
     Ok(diags)
 }
 
 pub fn run_l5_tests(
-    runner: &dyn DelegateRunnerPort,
+    ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
     affected_units: Option<&BTreeSet<UnitId>>,
@@ -125,16 +122,17 @@ pub fn run_l5_tests(
             }
         }
     }
-    if specs.is_empty() { Ok(Vec::new()) } else { runner.run_tests_batch(&specs) }
+    if specs.is_empty() { Ok(Vec::new()) } else { Ok(ports.runner.run_tests_batch(&specs)?) }
 }
 
 pub fn run_l6_containment(
     root: &Path,
     scope: &kernel_ir::idl::telemetry::ExecutionScope,
     snap: &WorkspaceSnapshot,
-    guard: Option<&dyn ScopeVerifyPort>,
+    guard: Option<&dyn ScopeVerifyHook>,
 ) -> Result<Vec<Diagnostic>, PipelineError> {
     let Some(g) = guard else { return Ok(Vec::new()) };
     let units = unit_scope_specs(snap);
     g.verify_l6_scope_batch(root, scope, &units, &snap.legacy_paths)
+        .map_err(|e| PipelineError::LockTamper(e.message))
 }

@@ -1,14 +1,12 @@
 use std::path::Path;
 
-use kernel_ir::idl::module_ir::ParsedModule;
+use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
-use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar};
+use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, PluginErr, ScopeVerifyHook};
 
-use crate::core::precedence::PipelineError;
-use crate::ports::workspace_io::{
-    CacheBridgePort, CstPoolPort, DelegateRunnerPort, ScopeVerifyPort, WorkspaceReaderPort,
-};
+use crate::flow::run_check::PipelinePorts;
+use crate::ports::workspace_io::{CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort};
 
 pub struct FakeWorkspaceReader {
     pub snapshot: WorkspaceSnapshot,
@@ -17,28 +15,16 @@ pub struct FakeWorkspaceReader {
 }
 
 impl WorkspaceReaderPort for FakeWorkspaceReader {
-    fn verify_head_locks(&self, _root: &Path) -> Result<Vec<Diagnostic>, PipelineError> {
-        todo!("fake verify head hard locks")
-    }
-
-    fn load_snapshot(&self, _root: &Path) -> Result<WorkspaceSnapshot, PipelineError> {
+    fn load_snapshot(&self, _root: &Path) -> Result<WorkspaceSnapshot, WorkspaceIoError> {
         todo!("fake load WorkspaceSnapshot")
     }
 
-    fn load_baseline(&self, _root: &Path) -> Result<BaselineFile, PipelineError> {
+    fn load_baseline(&self, _root: &Path) -> Result<BaselineFile, WorkspaceIoError> {
         todo!("fake load BaselineFile")
     }
 
-    fn collect_modules(&self, _snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, PipelineError> {
+    fn collect_modules(&self, _snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
         todo!("fake collect ParsedModules")
-    }
-
-    fn dirty_paths(&self, _root: &Path, _base_ref: Option<&str>) -> Result<Vec<String>, PipelineError> {
-        todo!("fake list dirty paths vs base ref")
-    }
-
-    fn head_metadata(&self, _root: &Path) -> Result<(String, String), PipelineError> {
-        todo!("fake resolve git ref and sha")
     }
 }
 
@@ -48,11 +34,11 @@ pub struct FakeDelegateRunner {
 }
 
 impl DelegateRunnerPort for FakeDelegateRunner {
-    fn run_compilers_batch(&self, _specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, PipelineError> {
+    fn run_compilers_batch(&self, _specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
         todo!("fake run compiler batch")
     }
 
-    fn run_tests_batch(&self, _specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, PipelineError> {
+    fn run_tests_batch(&self, _specs: &[CompilerSpec]) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
         todo!("fake run test batch")
     }
 }
@@ -67,8 +53,8 @@ impl CstPoolPort for FakeCstPool {
         &self,
         _snap: &WorkspaceSnapshot,
         _grammars: &[LanguageGrammar],
-        _cache: Option<&dyn CacheBridgePort>,
-    ) -> Result<(Vec<ParsedModule>, Option<f64>), PipelineError> {
+        _cache: Option<&dyn ModuleCacheHook>,
+    ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
         todo!("fake parse modules via grammar pool")
     }
 }
@@ -78,8 +64,8 @@ pub struct FakeScopeVerify {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-impl ScopeVerifyPort for FakeScopeVerify {
-    fn verify_l0_hard_locks(&self, _root: &Path, _hard_locks: &[String]) -> Result<Vec<Diagnostic>, PipelineError> {
+impl ScopeVerifyHook for FakeScopeVerify {
+    fn verify_l0_hard_locks(&self, _root: &Path, _hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr> {
         todo!("fake verify L0 hard locks")
     }
 
@@ -89,7 +75,27 @@ impl ScopeVerifyPort for FakeScopeVerify {
         _scope: &ExecutionScope,
         _units: &[UnitScopeSpec],
         _legacy_paths: &[std::path::PathBuf],
-    ) -> Result<Vec<Diagnostic>, PipelineError> {
+    ) -> Result<Vec<Diagnostic>, PluginErr> {
         todo!("fake verify L6 scope batch")
+    }
+
+    fn dirty_paths(&self, _root: &Path, _base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
+        todo!("fake dirty paths")
+    }
+
+    fn head_metadata(&self, _root: &Path) -> Result<(String, String), PluginErr> {
+        todo!("fake head metadata")
+    }
+}
+
+pub fn fake_pipeline_ports<'a>(
+    reader: &'a FakeWorkspaceReader,
+    runner: &'a FakeDelegateRunner,
+    cst_pool: Option<&'a FakeCstPool>,
+) -> PipelinePorts<'a> {
+    PipelinePorts {
+        reader,
+        runner,
+        cst_pool: cst_pool.map(|p| p as &dyn CstPoolPort),
     }
 }

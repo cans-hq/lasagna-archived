@@ -8,7 +8,8 @@ use plugin_abi::idl::wire::{
     InitRequest, PluginManifest,
 };
 
-use crate::core::capability_guard::SandboxError;
+use crate::core::capability_guard::SandboxFault;
+use crate::flow::dispatch_cmd::SandboxPorts;
 use crate::ports::process_sandbox::StdioProcessPort;
 
 pub struct FakeStdioSandbox {
@@ -46,7 +47,7 @@ impl StdioProcessPort for FakeStdioSandbox {
         _timeout_ms: u64,
         _init: &InitRequest,
         _req: &BatchRuleEvalRequest,
-    ) -> Result<(PluginManifest, BatchRuleEvalResponse), SandboxError> {
+    ) -> Result<(PluginManifest, BatchRuleEvalResponse), SandboxFault> {
         todo!("fake dispatch rule evaluation batch over stdio")
     }
 
@@ -57,7 +58,11 @@ impl StdioProcessPort for FakeStdioSandbox {
         _timeout_ms: u64,
         _init: &InitRequest,
         _req: &CommandExecRequest,
-    ) -> Result<(PluginManifest, CommandExecResponse), SandboxError> {
+    ) -> Result<(PluginManifest, CommandExecResponse), SandboxFault> {
         todo!("fake dispatch command execution over stdio")
     }
+}
+
+pub fn fake_sandbox_ports<'a>(process: &'a FakeStdioSandbox) -> SandboxPorts<'a> {
+    SandboxPorts { process }
 }

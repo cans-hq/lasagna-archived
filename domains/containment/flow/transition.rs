@@ -6,19 +6,20 @@ use kernel_ir::idl::telemetry::{
     ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext, TelemetrySink,
     TransitionAuditDetail, TransitionKind,
 };
-use kernel_ir::idl::workspace::{DomainManifest, UnitId, UnitState, WorkspaceSnapshot};
+use kernel_ir::idl::workspace::{UnitId, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
-    DemoteMode, DemoteOpts, DemotionPlan, LifecyclePlugin, PromoteOpts, TransitionEvent,
-    RepoMapSummary, RepoMapUnitEntry, SyncPlugin,
-    TransitionPlan,
+    DemoteMode, DemoteOpts, DemotionPlan, LifecyclePlugin, PromoteOpts, RepoMapSummary,
+    RepoMapUnitEntry, SyncPlugin, TransitionEvent, TransitionPlan,
 };
 
 use crate::core::quarantine::required_demote_approval;
-use crate::core::scope_guard::ContainmentError;
-use crate::ports::git_containment::{SignerVerifyPort, WorktreePort};
+use crate::flow::guard_scope::{ContainmentError, ContainmentPorts};
+use crate::ports::git_containment::WorktreePort;
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute_promote(
     root: &Path,
+    lock_path: &Path,
     unit: &UnitState,
     target: &PhaseId,
     opts: &PromoteOpts,
@@ -27,8 +28,7 @@ pub fn execute_promote(
     lifecycle: &dyn LifecyclePlugin,
     graph: &DomainGraph,
     snap: &WorkspaceSnapshot,
-    worktree: &dyn WorktreePort,
-    signer: &dyn SignerVerifyPort,
+    ports: &ContainmentPorts<'_>,
     telemetry: Option<&dyn TelemetrySink>,
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<TransitionPlan, ContainmentError> {
@@ -40,19 +40,16 @@ pub fn execute_promote(
             return Err(ContainmentError::SignatureRequired);
         }
         let signers = root.join(&snap.config.telemetry.allowed_signers);
-        signer.verify_signature(&signers, sig_path, unit.manifest.id.0.as_bytes())?;
+        ports.signer.verify_signature(&signers, sig_path, unit.manifest.id.0.as_bytes())?;
     }
     if !opts.dry_run {
-        let lock = root.join(".lasagna/.lock");
-        worktree.acquire_lock(&lock)?;
-        let mut updated = unit.manifest.clone();
-        let sha = worktree.head_sha(root)?;
-        updated.phase_anchors.insert(unit.manifest.phase.clone(), sha.clone());
-        updated.phase = target.clone();
-        signer.write_manifest_atomic(&unit.root_dir.join("manifest.yaml"), &updated)?;
-        worktree.release_lock(&lock)?;
+        ports.worktree.acquire_lock(lock_path)?;
+        let sha = ports.worktree.head_sha(root)?;
+        let updates = lifecycle.build_transition_manifests(unit, target, &sha, &[], false, snap);
+        ports.signer.write_manifests_batch(&updates)?;
+        ports.worktree.release_lock(lock_path)?;
         if let Some(sp) = sync {
-            sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, worktree)?;
+            sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, ports.worktree)?;
         }
         lifecycle.on_transitioned(TransitionEvent {
             unit: plan.unit.clone(),
@@ -75,8 +72,10 @@ pub fn execute_promote(
     Ok(plan)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn execute_demote(
     root: &Path,
+    lock_path: &Path,
     unit: &UnitState,
     target: &PhaseId,
     opts: &DemoteOpts,
@@ -87,8 +86,7 @@ pub fn execute_demote(
     lifecycle: &dyn LifecyclePlugin,
     graph: &DomainGraph,
     snap: &WorkspaceSnapshot,
-    worktree: &dyn WorktreePort,
-    signer: &dyn SignerVerifyPort,
+    ports: &ContainmentPorts<'_>,
     telemetry: Option<&dyn TelemetrySink>,
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<DemotionPlan, ContainmentError> {
@@ -100,29 +98,22 @@ pub fn execute_demote(
             return Err(ContainmentError::SignatureRequired);
         }
         let signers = root.join(&snap.config.telemetry.allowed_signers);
-        signer.verify_signature(&signers, sig_path, unit.manifest.id.0.as_bytes())?;
+        ports.signer.verify_signature(&signers, sig_path, unit.manifest.id.0.as_bytes())?;
     }
-    let lock = root.join(".lasagna/.lock");
-    worktree.acquire_lock(&lock)?;
-    let (kind, pre_hash, mut updates) = match opts.mode {
+    ports.worktree.acquire_lock(lock_path)?;
+    let (kind, pre_hash, cascade) = match opts.mode {
         DemoteMode::Restore => {
-            let hash = execute_restore_checkout(root, unit, opts, &plan, worktree, &lock)?;
-            (TransitionKind::DemoteRestore, hash, Vec::new())
+            let hash = execute_restore_checkout(root, unit, opts, &plan, ports.worktree, lock_path)?;
+            (TransitionKind::DemoteRestore, hash, false)
         }
-        DemoteMode::Soft { cascade } => (
-            TransitionKind::DemoteSoft,
-            None,
-            collect_cascade_updates(cascade, target, &plan, snap),
-        ),
+        DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade),
     };
-    let mut updated = unit.manifest.clone();
-    updated.phase = target.clone();
-    updates.push((unit.root_dir.join("manifest.yaml"), updated));
-    signer.write_manifests_batch(&updates)?;
-    let sha = worktree.head_sha(root)?;
-    worktree.release_lock(&lock)?;
+    let sha = ports.worktree.head_sha(root)?;
+    let updates = lifecycle.build_transition_manifests(unit, target, &sha, &plan.cascaded_domains, cascade, snap);
+    ports.signer.write_manifests_batch(&updates)?;
+    ports.worktree.release_lock(lock_path)?;
     if let Some(sp) = sync {
-        sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, worktree)?;
+        sync_repo_harnesses(root, snap, Some((&unit.manifest.id, target)), sp, ports.worktree)?;
     }
     lifecycle.on_transitioned(TransitionEvent {
         unit: plan.unit.clone(),
@@ -168,7 +159,7 @@ fn sync_repo_harnesses(
         .collect();
     let body = sync.render_fence(&RepoMapSummary { units: entries, config: snap.config.clone() });
     let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();
-    worktree.sync_harnesses_batch(&updates)
+    Ok(worktree.sync_harnesses_batch(&updates)?)
 }
 
 fn execute_restore_checkout(
@@ -189,26 +180,6 @@ fn execute_restore_checkout(
     let hash = worktree.hash_diff(root, sha)?;
     worktree.checkout_restore(root, sha, &unit.root_dir)?;
     Ok(Some(hash))
-}
-
-fn collect_cascade_updates(
-    cascade: bool,
-    target: &PhaseId,
-    plan: &DemotionPlan,
-    snap: &WorkspaceSnapshot,
-) -> Vec<(PathBuf, DomainManifest)> {
-    if !cascade {
-        return Vec::new();
-    }
-    plan.cascaded_domains
-        .iter()
-        .filter_map(|dep_id| snap.units.values().find(|u| &u.manifest.id == dep_id))
-        .map(|dep| {
-            let mut m = dep.manifest.clone();
-            m.phase = target.clone();
-            (dep.root_dir.join("manifest.yaml"), m)
-        })
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]

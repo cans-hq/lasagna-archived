@@ -5,17 +5,52 @@ use kernel_ir::idl::telemetry::{
 };
 use kernel_ir::idl::workspace::{IndexedCommandSpec, LockfileManifest, PluginIndex};
 
-use crate::core::abi_verifier::{
-    find_command, validate_command_index, verify_abi_major,
-};
-use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri, RegistryError};
-use crate::ports::registry_io::LockfileStorePort;
+use crate::core::abi_verifier::{find_command, validate_command_index, verify_abi_major};
+use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri, RegistryFault};
+use crate::ports::registry_io::{LockfileStorePort, RemoteFetchPort};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryError {
+    NotImplemented,
+    FloatingSourceRejected(String),
+    DigestMismatch { plugin_id: String },
+    AbiMajorMismatch { expected: String, actual: String },
+    ReservedVerbShadowed(String),
+    OfflineNetworkForbidden,
+    IoFault(String),
+}
+
+impl From<RegistryFault> for RegistryError {
+    fn from(f: RegistryFault) -> Self {
+        match f {
+            RegistryFault::NotImplemented => Self::NotImplemented,
+            RegistryFault::FloatingSourceRejected(s) => Self::FloatingSourceRejected(s),
+            RegistryFault::DigestMismatch { plugin_id } => Self::DigestMismatch { plugin_id },
+            RegistryFault::AbiMajorMismatch { expected, actual } => Self::AbiMajorMismatch { expected, actual },
+            RegistryFault::ReservedVerbShadowed(s) => Self::ReservedVerbShadowed(s),
+            RegistryFault::OfflineNetworkForbidden => Self::OfflineNetworkForbidden,
+            RegistryFault::IoFault(s) => Self::IoFault(s),
+        }
+    }
+}
+
+pub struct RegistryPorts<'a> {
+    pub(crate) store: &'a dyn LockfileStorePort,
+    pub(crate) fetcher: Option<&'a dyn RemoteFetchPort>,
+}
+
+pub fn read_lockfile_manifest(
+    ports: &RegistryPorts<'_>,
+    path: &Path,
+) -> Result<LockfileManifest, RegistryError> {
+    Ok(ports.store.read_lockfile(path)?)
+}
 
 pub fn load_verified_index(
-    store: &dyn LockfileStorePort,
+    ports: &RegistryPorts<'_>,
     index_path: &Path,
 ) -> Result<PluginIndex, RegistryError> {
-    let index = store.read_index(index_path)?;
+    let index = ports.store.read_index(index_path)?;
     validate_command_index(&index)?;
     Ok(index)
 }
@@ -28,7 +63,7 @@ pub fn route_external_command<'a>(
 }
 
 pub fn check_plugin_abi(host_abi: &str, plugin_abi: &str) -> Result<(), RegistryError> {
-    verify_abi_major(host_abi, plugin_abi)
+    Ok(verify_abi_major(host_abi, plugin_abi)?)
 }
 
 pub fn plugin_binary_path(download_dir: &Path, id: &str) -> PathBuf {
@@ -38,16 +73,16 @@ pub fn plugin_binary_path(download_dir: &Path, id: &str) -> PathBuf {
 pub fn verify_locked_plugins(
     lockfile_path: &Path,
     download_dir: &Path,
-    store: &dyn LockfileStorePort,
+    ports: &RegistryPorts<'_>,
 ) -> Result<LockfileManifest, RegistryError> {
-    let manifest = store.read_lockfile(lockfile_path)?;
+    let manifest = ports.store.read_lockfile(lockfile_path)?;
     let mut batch = Vec::new();
     for (id, entry) in &manifest.plugins {
         let uri = parse_immutable_uri(&entry.source)?;
         validate_source_uri(&uri)?;
         batch.push((id.clone(), plugin_binary_path(download_dir, id), entry.sha256.clone()));
     }
-    for (id, ok, _) in store.verify_artifacts_batch(&batch)? {
+    for (id, ok, _) in ports.store.verify_artifacts_batch(&batch)? {
         if !ok {
             return Err(RegistryError::DigestMismatch { plugin_id: id });
         }
@@ -55,15 +90,17 @@ pub fn verify_locked_plugins(
     Ok(manifest)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn doctor_locked_plugins(
     lockfile_path: &Path,
     download_dir: &Path,
     abi_version: &str,
     stdio_timeout_ms: u64,
     env_scrub_count: u32,
-    store: &dyn LockfileStorePort,
+    remediation_hint: &str,
+    ports: &RegistryPorts<'_>,
 ) -> Result<PluginDoctorReport, RegistryError> {
-    let manifest = store.read_lockfile(lockfile_path)?;
+    let manifest = ports.store.read_lockfile(lockfile_path)?;
     let mut rows = Vec::new();
     let mut faults = Vec::new();
     for (id, entry) in &manifest.presets {
@@ -80,7 +117,7 @@ pub fn doctor_locked_plugins(
         .iter()
         .map(|(id, e)| (id.clone(), plugin_binary_path(download_dir, id), e.sha256.clone()))
         .collect();
-    let verified = store.verify_artifacts_batch(&batch)?;
+    let verified = ports.store.verify_artifacts_batch(&batch)?;
     for ((id, entry), (_, sha_ok, actual)) in manifest.plugins.iter().zip(verified) {
         let uri_ok = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
         let passed = uri_ok && sha_ok;
@@ -105,7 +142,7 @@ pub fn doctor_locked_plugins(
                 file: lockfile_path.to_path_buf(),
                 span: None,
                 message: msg,
-                agent_fix_hint: "lasagna plugin fetch --frozen".into(),
+                agent_fix_hint: remediation_hint.into(),
                 exit_code: 7,
                 pipeline_layer: PipelineLayer::L0,
                 unit: Some(id.clone()),
