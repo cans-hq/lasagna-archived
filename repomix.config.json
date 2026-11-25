@@ -46,7 +46,7 @@
         "docs/examples/domains",
             "docs/examples/plugins",
             "README.md",
-        //    "docs/examples/screens",
+            "docs/examples/screens",
        //     "lasagna-cli.architecture.md",
             "docs/lasagna.whitepaper.md",
             "**/tests/**"
