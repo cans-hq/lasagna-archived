@@ -16,7 +16,7 @@
     "topFilesLength": 5,
     "showLineNumbers": false,
     "truncateBase64": false,
-    "copyToClipboard": false,
+    "copyToClipboard": true,
     "includeFullDirectoryStructure": false,
     "tokenCountTree": false,
     "git": {
@@ -30,6 +30,7 @@
   "include": 
     
     [
+//        "docs/"
 
 ]
     ,
@@ -42,11 +43,11 @@
             "README.md",
             "repomix.md",
             "repomix.config.json",
-        "examples/domains",
-            "examples/plugins",
+        "docs/examples/domains",
+            "docs/examples/plugins",
             "README.md",
-            "examples/screens",
-            "lasagna-cli.architecture.md",
+        //    "docs/examples/screens",
+       //     "lasagna-cli.architecture.md",
             "docs/lasagna.whitepaper.md",
             "**/tests/**"
     ]

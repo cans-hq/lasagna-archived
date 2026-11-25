@@ -157,6 +157,7 @@ Compile-time Cargo workspace dependencies enforce `[WP §4.1]`. **Kernel domains
 ```
 
 * **Compile-Time Boundary Guarantee:** Because `domains/containment/Cargo.toml` does not import `domains/pipeline`, and `plugins/lang-rust` cannot import `plugins/rule-dag-purity`, cross-unit leakage is physically rejected by `rustc` before `lasagna check` runs.
+* **Constant Boundary Placement:** Cross-unit IR and ABI constants MUST reside in `contracts/*` (`ContractState.constants`); unit-private immutable `const`s MUST co-locate inside the consuming `core/` module; catch-all `constants`/`consts` modules are banned (`SEMANTIC_STEM_EVASION`, Exit `1`).
 
 ### 2.3 Intra-Domain Layer Mapping
 Kernel domains under `domains/<name>/` use `[WP §3.2]`, while built-in extensions under `plugins/<name>/` use the lean `allowed_layers: [core, assets, tests]` preset:
@@ -844,7 +845,7 @@ All functions inside `domains/*/core/` and `plugins/*/core/` accept immutable `c
 * **Auto-Mass Resolution:** When `manifest.layout` is omitted and unit LOC $< \texttt{flat\_max\_loc}$ (`500`), resolves to `flat` without `ports/` prior to falling back to `topology.defaults`.
 * **Extension & Layer Whitelist Resolver:** Enforces configured `topology.units` (enabling `plugins/*` only when declared) and per-unit `allowed_layers` (`[flow, core, ports, adapters, tests]` default; custom subsets such as `[core, assets, tests]` when configured).
 * **Unit Mass & Context Ceilings:** Enforces `flat_max_loc`, `dir_required_loc`, and `max_loc_per_unit`. Implementation file counts are uncapped provided the domain task slice under `lasagna ctx` stays within `token_budget.caps.task_pack` (`12,000` BPE).
-* **Banned Stem & Identifier Matcher:** Rejects file stems and AST declaration identifiers (`class_declaration`, `function_item`, `struct_item`, `interface_declaration > identifier`) matching `utils`, `helpers`, `common`, `misc`, `shared`, `manager`, `temp`, `scratch`, `debug`, or regex `.*(_v\d+|_old|_copy|\.bak)$` (`SEMANTIC_STEM_EVASION`, Exit 1).
+* **Banned Stem & Identifier Matcher:** Rejects file stems and AST declaration identifiers (`class_declaration`, `function_item`, `struct_item`, `interface_declaration > identifier`) matching `utils`, `helpers`, `common`, `misc`, `shared`, `manager`, `constants`, `consts`, `temp`, `scratch`, `debug`, or regex `.*(_v\d+|_old|_copy|\.bak)$` (`SEMANTIC_STEM_EVASION`, Exit 1).
 * **Structural File Limits:** Evaluates `topology.file_limits` on populated layers: `0` files in `dir` mode emits `TOPOLOGY_EMPTY_LAYER`; `1` file in non-exempt `dir` layers (`min_exempt_layers: [ports, assets, tests]`) emits `TOPOLOGY_SINGLE_FILE_DIR` (warning at `P0–P3`; error when active `PhaseSpec` enables rule `rule-topology/strict-single-file-dir`, recommending `flat`); exceeding `dir_layer.max` (`8`) or `contract_max` (`8` non-generated files, excluding `contracts/*/tests/**`) fails L1.
 * **Layout Hysteresis & Filesystem Hygiene:** Domains `< 500` LOC enforce `flat`; `500–800` LOC warn (`RECOMMEND_DIR_LAYOUT`); `> 800` LOC require `dir`. Maximum depth is $\le 3$ from unit root (`apps`/`frontend`: `max_depth: 5`). Rejects git-tracked symlinks, hardlinks, and case-colliding filenames. Untracked symlinks within gitignored directories (`node_modules`) are exempt.
 * **Cross-Platform Path & Case Normalization:** Case-collision checks evaluate normalized in-memory Git tree/index entries (`gix`), defeating APFS/NTFS case-insensitivity. Windows backslashes (`\`) normalize to canonical forward slashes (`/`) prior to `globset` layer, boundary, and `legacy_paths` evaluation.
@@ -1300,8 +1301,12 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 ### 10.2 Latency Benchmark Suite
 Automated `criterion` benchmarks run against synthetic `10k`, `50k`, and `100k` LOC polyglot workspaces in CI. Any regression violating `50k LOC AST pass < 400 ms` (`§0.2`) blocks release tagging.
 
-### 10.3 Self-Hosting CI Gate
-`lasagna-cli` eats its own dogfood on every commit:
+### 10.3 Self-Hosting Bootstrap & CI Gate
+`lasagna-cli` enforces itself across both cold-start bootstrap and steady-state CI:
+* **Bootstrap Boot Order:** Lock `contracts/kernel-ir` and `contracts/plugin-abi` at `P1`; scaffold `domains/*` and `plugins/*` `core/` `todo!()` stubs at `P2`; advance the check-critical slice (`domains/{pipeline,plugin-registry,containment}`, `plugins/{lang-rust,lifecycle-sdd,rule-topology,rule-dag-purity}`, `apps/cli`) to `P3` prior to implementing remaining plugins (`ctx-bpe`, `sync-harnesses`, `cmd-scaffolder`, `codegen-idl`, `mcp-server`, additional `lang-*`).
+* **Stage-0 Working-Tree Guard:** While kernel or rule crates are dirty/uncompilable, pre-build verification MUST run `just dag-guard` (`cargo tree` zero cross-domain/plugin edges), `just bootstrap-verify` (`cargo check --workspace` + structural path checks), and a pinned prior-tag `lasagna-prev check` binary before compiling the candidate binary.
+
+Every commit MUST pass the full self-hosting CI gate:
 1. Run `just bootstrap-verify` and `just dag-guard` (confirming zero cross-domain/plugin `Cargo.toml` edges).
 2. Build and test workspace under `LASAGNA_RES=min` across `ubuntu-latest`, `macos-latest`, and `windows-latest`, plus release verification for `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`.
 3. Execute `./target/release/lasagna check --strict` against `lasagna-cli`'s own repository tree (`§2`).
