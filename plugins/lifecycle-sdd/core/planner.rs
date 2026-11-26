@@ -821,6 +821,16 @@ pub fn plan_demote_unit(
     let current_spec = phase_spec(snap, current);
     let target_spec = phase_spec(snap, target);
     let mut blockers: Vec<Diagnostic> = Vec::new();
+    if opts.reason.trim().is_empty() {
+        blockers.push(lifecycle_diag(
+            "lifecycle-sdd/reason-required",
+            Severity::Error,
+            unit,
+            current,
+            "demotion requires an explicit --reason (audit trail)".to_string(),
+            "re-run with `--reason <why>` describing the rollback cause",
+        ));
+    }
     if current_spec.is_none() {
         blockers.push(lifecycle_diag(
             "lifecycle-sdd/unknown-phase",

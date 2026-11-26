@@ -410,8 +410,6 @@ pub struct PluginDoctorReport {
     pub lockfile: PathBuf,
     pub abi_version: String,
     pub offline: bool,
-    pub stdio_timeout_ms: u64,
-    pub env_scrub_count: u32,
     pub rows: Vec<PluginHealthRow>,
     pub faults: Vec<Diagnostic>,
     pub exit_code: u8,

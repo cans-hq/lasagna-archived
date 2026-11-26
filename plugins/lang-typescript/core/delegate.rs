@@ -1,5 +1,5 @@
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use kernel_ir::idl::lifecycle::PhaseId;
@@ -8,17 +8,19 @@ use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
 
+use crate::core::resolver::module_path_of;
+
 const EXIT_LANG: u8 = 5;
 
 fn base_env() -> BTreeMap<String, String> {
     BTreeMap::from([("CI".to_string(), "1".to_string())])
 }
 
-fn is_ts(unit: &UnitState) -> bool {
+pub(super) fn is_ts(unit: &UnitState) -> bool {
     unit.manifest.language == "typescript"
 }
 
-fn phase_rank(id: &PhaseId) -> u32 {
+pub(super) fn phase_rank(id: &PhaseId) -> u32 {
     u32::from(id.rank_or_zero())
 }
 
@@ -88,12 +90,12 @@ fn tier_filter(glob: &str) -> Option<String> {
     Some(tier.to_string())
 }
 
-fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
+pub(super) fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
     module.domain.as_ref() == Some(&unit.manifest.id)
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
 
-fn semantic_diag(
+pub(super) fn semantic_diag(
     rule_id: &str,
     severity: Severity,
     unit: &UnitState,
@@ -121,6 +123,23 @@ fn semantic_diag(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn semantic_diag_exit(
+    rule_id: &str,
+    severity: Severity,
+    exit: u8,
+    unit: &UnitState,
+    phase: &PhaseId,
+    file: &PathBuf,
+    span: Option<LineColSpan>,
+    message: String,
+    hint: &str,
+) -> Diagnostic {
+    let mut diag = semantic_diag(rule_id, severity, unit, phase, file, span, message, hint);
+    diag.exit_code = exit;
+    diag
+}
+
 fn port_boundary_severity(rank: u32) -> Severity {
     if rank >= 3 {
         Severity::Error
@@ -131,56 +150,22 @@ fn port_boundary_severity(rank: u32) -> Severity {
     }
 }
 
-fn unpinned_dependency_gate(
-    input: &SemanticEvalInput<'_>,
-    unit: &UnitState,
-    phase: &PhaseId,
-    rank: u32,
-) -> Vec<Diagnostic> {
-    if rank < 4 {
-        return Vec::new();
+fn adapters_relative(spec: &str) -> bool {
+    if !spec.starts_with("./") && !spec.starts_with("../") {
+        return false;
     }
-    let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n == "package.json") else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
-    let mut diags = Vec::new();
-    for section in ["dependencies", "devDependencies", "optionalDependencies"] {
-        let Some(deps) = value.get(section).and_then(|d| d.as_object()) else { continue };
-        for (name, spec) in deps {
-            let version = spec.as_str().unwrap_or("");
-            let floating = version.is_empty()
-                || version == "*"
-                || version == "latest"
-                || version.starts_with('^')
-                || version.starts_with('~')
-                || version.contains(" >= ");
-            if !floating {
-                continue;
-            }
-            let mut diag = semantic_diag(
-                "rule-dag-purity/require-pinned-dependencies",
-                Severity::Error,
-                unit,
-                phase,
-                &unit.root_dir.join("package.json"),
-                None,
-                format!("UNPINNED_DEPENDENCY_ERROR: `{name}` pinned as `{version}`"),
-                "pin the exact version (x.y.z) or a content-addressed ref",
-            );
-            diag.exit_code = 1;
-            diags.push(diag);
-        }
+    let mut rest = spec;
+    while let Some(stripped) = rest.strip_prefix("./").or_else(|| rest.strip_prefix("../")) {
+        rest = stripped;
     }
-    diags
+    rest.split('/').next() == Some("adapters")
 }
 
-pub fn eval_ts_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
+pub fn eval_typescript_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let phase = &input.target_phase;
     let rank = phase_rank(phase);
     let mut diags: Vec<Diagnostic> = Vec::new();
-    diags.extend(unpinned_dependency_gate(input, unit, phase, rank));
 
     for module in input.modules {
         if !module_in_unit(module, unit) {
@@ -190,21 +175,18 @@ pub fn eval_ts_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
 
         if layer == Some(LayerKind::Core) {
             for import in &module.raw_imports {
-                let spec = import.specifier.trim_start_matches(['{', ' ']).trim();
-                if let Some(idx) = spec.rfind(" from ") {
-                    let tail = spec[idx + " from ".len()..].trim().trim_matches(['"', '\'']);
-                    if tail.starts_with("./") || tail.starts_with("../") {
-                        diags.push(semantic_diag(
-                            "lang-typescript/port-boundary-bypass",
-                            port_boundary_severity(rank),
-                            unit,
-                            phase,
-                            &module.path,
-                            Some(import.span),
-                            format!("core module imports relative path `{tail}` directly", ),
-                            "depend on a ports/ interface; adapters bind it in wiring",
-                        ));
-                    }
+                let Some(spec) = module_path_of(&import.specifier) else { continue };
+                if adapters_relative(&spec) {
+                    diags.push(semantic_diag(
+                        "lang-typescript/port-boundary-bypass",
+                        port_boundary_severity(rank),
+                        unit,
+                        phase,
+                        &module.path,
+                        Some(import.span),
+                        format!("core module imports adapters directly: `{spec}`"),
+                        "depend on a ports/ interface; adapters bind it in wiring",
+                    ));
                 }
             }
         }
@@ -226,6 +208,10 @@ pub fn eval_ts_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
             }
         }
     }
+
+    diags.extend(super::dep_gates::unused_dependency_gate(input, unit, phase, rank));
+    diags.extend(super::dep_gates::unpinned_dependency_gate(input, unit, phase, rank));
+    diags.extend(super::dep_gates::stale_feature_flag_gate(input, unit, phase, rank));
 
     diags
 }

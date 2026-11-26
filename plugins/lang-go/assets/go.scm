@@ -20,11 +20,25 @@
 
 ; @lasagna-query purity
 ((call_expression) @purity) @purity_call
+((comment) @purity (#match? @purity "^//go:build\\b|^//\\s*\\+build\\b")) @purity_build
 
 ; @lasagna-query flow_math
 (function_declaration
   name: (identifier) @flow_fn
   body: (block (binary_expression operator: "+") @flow_math))
+; arithmetic bound into assignments, returns and nested if/loop block tails
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (assignment_statement right: (binary_expression) @flow_math)))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (return_statement (binary_expression) @flow_math)))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (if_statement body: (block (binary_expression) @flow_math))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (for_statement body: (block (binary_expression) @flow_math))))
 (function_declaration
   name: (identifier) @flow_fn
   body: (block (binary_expression operator: "-") @flow_math))
@@ -39,7 +53,14 @@
   body: (block (binary_expression operator: "%") @flow_math))
 
 ; @lasagna-query loop_io
-(for_statement body: (block (expression_statement (call_expression function: (selector_expression operand: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+; any method call (selector call on a chained receiver such as `s.ports.Submit`
+; or `c.client.Do`) inside a loop body — not just the hardcoded `ports`.
+(for_statement body: (block
+  [(expression_statement (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io)
+   (expression_statement (call_expression function: (selector_expression operand: (identifier) @loop_recv (field_identifier)) @loop_io))
+   (assignment_statement right: (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io)
+   (return_statement (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io)
+   (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io]))
 
 
 ; @lasagna-query primitives

@@ -101,13 +101,13 @@ dependencies = [
  "domain-containment",
  "domain-pipeline",
  "domain-plugin-registry",
- "domain-sandbox",
  "hex",
  "ignore",
  "kernel-ir",
  "platform-cache",
  "platform-telemetry",
  "plugin-abi",
+ "plugin-codegen-idl",
  "plugin-ctx-bpe",
  "plugin-lang-go",
  "plugin-lang-python",
@@ -471,17 +471,6 @@ dependencies = [
  "serde_yml",
  "sha2",
  "tempfile",
-]
-
-[[package]]
-name = "domain-sandbox"
-version = "0.1.0"
-dependencies = [
- "kernel-ir",
- "libc",
- "plugin-abi",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1847,8 +1836,10 @@ dependencies = [
 name = "plugin-codegen-idl"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "kernel-ir",
  "plugin-abi",
+ "which",
 ]
 
 [[package]]
@@ -1928,6 +1919,7 @@ version = "0.1.0"
 dependencies = [
  "kernel-ir",
  "plugin-abi",
+ "regex",
  "serde_json",
 ]
 

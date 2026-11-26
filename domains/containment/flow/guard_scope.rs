@@ -175,12 +175,13 @@ pub fn run_sweep_batch(
     auto_purge_patterns: &[String],
     legacy_paths: &[PathBuf],
     hard_control_locks: &[String],
+    units: &[UnitScopeSpec],
     ports: &ContainmentPorts<'_>,
 ) -> Result<QuarantineManifest, ContainmentError> {
     ports.worktree.acquire_lock(lock_path)?;
     let res = if candidates.is_empty() {
         ports.worktree.dirty_state(root).and_then(|state| {
-            let t = plan_sweep_targets(&state.dirty, scope, auto_purge_patterns, legacy_paths, hard_control_locks)
+            let t = plan_sweep_targets(&state.dirty, scope, auto_purge_patterns, legacy_paths, hard_control_locks, units)
                 .quarantine_targets;
             ports.worktree.move_to_quarantine(root, &t, quarantine_dir, legacy_paths)
         })
@@ -193,6 +194,7 @@ pub fn run_sweep_batch(
     Ok(manifest)
 }
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn run_sweep_report(
     root: &Path,
     lock_path: &Path,
@@ -201,6 +203,7 @@ pub fn run_sweep_report(
     auto_purge_patterns: &[String],
     legacy_paths: &[PathBuf],
     hard_control_locks: &[String],
+    units: &[UnitScopeSpec],
     restore_id: Option<&str>,
     trace_id: [u8; 16],
     ports: &ContainmentPorts<'_>,
@@ -213,7 +216,23 @@ pub fn run_sweep_report(
     let manifest = match restore_id {
         Some(qid) => {
             ports.worktree.acquire_lock(lock_path)?;
-            let res = ports.worktree.restore_from_quarantine(root, quarantine_dir, qid);
+            let res = ports
+                .worktree
+                .restore_from_quarantine(root, quarantine_dir, qid)
+                .and_then(|manifest| {
+                    if !force {
+                        let clobbered: Vec<_> = manifest
+                            .entries
+                            .iter()
+                            .filter(|entry| root.join(&entry.original_path).exists())
+                            .map(|entry| entry.original_path.display().to_string())
+                            .collect();
+                        if !clobbered.is_empty() {
+                            return Err(ContainmentFault::DirtyTreeRequiresForce);
+                        }
+                    }
+                    Ok(manifest)
+                });
             let lock_res = ports.worktree.release_lock(lock_path);
             let m = res?;
             lock_res?;
@@ -221,7 +240,7 @@ pub fn run_sweep_report(
         }
         None => run_sweep_batch(
             root, lock_path, quarantine_dir, &[], scope, auto_purge_patterns, legacy_paths,
-            hard_control_locks, ports,
+            hard_control_locks, units, ports,
         )?,
     };
     let rows: Vec<SweepArtifactRow> = manifest.entries.iter().map(entry_to_row).collect();

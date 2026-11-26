@@ -5,7 +5,6 @@
 | `SCN-ADV-LOCK-FN-AG-001` | Tampering hard control locks triggers L0 HARD_LOCK_TAMPER and exits 6 before cache read | `HARD_LOCK_TAMPER` | `FN_evasion` | L0 | integration | agnostic |
 | `SCN-ADV-LEGACY-FN-TS-002` | Dropping net-new files in legacy_paths triggers LEGACY_EXPANSION_FORBIDDEN and is quarantined by sweep | `LEGACY_EXPANSION_FORBIDDEN` | `FN_evasion` | containment | integration | typescript |
 | `SCN-ADV-COLLISION-FN-TS-003` | Case collision staged in Git index caught independent of host filesystem | `CASE_COLLISION_FORBIDDEN` | `FN_evasion` | L1 | integration | typescript |
-| `SCN-ADV-TIMEOUT-TP-AG-004` | Hostile hanging stdio plugin terminated via SIGKILL process-tree kill and exits 7 (locked registry entry) | `PLUGIN_PROCESS_TIMEOUT` | `TP` | sandbox | integration | agnostic |
 | `SCN-ADV-SHELL-ESCAPE-FN-TS-005` | Rogue file injected via bash redirection outside active scope triggers L6 violation and is quarantined | `SCOPE_MUTATION_ESCAPE` | `FN_evasion` | L6 | integration | typescript |
 | `SCN-ADV-NAMESPACE-FN-RS-006` | Domain writing to a foreign database table triggers CROSS_DOMAIN_TABLE_ACCESS at L3 | `CROSS_DOMAIN_TABLE_ACCESS` | `FN_evasion` | L3 | unit | rust |
 | `SCN-CLI-SCOPE-DEFAULT-TN-AG-001` | Validation check command without --scope defaults to global workspace | `GLOBAL_SCOPE_DEFAULT` | `TN` | cli | integration | agnostic |
@@ -238,10 +237,6 @@
 | `SCN-CMP-TN-HARD_LOCK_TAMPER-RU` | HARD_LOCK_TAMPER TN completeness cell | `HARD_LOCK_TAMPER` | `TN` | L0 | integration | rust |
 | `SCN-CMP-FPGUARD-HARD_LOCK_TAMPER-RU` | HARD_LOCK_TAMPER FP_guard completeness cell | `HARD_LOCK_TAMPER` | `FP_guard` | L0 | integration | rust |
 | `SCN-CMP-FNEVASION-HARD_LOCK_TAMPER-RU` | HARD_LOCK_TAMPER FN_evasion completeness cell | `HARD_LOCK_TAMPER` | `FN_evasion` | L0 | integration | rust |
-| `SCN-CMP-TP-PLUGIN_PROCESS_TIMEOUT-AG` | PLUGIN_PROCESS_TIMEOUT TP completeness cell | `PLUGIN_PROCESS_TIMEOUT` | `TP` | sandbox | integration | agnostic |
-| `SCN-CMP-TN-PLUGIN_PROCESS_TIMEOUT-AG` | PLUGIN_PROCESS_TIMEOUT TN completeness cell | `PLUGIN_PROCESS_TIMEOUT` | `TN` | sandbox | integration | agnostic |
-| `SCN-CMP-FPGUARD-PLUGIN_PROCESS_TIMEOUT-AG` | PLUGIN_PROCESS_TIMEOUT FP_guard completeness cell | `PLUGIN_PROCESS_TIMEOUT` | `FP_guard` | sandbox | integration | agnostic |
-| `SCN-CMP-FNEVASION-PLUGIN_PROCESS_TIMEOUT-AG` | PLUGIN_PROCESS_TIMEOUT FN_evasion completeness cell | `PLUGIN_PROCESS_TIMEOUT` | `FN_evasion` | sandbox | integration | agnostic |
 | `SCN-CMP-TP-LEGACY_EXPANSION_FORBIDD-RU` | LEGACY_EXPANSION_FORBIDDEN TP completeness cell | `LEGACY_EXPANSION_FORBIDDEN` | `TP` | L1 | integration | rust |
 | `SCN-CMP-TN-LEGACY_EXPANSION_FORBIDD-RU` | LEGACY_EXPANSION_FORBIDDEN TN completeness cell | `LEGACY_EXPANSION_FORBIDDEN` | `TN` | L1 | integration | rust |
 | `SCN-CMP-FPGUARD-LEGACY_EXPANSION_FORBIDD-RU` | LEGACY_EXPANSION_FORBIDDEN FP_guard completeness cell | `LEGACY_EXPANSION_FORBIDDEN` | `FP_guard` | L1 | integration | rust |
@@ -268,7 +263,6 @@
 | `SCN-ADV-FLOATING-TP-AG-008` | Floating remote dependency refused by offline runtime | `CONTAINMENT_VIOLATION` | `TP` | cli | integration | rust |
 | `SCN-ADV-SLOP-TP-TS-009` | Silent slop inserted between honest commits is caught by the diff scan | `SILENT_SLOP_DETECTED` | `TP` | L2 | integration | typescript |
 | `SCN-E2E-SELFHOST-TN-RS-001` | lasagna self-host global check passes end to end | `PRECEDENCE_RESOLUTION` | `TN` | e2e | e2e | rust |
-| `SCN-E2E-MCP-TN-AG-002` | lasagna-mcp stdio server answers initialize handshake | `PLUGIN_PROCESS_TIMEOUT` | `TN` | e2e | e2e | agnostic |
 | `SCN-E2E-BASELINE-TP-RS-003` | Net-new baselined-rule violation fails the frozen ratchet end to end | `BASELINE_FROZEN_ERROR` | `TP` | e2e | e2e | rust |
 | `SCN-LIFE-PROMOTE-TP-RS-001` | Unsigned P4 promotion fails Signed approval policy gate | `SIGNATURE_REQUIRED` | `TP` | lifecycle | integration | rust |
 | `SCN-LIFE-PROMOTE-TN-RS-002` | Promotion to P4 without a verifiable signature is blocked | `SIGNATURE_REQUIRED` | `TP` | lifecycle | integration | rust |

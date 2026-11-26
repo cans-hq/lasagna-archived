@@ -34,9 +34,8 @@ use domain_pipeline::flow::run_check::PipelinePorts;
 use domain_pipeline::adapters::WorkspaceReaderPort;
 use domain_pipeline::flow::run_check::execute_check_full;
 use domain_plugin_registry::adapters::fs_registry::{FsRegistryStore, OfflineBlockedFetcher};
-use domain_sandbox::adapters::stdio_sandbox::OsStdioSandbox;
 use domain_plugin_registry::flow::discover::{
-    doctor_locked_plugins, reconcile_plugin_registry, route_external_command, RegistryPorts,
+    doctor_locked_plugins, RegistryPorts,
 };
 use plugin_ctx_bpe::CtxBpePlugin;
 use plugin_lang_go::LangGoPlugin;
@@ -44,10 +43,12 @@ use plugin_lang_python::LangPythonPlugin;
 use plugin_lang_rust::LangRustPlugin;
 use plugin_lang_typescript::LangTypeScriptPlugin;
 use plugin_sync_harnesses::SyncHarnessesPlugin;
+use plugin_codegen_idl::CodegenIdlPlugin;
+use plugin_abi::idl::hooks::CodegenPlugin as _CodegenHook;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_rule_dag_purity::{RuleDagPurityCstPlugin, RuleDagPurityPlugin};
 use plugin_rule_topology::RuleTopologyPlugin;
-use platform_cache::adapters::fs_store::FsCacheStore;
+use platform_cache::adapters::fs_store::{FsCacheStore, ModuleCacheStore};
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
 const RESOLVER_CONFIG_FILES: [&str; 5] = ["Cargo.toml", "Cargo.lock", "tsconfig.json", "go.mod", "pyproject.toml"];
@@ -362,12 +363,27 @@ fn external_contract_state(
         published_anchor: None,
     }
 }
-fn collect_unmapped_files(root: &Path, cfg: &ResolvedGlobalConfig, macro_roots: &BTreeSet<String>) -> Vec<PathBuf> {
+fn collect_unmapped_files(
+    root: &Path,
+    cfg: &ResolvedGlobalConfig,
+    macro_roots: &BTreeSet<String>,
+    unit_roots: &BTreeSet<String>,
+) -> Vec<PathBuf> {
     git_inventory_files(root)
         .into_iter()
         .filter(|rel| {
             let rel_str = rel.to_string_lossy().into_owned();
-            let under_unit_root = rel_str.split('/').next().is_some_and(|segment| macro_roots.contains(segment));
+            // Living under a macro root is not enough: the file must sit
+            // under a discovered unit (e.g. `domains/pipeline/**`). Stray
+            // files directly under the macro root (`domains/stray.rs`) or
+            // inside non-unit folders are unmapped.
+            let mut segments = rel_str.split('/');
+            let under_unit_root = segments
+                .next()
+                .is_some_and(|first| macro_roots.contains(first))
+                && segments
+                    .next()
+                    .is_some_and(|second| unit_roots.contains(&format!("{}/{second}", rel_str.split('/').next().unwrap_or_default())));
             let allowlisted = cfg.topology.root_allowlist.iter().any(|glob| glob_match(glob, &rel_str));
             let legacy = cfg.topology.legacy_paths.iter().any(|glob| glob_match(glob, &rel_str));
             let hard_locked = cfg.containment.hard_control_locks.iter().any(|glob| glob_match(glob, &rel_str));
@@ -519,8 +535,6 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
                         sha256: decode_hex32(&entry.sha256)?,
                         commit_sha: entry.commit_sha,
                         hooks: entry.hooks,
-                        capabilities: entry.capabilities,
-                        platform_binaries: entry.platform_binaries,
                     },
                 );
             }
@@ -589,6 +603,10 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
     }
     let resolver_refs: Vec<&[u8]> = resolver_parts.iter().map(|bytes| bytes.as_slice()).collect();
     let root_names: BTreeSet<String> = macro_roots.keys().cloned().collect();
+    let unit_roots: BTreeSet<String> = units
+        .values()
+        .map(|unit| unit.root_dir.to_string_lossy().into_owned())
+        .collect();
     Ok(WorkspaceSnapshot {
         schema_version: cfg.schema_version,
         repo_root: root.to_path_buf(),
@@ -606,7 +624,7 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
         contracts,
         locked_presets,
         locked_plugins,
-        unmapped_files: collect_unmapped_files(root, cfg, &root_names),
+        unmapped_files: collect_unmapped_files(root, cfg, &root_names, &unit_roots),
     })
 }
 
@@ -866,7 +884,14 @@ fn emit_state_footer(format: &str, output_path: Option<&str>, footer: Option<&ke
         return;
     }
     if let Some(footer) = footer {
-        eprintln!("{}", JsonlTelemetrySink::render_footer(footer));
+        // `--output -` streams the report body to stdout; the deterministic
+        // footer must ride the same stream so pipe consumers never have to
+        // scrape stderr for it.
+        if output_path == Some("-") {
+            println!("{}", JsonlTelemetrySink::render_footer(footer));
+        } else {
+            eprintln!("{}", JsonlTelemetrySink::render_footer(footer));
+        }
     }
 }
 
@@ -905,7 +930,8 @@ pub fn run_check_command(
     let cst_pool = RayonTreeSitterPool;
     let writer = FsWorkspaceWriter;
     let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer), Some(snap.clone()));
-    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir))
+        .with_invalidation_triggers(root, &cfg.platform.invalidation_triggers);
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -1079,6 +1105,7 @@ pub fn run_ctx_command(
         config: cfg.clone(),
         modules,
         contracts,
+        root: root.to_path_buf(),
     };
     match CtxBpePlugin.serialize(&slice) {
         Ok(report) => {
@@ -1128,9 +1155,22 @@ fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
 fn resolve_lifecycle_schema(snap: &mut WorkspaceSnapshot) -> Result<(), String> {
     let lifecycle = LifecycleSddPlugin;
     let cfg_value = serde_json::to_value(&snap.config).map_err(|err| format!("config serialize: {err}"))?;
+    let cache = FsCacheStore::new(snap.repo_root.join(&snap.config.platform.cache_dir));
+    let mut key_parts: Vec<u8> = Vec::new();
+    key_parts.extend_from_slice(snap.config.lifecycle.plugin.as_bytes());
+    key_parts.extend_from_slice(snap.config.lifecycle.preset.as_bytes());
+    if let Ok(section) = serde_json::to_vec(&snap.config.lifecycle) {
+        key_parts.extend_from_slice(&section);
+    }
+    let key = blake3::hash(&key_parts);
+    if let Ok(Some(schema)) = cache.get_lifecycle(key.as_bytes()) {
+        snap.lifecycle_schema = schema;
+        return Ok(());
+    }
     let schema = lifecycle
         .describe(&cfg_value)
         .map_err(|err| err.message)?;
+    let _ = cache.put_lifecycle(key.as_bytes(), &schema);
     snap.lifecycle_schema = schema;
     Ok(())
 }
@@ -1583,7 +1623,8 @@ fn verify_unit_before_promote(
     let runner = OsDelegateRunner;
     let cst_pool = RayonTreeSitterPool;
     let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), None, Some(snap.clone()));
-    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir))
+        .with_invalidation_triggers(root, &cfg.platform.invalidation_triggers);
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -1873,6 +1914,7 @@ pub fn run_sweep_command(
     let patterns = cfg.containment.sweep.auto_purge_patterns.clone();
     let legacy_paths: Vec<PathBuf> = cfg.topology.legacy_paths.iter().map(PathBuf::from).collect();
     let hard_locks = cfg.containment.hard_control_locks.clone();
+    let unit_specs = domain_pipeline::flow::stage_dispatch::unit_specs_of(&_snap);
     match domain_containment::flow::guard_scope::run_sweep_report(
         root,
         &lock_path,
@@ -1881,6 +1923,7 @@ pub fn run_sweep_command(
         &patterns,
         &legacy_paths,
         &hard_locks,
+        &unit_specs,
         restore,
         JsonlTelemetrySink::new_trace_id(),
         &ports,
@@ -1953,13 +1996,9 @@ pub fn run_plugin_command(
         "list" | "doctor" => {
             match doctor_locked_plugins(
                 &lockfile_path,
-                &download_dir,
                 KERNEL_ABI_VERSION,
-                cfg.plugins.sandbox.stdio_process_timeout_ms,
-                cfg.containment.isolation.env_scrub.len() as u32,
                 "pin plugin sources and re-run lasagna plugin doctor",
                 JsonlTelemetrySink::new_trace_id(),
-                &[],
                 &ports,
             ) {
                 Ok(report) => {
@@ -2034,82 +2073,38 @@ pub fn run_external_command(
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
-    let store = FsRegistryStore;
-    let ports = RegistryPorts::new(&store, None);
-    let index_path = root.join(&cfg.plugins.index_cache);
-    let lockfile_path = root.join(&cfg.plugins.lockfile);
-    let lock = match domain_plugin_registry::flow::discover::read_lockfile_manifest(&ports, &lockfile_path) {
-        Ok(lock) => lock,
-        Err(err) => return die(EXIT_FAULT, &format!("lockfile read fault: {err:?}")),
+    let _ = &cfg;
+    let Some(spec) = builtin_command_specs()
+        .into_iter()
+        .find(|spec| spec.name == *verb)
+    else {
+        return die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna plugin list`"));
     };
-    let index = match domain_plugin_registry::flow::discover::load_verified_index(&ports, &index_path) {
-        Ok(index) => index,
-        Err(err) => return die(EXIT_FAULT, &format!("plugin index fault: {err:?}")),
-    };
-    if let Err(err) = reconcile_plugin_registry(&ports, &cfg.plugins, &lockfile_path, &index_path) {
-        return die(EXIT_FAULT, &format!("registry reconcile fault: {err:?}"));
+    if output_path.is_some() && !spec.supports_report {
+        return die(
+            EXIT_USAGE,
+            &format!("command `{verb}` does not opt into --output (supports_report: false)"),
+        );
     }
-    let _ = lock;
-    match route_external_command(&index, verb) {
-        Some(spec) => {
-            if output_path.is_some() && !spec.supports_report {
-                return die(
-                    EXIT_USAGE,
-                    &format!("command `{verb}` does not opt into --output (supports_report: false)"),
-                );
-            }
-            if !matches!(scope, ExecutionScope::Global) && !spec.supports_scope {
-                return die(
-                    EXIT_USAGE,
-                    &format!("command `{verb}` does not opt into --scope (supports_scope: false)"),
-                );
-            }
-            let entry = lock.plugins.get(&spec.plugin_id);
-            let binary = domain_plugin_registry::flow::discover::plugin_binary_path_from_entry(
-                &root.join(&cfg.plugins.remote.download_dir),
-                &spec.plugin_id,
-                entry,
-            );
-            if !binary.exists() {
-                return die(
-                    EXIT_FAULT,
-                    &format!("external plugin binary for `{verb}` is not cached offline ({} missing)", binary.display()),
-                );
-            }
-            let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
-            let sandbox = OsStdioSandbox;
-            let sandbox_ports =
-                domain_sandbox::flow::dispatch_cmd::SandboxPorts::new(&sandbox, Some(&telemetry));
-            let init = plugin_abi::idl::wire::InitRequest {
-                abi_version: KERNEL_ABI_VERSION.to_string(),
-                repo_root: root.to_path_buf(),
-                plugin_config: serde_json::Value::Null,
-                active_domains: Vec::new(),
-            };
-            let granted = entry
-                .map(|entry| entry.capabilities.clone())
-                .unwrap_or(kernel_ir::idl::lifecycle::CapabilitySpec {
-                    fs_read: Vec::new(),
-                    fs_write: Vec::new(),
-                    exec: Vec::new(),
-                    net: false,
-                });
-            match domain_sandbox::flow::dispatch_cmd::run_cmd_plugin(
-                &binary,
-                &granted,
-                &cfg.containment.isolation.env_scrub,
-                cfg.plugins.sandbox.stdio_process_timeout_ms,
-                &init,
-                verb.to_string(),
-                args.iter().skip(1).cloned().collect(),
-                &sandbox_ports,
-            ) {
-                Ok(code) => ExitCode::from(code.0),
-                Err(err) => die(EXIT_FAULT, &format!("sandbox dispatch fault: {err:?}")),
-            }
-        }
-        None => die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna plugin list`")),
+    if !matches!(scope, ExecutionScope::Global) && !spec.supports_scope {
+        return die(
+            EXIT_USAGE,
+            &format!("command `{verb}` does not opt into --scope (supports_scope: false)"),
+        );
     }
+    dispatch_builtin_command(&spec, root, args, &scope, output_path)
+}
+fn builtin_command_specs() -> Vec<plugin_abi::idl::hooks::CommandSpec> {
+    Vec::new()
+}
+fn dispatch_builtin_command(
+    spec: &plugin_abi::idl::hooks::CommandSpec,
+    _root: &Path,
+    _args: &[String],
+    _scope: &ExecutionScope,
+    _output_path: Option<&str>,
+) -> ExitCode {
+    p2_refusal(&spec.plugin_id, &spec.name)
 }
 fn p2_refusal(plugin: &str, command: &str) -> ExitCode {
     die(
@@ -2155,6 +2150,59 @@ pub fn run_contract_command(
     };
     let verb = args.first().map(String::as_str).unwrap_or("diff");
     match verb {
+        "codegen" => {
+            let Some(id) = args.get(1) else {
+                return die(EXIT_USAGE, "codegen requires a contract id (`lasagna contract codegen <id> [--strict]`)");
+            };
+            let strict = args.iter().any(|arg| arg == "--strict");
+            let unit_dir = format!("contracts/{id}");
+            let idl_dir = root.join(&unit_dir).join("idl");
+            let Some(idl_path) = std::fs::read_dir(&idl_dir)
+                .ok()
+                .and_then(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .find(|path| {
+                            path.extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_some_and(|ext| matches!(ext, "proto" | "yaml" | "yml" | "json"))
+                        })
+                })
+            else {
+                return die(EXIT_USAGE, &format!("no supported IDL found under {}", idl_dir.display()));
+            };
+            let out_dir = root.join(".lasagna").join("tmp").join("codegen").join(id);
+            let report = match CodegenIdlPlugin.compile_idl(&idl_path, &out_dir, strict) {
+                Ok(report) => report,
+                Err(err) => return die(EXIT_FAULT, &format!("codegen fault: {} ({})", err.message, err.code)),
+            };
+            let format = format_str(&cfg, cli_format);
+            let payload = ScreenPayload::Codegen(&report);
+            let rendered = match JsonlTelemetrySink::render_screen_output(
+                &payload, "lasagna contract", ScreenId::ContractCodegenReport, &format,
+            ) {
+                Ok(text) => text,
+                Err(err) => return die(EXIT_FAULT, &format!("codegen render fault: {err:?}")),
+            };
+            let trace = JsonlTelemetrySink::new_trace_id();
+            if let Some(code) = write_report(
+                root,
+                &cfg,
+                cli_format,
+                "contract",
+                "codegen",
+                &hex_trace(trace),
+                &rendered,
+                output_path,
+                allow_out_of_scope,
+                output_path.is_some(),
+                &[],
+            ) {
+                return die(code, "report sink rejected the output target");
+            }
+            ExitCode::from(report.exit_code)
+        }
         "diff" => {
             let base_ref = args.get(1).cloned().unwrap_or_else(|| "HEAD".into());
             let target = args.get(2).cloned();

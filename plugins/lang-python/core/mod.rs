@@ -1,2 +1,4 @@
 pub mod delegate;
+pub mod dep_gates;
 pub mod resolver;
+pub mod toml_text;

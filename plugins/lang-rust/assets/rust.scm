@@ -56,15 +56,61 @@
 (function_item
   name: (identifier) @flow_fn
   body: (block (binary_expression operator: "%") @flow_math))
+; arithmetic bound into let declarations: `let x = a + b;`
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (let_declaration value: (binary_expression) @flow_math)))
+; arithmetic in return statements
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (return_expression (binary_expression) @flow_math)))
+; arithmetic as expression statements
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (expression_statement (binary_expression) @flow_math)))
+; tail expressions of if/while/for/loop blocks
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (if_expression consequence: (block (binary_expression) @flow_math))))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (while_expression body: (block (binary_expression) @flow_math))))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (for_expression body: (block (binary_expression) @flow_math))))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (loop_expression body: (block (binary_expression) @flow_math))))
+; nested operands of a top-level binary expression: `a + b * c`
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (binary_expression left: (binary_expression) @flow_math)))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (binary_expression right: (binary_expression) @flow_math)))
 
 ; @lasagna-query loop_io
-(for_expression body: (block (expression_statement (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
-(while_expression body: (block (expression_statement (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
-(for_expression body: (block (expression_statement (call_expression function: (field_expression value: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports")))))))
-(while_expression body: (block (expression_statement (call_expression function: (field_expression value: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports")))))))
-(loop_expression body: (block (expression_statement (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
-(for_expression body: (block (assignment_expression right: (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
-(while_expression body: (block (assignment_expression right: (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
+; any port/adapter/client call (method call on a `self.<field>` receiver,
+; direct or chained) inside a loop body, in statement, let, return or tail
+; position — not just the hardcoded identifier `ports`.
+(for_expression body: (block
+  [(expression_statement (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (let_declaration value: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (return_expression (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (assignment_expression right: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io]))
+(while_expression body: (block
+  [(expression_statement (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (let_declaration value: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (return_expression (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (assignment_expression right: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io]))
+(loop_expression body: (block
+  [(expression_statement (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (let_declaration value: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (return_expression (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (assignment_expression right: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
+   (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io]))
 
 ; @lasagna-query primitives
 (field_declaration name: (field_identifier) @field type: (type_identifier) @type) @primitives
@@ -95,3 +141,10 @@
 (const_item name: (identifier) @stems)
 (field_declaration name: (field_identifier) @stems)
 (mod_item name: (identifier) @stems)
+
+; @lasagna-query erasure
+; enclosing let bindings of fallible-looking calls: `let _ = fs::read(...)`,
+; `let _count = sink.write_all(..)` — the whole statement is captured so the
+; underscore-binding erasure detectors see the binding shape.
+(let_declaration value: (call_expression) @erased_call) @erasure
+(let_declaration value: (try_expression) @erased_call) @erasure

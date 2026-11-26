@@ -33,10 +33,31 @@
 (function_definition
   name: (identifier) @flow_fn
   body: (block (binary_expression) @flow_math))
+; arithmetic inside assignments, returns and nested block tails
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (assignment right: (binary_expression) @flow_math)))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (return_statement (binary_expression) @flow_math)))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (if_statement body: (block (binary_expression) @flow_math))))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (for_statement body: (block (binary_expression) @flow_math))))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (while_statement body: (block (binary_expression) @flow_math))))
 
 ; @lasagna-query loop_io
-(for_statement body: (block (expression_statement (call function: (attribute object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
-(while_statement body: (block (expression_statement (call function: (attribute object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+; any attribute/method call inside a loop body — not just the hardcoded `ports`
+(for_statement body: (block (expression_statement (call function: (attribute) @loop_recv) @loop_io)))
+(while_statement body: (block (expression_statement (call function: (attribute) @loop_recv) @loop_io)))
+(for_statement body: (block (assignment right: (call function: (attribute) @loop_recv) @loop_io)))
+(while_statement body: (block (assignment right: (call function: (attribute) @loop_recv) @loop_io)))
+(for_statement body: (block (return_statement (call function: (attribute) @loop_recv) @loop_io)))
+(while_statement body: (block (return_statement (call function: (attribute) @loop_recv) @loop_io)))
 
 
 ; @lasagna-query primitives

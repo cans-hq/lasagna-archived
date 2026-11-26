@@ -37,27 +37,33 @@ pub fn evaluate_token_budgets(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagno
         token_budget.and_then(|tb| tb.get("warn_threshold")),
         DEFAULT_WARN_THRESHOLD,
     );
-    let lang_multiplier = cfg_section(cfg, "plugins_config")
-        .and_then(|pc| pc.get("lang-rust"))
-        .and_then(|lr| lr.get("token_multiplier"))
-        .and_then(Value::as_f64)
-        .unwrap_or(DEFAULT_LANG_MULTIPLIER);
+    let lang_multiplier = |ext: &str| -> f64 {
+        let plugin_id = match ext {
+            "rs" => "lang-rust",
+            "ts" | "tsx" => "lang-typescript",
+            "go" => "lang-go",
+            "py" => "lang-python",
+            _ => return 1.0,
+        };
+        cfg_section(cfg, "plugins_config")
+            .and_then(|pc| pc.get(plugin_id))
+            .and_then(|lr| lr.get("token_multiplier"))
+            .and_then(Value::as_f64)
+            .filter(|m| *m >= 0.1)
+            .unwrap_or(1.0)
+    };
     let mut diags = Vec::new();
     for module in batch {
         if is_waived(module, cfg) {
             continue;
         }
-        let is_rust = module
+        let multiplier = module
             .path
             .extension()
             .and_then(|ext| ext.to_str())
-            .map(|ext| ext == "rs")
-            .unwrap_or(false);
-        let cap = if is_rust {
-            ((per_file as f64) * lang_multiplier).floor().max(1.0) as u32
-        } else {
-            per_file
-        };
+            .map(lang_multiplier)
+            .unwrap_or(1.0);
+        let cap = ((per_file as f64) * multiplier).floor().max(1.0) as u32;
         let tokens = module.bpe_tokens;
         let severity = if tokens > cap {
             Severity::Error

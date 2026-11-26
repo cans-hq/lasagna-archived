@@ -3844,34 +3844,16 @@ fn plugin_doctor_matches_fixture() {
             "abi: 1.0.0 · tree-sitter-rust static",
         ),
         row(
-            "rule-sql-lint",
-            "stdio",
-            false,
-            "LOCKFILE_SHA_MISMATCH (locked e3b0c442 != cached 4f1c9a08)",
-        ),
-        row(
-            "cmd-openapi-gen",
-            "stdio",
-            false,
-            "SANDBOX_SIGKILL_TIMEOUT (>10,000ms) · missing /usr/local/bin/spectral",
-        ),
-        row(
             "rule-custom-ast",
-            "stdio",
+            "builtin",
             false,
             "MUTABLE_SOURCE_URI (`github:acme/rules#main`)",
         ),
         row(
             "codegen-proto",
-            "stdio",
+            "builtin",
             false,
             "ABI_VERSION_MISMATCH (plugin 0.9.0 != kernel 1.0.0)",
-        ),
-        row(
-            "sync-cursor",
-            "stdio",
-            false,
-            "CAPABILITY_DENIED (requested `net: true` + `fs_write: [\"**\"]`)",
         ),
     ];
     let fault =
@@ -3894,22 +3876,6 @@ fn plugin_doctor_matches_fixture() {
         };
     let faults = vec![
         fault(
-            "LOCKFILE_SHA_MISMATCH",
-            7,
-            PipelineLayer::L0,
-            "lasagna.lock:11:5",
-            Some("rule-sql-lint"),
-            "`lasagna plugin fetch --frozen`",
-        ),
-        fault(
-            "SANDBOX_SIGKILL_TIMEOUT",
-            7,
-            PipelineLayer::L3,
-            "cmd-openapi-gen (stdio)",
-            None,
-            "install `/usr/local/bin/spectral`",
-        ),
-        fault(
             "MUTABLE_SOURCE_URI",
             7,
             PipelineLayer::L0,
@@ -3925,14 +3891,6 @@ fn plugin_doctor_matches_fixture() {
             None,
             "upgrade plugin to ABI `1.x`",
         ),
-        fault(
-            "CAPABILITY_DENIED",
-            7,
-            PipelineLayer::L0,
-            "sync-cursor (lasagna.lock:42)",
-            None,
-            "deny `net:true` / scope `fs_write`",
-        ),
     ];
     let report = kernel_ir::idl::reports::PluginDoctorReport {
         trace_id: trace([0x9f, 0x8a, 0x1e, 0x04]),
@@ -3940,8 +3898,6 @@ fn plugin_doctor_matches_fixture() {
         lockfile: PathBuf::from("lasagna.lock"),
         abi_version: "1.0.0".into(),
         offline: true,
-        stdio_timeout_ms: 10000,
-        env_scrub_count: 5,
         rows,
         faults,
         exit_code: 7,

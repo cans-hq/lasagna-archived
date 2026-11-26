@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::ApprovalPolicy;
-use kernel_ir::idl::telemetry::ExecutionScope;
+use kernel_ir::idl::telemetry::{ExecutionScope, UnitScopeSpec};
 use crate::core::scope_guard::{
     matches_glob_pattern, normalize_lexical, out_of_scope, path_starts_with_os, scope_allowed_roots,
 };
@@ -22,8 +22,9 @@ pub fn plan_sweep_targets(
     auto_purge_patterns: &[String],
     legacy_paths: &[PathBuf],
     hard_control_locks: &[String],
+    units: &[UnitScopeSpec],
 ) -> SweepPlan {
-    let allowed_roots = scope_allowed_roots(scope, &[]);
+    let allowed_roots = scope_allowed_roots(scope, units);
     let legacy_roots: Vec<PathBuf> = if legacy_paths.is_empty() {
         vec![normalize_lexical(Path::new(LEGACY_ROOT))]
     } else {

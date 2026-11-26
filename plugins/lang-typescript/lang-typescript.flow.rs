@@ -15,10 +15,11 @@ pub fn grammar() -> LanguageGrammar {
 }
 
 pub fn resolve_imports(root: &Path, modules: &[ParsedModule], port: &dyn TsWorkspacePort) -> Vec<ImportEdge> {
+    let index = port.read_workspace_index(root);
     let Ok(cfgs) = port.read_tsconfigs(root) else {
         return Vec::new();
     };
-    resolver::resolve_tsconfig_imports(&cfgs, modules)
+    resolver::resolve_tsconfig_imports(&cfgs, modules, &index)
 }
 
 pub fn compiler_cmd(unit: &UnitState, port: &dyn TsWorkspacePort) -> Option<CompilerSpec> {
@@ -30,7 +31,7 @@ pub fn semantic_analyzer_cmd(unit: &UnitState, port: &dyn TsWorkspacePort) -> Op
 }
 
 pub fn evaluate_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
-    delegate::eval_ts_semantics(input)
+    delegate::eval_typescript_semantics(input)
 }
 
 pub fn behavioral_test_cmd(contract: &ContractState) -> Option<CompilerSpec> {

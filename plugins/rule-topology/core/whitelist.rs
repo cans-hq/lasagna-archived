@@ -109,10 +109,10 @@ fn stem_words(name: &str) -> Vec<String> {
 fn semantic_stem_evasion(
     m: &ParsedModule,
     banned_stems: &[String],
-    banned_patterns: &[String],
+    banned_regexes: &[regex::Regex],
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    if banned_stems.is_empty() && banned_patterns.is_empty() {
+    if banned_stems.is_empty() && banned_regexes.is_empty() {
         return diags;
     }
     for hit in m.captures.get("stems").into_iter().flatten() {
@@ -125,15 +125,7 @@ fn semantic_stem_evasion(
             .iter()
             .any(|b| words.iter().any(|w| w == &b.to_lowercase()));
         let lowered = name.to_lowercase();
-        let pattern_hit = banned_patterns.iter().any(|p| {
-            let pat = p
-                .trim_start_matches('^')
-                .trim_start_matches(".*")
-                .trim_end_matches('$')
-                .to_lowercase();
-            (!pat.is_empty() && pat.starts_with('_') && lowered.ends_with(&pat))
-                || (pat.starts_with('.') && lowered.ends_with(&pat))
-        });
+        let pattern_hit = banned_regexes.iter().any(|re| re.is_match(&lowered));
         if !stem_hit && !pattern_hit {
             continue;
         }
@@ -177,25 +169,16 @@ fn warning_diagnostic(
 
 fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let rank = cfg
-        .get("units")
-        .and_then(Value::as_object)
-        .map(|units| {
-            units
-                .values()
-                .filter_map(|unit| {
-                    unit.get("manifest")
-                        .and_then(|m| m.get("phase"))
-                        .and_then(Value::as_str)
-                        .and_then(kernel_ir::idl::lifecycle::phase_rank_of)
-                })
-                .max()
-        })
-        .unwrap_or(None);
-    if rank.is_none_or(|r| r < 4) {
-        return diags;
-    }
-    let mut bodies: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, std::path::PathBuf, String)> =
+    let unit_phase = |unit: &str| -> Option<u8> {
+        cfg.get("units")
+            .and_then(Value::as_object)?
+            .get(unit)
+            .and_then(|u| u.get("manifest"))
+            .and_then(|m| m.get("phase"))
+            .and_then(Value::as_str)
+            .and_then(kernel_ir::idl::lifecycle::phase_rank_of)
+    };
+    let mut bodies: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>, std::path::PathBuf, String)> =
         std::collections::BTreeMap::new();
     for m in batch {
         let is_core = m.layer == Some(kernel_ir::idl::workspace::LayerKind::Core);
@@ -209,6 +192,13 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join("/");
+        // Gate per unit: only core bodies of units whose own PhaseSpec has
+        // reached P4 are eligible for clone detection (workspace-wide max
+        // gating let a single P4 unit switch the rule on for every unit).
+        let Some(rank) = unit_phase(&unit) else { continue };
+        if rank < 4 {
+            continue;
+        }
         for hit in m.captures.get("exports").into_iter().flatten() {
             let Some(body) = hit.metadata.get("body") else { continue };
             let normalized: String = body
@@ -224,14 +214,22 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
             }
             let entry = bodies
                 .entry(normalized)
-                .or_insert_with(|| (std::collections::BTreeSet::new(), m.path.clone(), hit.symbol.clone().unwrap_or_default()));
+                .or_insert_with(|| (std::collections::BTreeSet::new(), std::collections::BTreeSet::new(), m.path.clone(), hit.symbol.clone().unwrap_or_default()));
             entry.0.insert(unit.clone());
+            entry.1.insert(
+                m.path
+                    .components()
+                    .next()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
         }
     }
-    for (body, (units, file, symbol)) in bodies {
+    for (body, (units, roots, file, symbol)) in bodies {
         if units.len() < 3 {
             continue;
         }
+        let _ = roots;
         diags.push(diagnostic(
             "rule-topology/rule-of-three-clones",
             "RULE_OF_THREE_CLONE",
@@ -398,6 +396,13 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
         .and_then(|t| t.get("banned_patterns"))
         .map(|v| str_list(Some(v)))
         .unwrap_or_default();
+    // Compile the banned patterns as the regexes they are: a literal
+    // suffix hack silently misses `_v\d+`-style patterns on both file
+    // names and AST identifiers.
+    let banned_regexes: Vec<regex::Regex> = banned_patterns
+        .iter()
+        .filter_map(|p| regex::Regex::new(&p.to_lowercase()).ok())
+        .collect();
     let reject_zero_loc: bool = topo
         .and_then(|t| t.get("reject_zero_loc_files"))
         .and_then(Value::as_bool)
@@ -446,24 +451,19 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        diags.extend(semantic_stem_evasion(m, &banned_stems, &banned_patterns));
+        diags.extend(semantic_stem_evasion(m, &banned_stems, &banned_regexes));
 
-        for pat in &banned_patterns {
-            let regex_like = pat.trim_start_matches('^').trim_end_matches('$');
-            let suffix = regex_like.strip_prefix("^.*").or_else(|| regex_like.strip_prefix(".*")).unwrap_or(regex_like);
-            let suffix = suffix.strip_suffix('$').unwrap_or(suffix);
-            if suffix.starts_with('.') || suffix.starts_with('_') {
-                let name = rel.rsplit('/').next().unwrap_or(&rel);
-                if name.ends_with(suffix) {
-                    diags.push(diagnostic(
-                        "rule-topology/semantic-stem-evasion",
-                        "SEMANTIC_STEM_EVASION",
-                        format!("file name {} matches banned pattern {}", name, pat),
-                        "drop the duplicate/versioned copy",
-                        &m.path,
-                        m.domain.as_ref(),
-                    ));
-                }
+        {
+            let name = rel.rsplit('/').next().unwrap_or(&rel);
+            if let Some(re) = banned_regexes.iter().find(|re| re.is_match(name)) {
+                diags.push(diagnostic(
+                    "rule-topology/semantic-stem-evasion",
+                    "SEMANTIC_STEM_EVASION",
+                    format!("file name {} matches banned pattern {}", name, re.as_str()),
+                    "drop the duplicate/versioned copy",
+                    &m.path,
+                    m.domain.as_ref(),
+                ));
             }
         }
 
@@ -558,13 +558,17 @@ fn phantom_ownership_claims(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnost
             for claim in claims {
                 let Some(claim) = claim.as_str() else { continue };
                 let prefix = format!("{unit_id}/");
+                // Only sink-shaped files count as consumption evidence:
+                // adapters/ (DB/HTTP/route/env emitters) and contracts/
+                // (owned IDL literals). A bare substring grep across every
+                // capture and import of the unit lets core/ business text
+                // (comments, variable names, doc strings) launder claims.
                 let consumed = batch
                     .iter()
                     .filter(|m| {
-                        m.path
-                            .to_string_lossy()
-                            .trim_start_matches("./")
-                            .starts_with(&prefix)
+                        let path = m.path.to_string_lossy().trim_start_matches("./").to_string();
+                        path.starts_with(&prefix)
+                            && (path.contains("/adapters/") || path.starts_with("contracts/"))
                     })
                     .any(|m| {
                         let text_hits = m

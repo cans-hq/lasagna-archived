@@ -120,11 +120,3 @@ pub struct WriteRule {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LayerGlob(pub String);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CapabilitySpec {
-    pub fs_read: Vec<String>,
-    pub fs_write: Vec<String>,
-    pub exec: Vec<String>,
-    pub net: bool,
-}

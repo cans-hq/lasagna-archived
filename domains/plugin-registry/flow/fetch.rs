@@ -1,12 +1,9 @@
 use std::path::Path;
 
-use kernel_ir::idl::workspace::{LockfileManifest, PlatformTriple, SourceUri};
+use kernel_ir::idl::workspace::{LockfileManifest, SourceUri};
 
 use crate::core::abi_verifier::verify_digest_hex;
-use crate::core::uri_guard::{
-    expected_plugin_sha256, host_platform_triple, parse_immutable_uri, resolve_plugin_binary_uri,
-    validate_source_uri,
-};
+use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri};
 use crate::flow::discover::{RegistryError, RegistryPorts};
 
 pub fn parse_and_validate_uris(raw: &[String]) -> Result<Vec<SourceUri>, RegistryError> {
@@ -20,7 +17,6 @@ pub fn parse_and_validate_uris(raw: &[String]) -> Result<Vec<SourceUri>, Registr
 }
 
 pub fn resolve_locked_fetch_uris(manifest: &LockfileManifest) -> Result<Vec<SourceUri>, RegistryError> {
-    let triple = host_platform_triple();
     let mut uris = Vec::new();
     for entry in manifest.presets.values() {
         let uri = parse_immutable_uri(&entry.source)?;
@@ -29,10 +25,12 @@ pub fn resolve_locked_fetch_uris(manifest: &LockfileManifest) -> Result<Vec<Sour
             uris.push(uri);
         }
     }
-    for (id, entry) in &manifest.plugins {
-        let bin_uri = resolve_plugin_binary_uri(id, entry, triple)?;
-        validate_source_uri(&bin_uri)?;
-        uris.push(bin_uri);
+    for entry in manifest.plugins.values() {
+        let uri = parse_immutable_uri(&entry.source)?;
+        validate_source_uri(&uri)?;
+        if !matches!(uri, SourceUri::Local { .. }) {
+            uris.push(uri);
+        }
     }
     Ok(uris)
 }
@@ -41,25 +39,27 @@ fn verify_uri_digest(
     uri: &SourceUri,
     digest: &[u8; 32],
     manifest: &LockfileManifest,
-    triple: PlatformTriple,
 ) -> Result<(), RegistryError> {
     if let SourceUri::Https { sha256, .. } = uri {
         if digest != sha256 {
             return Err(RegistryError::DigestMismatch { plugin_id: "https".into() });
         }
     }
-    for (id, entry) in &manifest.plugins {
-        let src_match = parse_immutable_uri(&entry.source).is_ok_and(|u| &u == uri);
-        let bin_match = resolve_plugin_binary_uri(id, entry, triple).is_ok_and(|u| &u == uri);
-        if (src_match || bin_match) && !verify_digest_hex(digest, &expected_plugin_sha256(entry, triple)) {
-            return Err(RegistryError::DigestMismatch { plugin_id: id.clone() });
+    let mut verify = |id: &str, source: &str, sha256: &str| -> Result<(), RegistryError> {
+        let Ok(parsed) = parse_immutable_uri(source) else { return Ok(()) };
+        if &parsed == uri
+            && !matches!(parsed, SourceUri::Local { .. })
+            && !verify_digest_hex(digest, sha256)
+        {
+            return Err(RegistryError::DigestMismatch { plugin_id: id.to_string() });
         }
+        Ok(())
+    };
+    for (id, entry) in &manifest.plugins {
+        verify(id, &entry.source, &entry.sha256)?;
     }
     for (id, entry) in &manifest.presets {
-        let Ok(parsed) = parse_immutable_uri(&entry.source) else { continue };
-        if &parsed == uri && !matches!(parsed, SourceUri::Local { .. }) && !verify_digest_hex(digest, &entry.sha256) {
-            return Err(RegistryError::DigestMismatch { plugin_id: id.clone() });
-        }
+        verify(id, &entry.source, &entry.sha256)?;
     }
     Ok(())
 }
@@ -81,9 +81,8 @@ pub fn fetch_locked_batch(
     }
     let manifest = ports.store.read_lockfile(lockfile_path)?;
     let digests = fetcher.fetch_batch(&remote_uris, download_dir, offline_runtime)?;
-    let triple = host_platform_triple();
     for (uri, digest) in remote_uris.iter().zip(digests.iter()) {
-        verify_uri_digest(uri, digest, &manifest, triple)?;
+        verify_uri_digest(uri, digest, &manifest)?;
     }
     Ok(manifest)
 }

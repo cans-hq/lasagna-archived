@@ -1,4 +1,4 @@
-use kernel_ir::idl::telemetry::{Diagnostic, FooterStatus};
+use kernel_ir::idl::telemetry::Diagnostic;
 const LADDER: [u8; 8] = [7, 6, 3, 2, 1, 5, 4, 0];
 pub fn exit_priority(code: u8) -> u8 {
     match LADDER.iter().position(|&c| c == code) {

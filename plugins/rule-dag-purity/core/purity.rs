@@ -588,11 +588,13 @@ fn error_erasure(
     phase: Option<&str>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    for h in qid_hits(m, &["slop", "flow_math", "purity"]) {
+    for h in qid_hits(m, &["slop", "flow_math", "purity", "erasure"]) {
         let text = hit_text(h);
         // `let _ = …` and `let _name = fallible()` both erase the Result:
         // the underscore binding (exact or leading-underscore name) discards
-        // the error channel of an obvious fallible call.
+        // the error channel of an obvious fallible call. The `erasure`
+        // grammar query captures the whole enclosing let binding, so the
+        // binding shape is always visible to these detectors.
         let fallible = text.contains("read_to_string")
             || text.contains("read_to_end")
             || text.contains("write_all")

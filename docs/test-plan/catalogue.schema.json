@@ -132,7 +132,6 @@
       "unchecked_demotion_wipe",
       "locked_contract_bypass",
       "shell_redirection_escape",
-      "hostile_buggy_plugin",
       "floating_remote_dep",
       "legacy_strangler_bypass",
       "namespace_hijack",

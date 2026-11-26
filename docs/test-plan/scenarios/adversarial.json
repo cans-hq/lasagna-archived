@@ -198,63 +198,6 @@
    ]
   },
   {
-   "id": "SCN-ADV-TIMEOUT-TP-AG-004",
-   "title": "Hostile hanging stdio plugin terminated via SIGKILL process-tree kill and exits 7 (locked registry entry)",
-   "rule_id": "PLUGIN_PROCESS_TIMEOUT",
-   "spec_refs": [
-    "ARCH \u00a70.3",
-    "ARCH \u00a77.3"
-   ],
-   "quadrant": "TP",
-   "subsystem": "sandbox",
-   "tier": "integration",
-   "language": "agnostic",
-   "threat_vector": "hostile_buggy_plugin",
-   "base_hull": "p3_full_domain",
-   "mutations": [
-    {
-     "op": "write_file",
-     "path": ".lasagna/plugins.idx",
-     "content": "{\"schema_version\":1,\"commands\":[{\"name\":\"hang\",\"about\":\"test hang\",\"plugin_id\":\"test-stub-hang\"}]}"
-    },
-    {
-     "op": "write_file",
-     "path": "lasagna.lock",
-     "content": "schema_version: 1\npresets: {}\nplugins:\n  test-stub-hang:\n    source: \"local:builtin/test-stub-hang\"\n    sha256: \"0000000000000000000000000000000000000000000000000000000000000000\"\n"
-    }
-   ],
-   "steps": [
-    {
-     "invoke": {
-      "binary": "lasagna",
-      "args": [
-       "hang"
-      ],
-      "env": {
-       "LASAGNA_TEST_STUB_MODE": "hang"
-      }
-     },
-     "expected": {
-      "exit_code": 7,
-      "footer_status": "InternalFault",
-      "rules": [
-       "PLUGIN_PROCESS_TIMEOUT"
-      ],
-      "forbidden_rules": [],
-      "layer_health": [
-       "Fail",
-       "Skip",
-       "Skip",
-       "Skip",
-       "Skip",
-       "Skip",
-       "Skip"
-      ]
-     }
-    }
-   ]
-  },
-  {
    "id": "SCN-ADV-SHELL-ESCAPE-FN-TS-005",
    "title": "Rogue file injected via bash redirection outside active scope triggers L6 violation and is quarantined",
    "rule_id": "SCOPE_MUTATION_ESCAPE",

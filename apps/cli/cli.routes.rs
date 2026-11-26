@@ -164,6 +164,23 @@ fn main() -> ExitCode {
     if page == 0 || limit == Some(0) {
         return wiring::die(1, "--page and --limit must be >= 1");
     }
+    // Parse-time flag rejections (Exit 1, never silent no-ops): `mcp`
+    // rejects every report/pagination flag (JSON-RPC is the sink), `ctx`
+    // is not paginated.
+    let (page_set, limit_set) = (cli.page.is_some(), cli.limit.is_some());
+    match &cli.command {
+        Commands::Mcp { .. } => {
+            if output.is_some() || page_set || limit_set {
+                return wiring::die(1, "`mcp` rejects --output/--page/--limit (JSON-RPC is the sink)");
+            }
+        }
+        Commands::Ctx { .. } => {
+            if page_set || limit_set {
+                return wiring::die(1, "`ctx` is not paginated; --page/--limit are rejected (Exit 1)");
+            }
+        }
+        _ => {}
+    }
     match cli.command {
         Commands::Check {
             no_fail_fast, strict, base, tokens, prune_baseline, reason,

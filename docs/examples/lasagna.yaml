@@ -362,7 +362,7 @@ containment:
       - "**/temp.*"
 
 # ==============================================================================
-# 6. KERNEL PLUGINS, SANDBOX, PIPELINE, CACHE & OBSERVABILITY
+# 6. KERNEL PLUGINS, PIPELINE, CACHE & OBSERVABILITY
 # ==============================================================================
 plugins:
   lockfile: lasagna.lock               # Authoritative SHA-256 + URI + capability pins
@@ -373,9 +373,6 @@ plugins:
     enforce_offline_runtime: true
     timeout_ms: 15000
     download_dir: .lasagna/cache/sources
-
-  sandbox:
-    stdio_process_timeout_ms: 10000    # Auto SIGKILL
 
   builtin_enabled:
     - lang-rust
@@ -389,14 +386,6 @@ plugins:
     - sync-harnesses
     - cmd-scaffolder
     - codegen-idl
-
-  external_enabled:                    # URIs, SHA-256 & capabilities live strictly in lasagna.lock
-    - id: rule-sql-lint
-      runtime: stdio
-      hooks: [RulePlugin]
-    - id: cmd-openapi-gen
-      runtime: stdio
-      hooks: [CommandPlugin]
 
 pipeline:
   fail_fast: true

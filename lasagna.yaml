@@ -21,11 +21,6 @@ topology:
     - "REPO_MAP.md"
     - "AGENTS.md"
     - "docs/**"
-    - "workorder.md"
-    - "11-20.workorder.md"
-    - "ROADMAP.md"
-    - "repomix.config.json"
-    - "patch/**"
   banned_filenames:
     - ".gitkeep"
   case_insensitive_collision_check: true
@@ -298,8 +293,6 @@ plugins:
     enforce_offline_runtime: true
     timeout_ms: 15000
     download_dir: .lasagna/cache/sources
-  sandbox:
-    stdio_process_timeout_ms: 10000
   builtin_enabled:
     - lang-rust
     - lang-typescript
@@ -312,7 +305,6 @@ plugins:
     - sync-harnesses
     - cmd-scaffolder
     - codegen-idl
-  external_enabled: []
 pipeline:
   fail_fast: true
   l4_l5_max_workers: "1"

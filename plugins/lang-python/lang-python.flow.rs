@@ -15,10 +15,11 @@ pub fn grammar() -> LanguageGrammar {
 }
 
 pub fn resolve_imports(root: &Path, modules: &[ParsedModule], port: &dyn PyWorkspacePort) -> Vec<ImportEdge> {
+    let index = port.read_workspace_index(root);
     let Ok(cfgs) = port.read_pyprojects(root) else {
         return Vec::new();
     };
-    resolver::resolve_pyproject_imports(&cfgs, modules)
+    resolver::resolve_pyproject_imports(&cfgs, modules, &index)
 }
 
 pub fn compiler_cmd(unit: &UnitState, port: &dyn PyWorkspacePort) -> Option<CompilerSpec> {

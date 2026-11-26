@@ -15,6 +15,12 @@ const DOMAIN_SCOPE_ROOTS: [&str; 5] = ["domains", "crates", "packages", "plugins
 const APP_SCOPE_ROOTS: [&str; 2] = ["apps", "frontend"];
 
 const KERNEL_SYNC_EXEMPT: &str = "REPO_MAP.md";
+/// Kernel-synced control files whose only legal mutation is the fenced
+/// harness write (L0 `fence_update_only` tolerates exactly that shape and
+/// hard-fails anything else). L6 must not re-deny their unowned dirty state.
+fn is_kernel_sync_exempt(rel_path: &Path) -> bool {
+    rel_path == Path::new(KERNEL_SYNC_EXEMPT) || rel_path == Path::new("AGENTS.md")
+}
 
 const ALLOWED_TEMPLATE_VARS: [&str; 6] =
     ["command", "scope", "trace_id", "phase", "timestamp", "ext"];
@@ -243,7 +249,7 @@ pub(crate) fn out_of_scope(rel_path: &Path, allowed_roots: &[PathBuf]) -> bool {
     if allowed_roots.is_empty() {
         return false;
     }
-    if rel_path == Path::new(KERNEL_SYNC_EXEMPT) {
+    if is_kernel_sync_exempt(rel_path) {
         return false;
     }
     !allowed_roots.iter().any(|root| path_starts_with_os(rel_path, root))
@@ -438,7 +444,7 @@ pub fn evaluate_scope_and_write_rules_units(
                     result.violating_paths.push(rel_path.clone());
                 }
             }
-        } else if rel_path != Path::new(KERNEL_SYNC_EXEMPT) {
+        } else if !is_kernel_sync_exempt(&rel_path) {
             let mut granted = false;
             let mut denied: Option<(&UnitScopeSpec, Option<WriteAccess>)> = None;
             for unit in units {

@@ -21,7 +21,7 @@ TIERS = {"unit", "integration", "e2e", "perf"}
 LANGS = {"rust", "typescript", "go", "python", "agnostic"}
 VECTORS = {"path_traversal_symlink_case", "control_plane_tamper", "forged_unsigned_approval",
            "unchecked_demotion_wipe", "locked_contract_bypass", "shell_redirection_escape",
-           "hostile_buggy_plugin", "floating_remote_dep", "legacy_strangler_bypass",
+           "floating_remote_dep", "legacy_strangler_bypass",
            "namespace_hijack", "silent_slop_insertion"}
 
 # accepted rule ids: registry kebab ids + registry codes + kernel codes
@@ -38,7 +38,7 @@ KERNEL_CODES = {"ZERO_LOC_FILE_FORBIDDEN", "OUT_OF_ALLOWLIST", "DIR_LAYER_FILE_L
                 "COMPILER_DELEGATE_FAULT", "GLOBAL_SCOPE_DEFAULT", "TARGET_REQUIRED",
                 "OUT_OF_SCOPE_WRITE_FORBIDDEN", "SARIF_PAGINATION_BYPASS", "CTX_BODY_STRIP",
                 "SIGNATURE_REQUIRED", "CONTAINMENT_VIOLATION", "HARD_LOCK_TAMPER",
-                "PLUGIN_PROCESS_TIMEOUT", "LEGACY_EXPANSION_FORBIDDEN", "CASE_COLLISION_FORBIDDEN",
+                "LEGACY_EXPANSION_FORBIDDEN", "CASE_COLLISION_FORBIDDEN",
                 "SCOPE_MUTATION_ESCAPE", "CONTRACT_DRIFT_DETECTED", "DIRTY_TREE_REQUIRES_FORCE",
                 "FLOW_PURITY_LEAK", "TRANSPARENT_PRIMITIVE_ALIAS", "NONDETERMINISTIC_TEST",
                 "CONTRACT_BLAST_RADIUS_EXCEEDED", "DIAMOND_CONFLICT", "REDUNDANT_AGENT_SPEC",

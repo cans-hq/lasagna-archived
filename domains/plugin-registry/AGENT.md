@@ -7,7 +7,7 @@ Owns plugin/preset `SourceUri` validation, `.lasagna/plugins.idx` indexing, `las
 - **Offline check law:** Network fetches allowed ONLY in `plugin add|fetch` and `preset add|update`. Verification pipelines run strictly offline.
 
 ## Negative Invariants
-- **NEVER** import `domains/pipeline`, `domains/sandbox`, `domains/containment`, or `plugins/*`.
+- **NEVER** import `domains/pipeline`, `domains/containment`, or `plugins/*`.
 - **NEVER** load or execute a plugin whose SHA-256 or ABI major version mismatches `lasagna.lock` (Exit 7).
 - **NEVER** allow plugin `cmd-*` registration to shadow reserved CLI verbs (`check`, `ctx`, `promote`, `demote`, `sweep`, `init`, `mcp`).
 - **NEVER** put `std::fs`, `std::net`, or `unsafe` inside `core/`.

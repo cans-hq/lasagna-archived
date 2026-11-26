@@ -19,7 +19,6 @@ plugin-abi = { path = "../../contracts/plugin-abi" }
 domain-pipeline = { path = "../../domains/pipeline" }
 domain-containment = { path = "../../domains/containment" }
 domain-plugin-registry = { path = "../../domains/plugin-registry" }
-domain-sandbox = { path = "../../domains/sandbox" }
 platform-cache = { path = "../../platform/cache" }
 platform-telemetry = { path = "../../platform/telemetry" }
 plugin-lang-rust = { path = "../../plugins/lang-rust" }
@@ -31,6 +30,7 @@ plugin-rule-topology = { path = "../../plugins/rule-topology" }
 plugin-rule-dag-purity = { path = "../../plugins/rule-dag-purity" }
 plugin-ctx-bpe = { path = "../../plugins/ctx-bpe" }
 plugin-sync-harnesses = { path = "../../plugins/sync-harnesses" }
+plugin-codegen-idl = { path = "../../plugins/codegen-idl" }
 blake3.workspace = true
 clap.workspace = true
 serde_yml.workspace = true

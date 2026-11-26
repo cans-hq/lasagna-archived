@@ -40,6 +40,19 @@
 (function_declaration
   name: (identifier) @flow_fn
   body: (statement_block (binary_expression operator: "+") @flow_math))
+; arithmetic inside lexical declarations, returns and nested block tails
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (lexical_declaration (variable_declarator value: (binary_expression) @flow_math))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (return_statement (binary_expression) @flow_math)))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (if_statement consequence: (statement_block (binary_expression) @flow_math))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (for_statement body: (statement_block (binary_expression) @flow_math))))
 (function_declaration
   name: (identifier) @flow_fn
   body: (statement_block (binary_expression operator: "-") @flow_math))
@@ -54,9 +67,13 @@
   body: (statement_block (binary_expression operator: "%") @flow_math))
 
 ; @lasagna-query loop_io
-(for_statement body: (statement_block (expression_statement (call_expression function: (member_expression object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
-(for_statement body: (statement_block (expression_statement (call_expression function: (member_expression object: (member_expression object: (this) property: (property_identifier) @loop_recv (#eq? @loop_recv "ports"))) @loop_io)))))
-(while_statement body: (statement_block (expression_statement (call_expression function: (member_expression object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+; any member call inside a loop body — not just the hardcoded `ports`
+(for_statement body: (statement_block (expression_statement (call_expression function: (member_expression) @loop_recv) @loop_io)))
+(while_statement body: (statement_block (expression_statement (call_expression function: (member_expression) @loop_recv) @loop_io)))
+(for_statement body: (statement_block (lexical_declaration (variable_declarator value: (call_expression function: (member_expression) @loop_recv)) @loop_io)))
+(while_statement body: (statement_block (lexical_declaration (variable_declarator value: (call_expression function: (member_expression) @loop_recv)) @loop_io)))
+(for_statement body: (statement_block (return_statement (call_expression function: (member_expression) @loop_recv) @loop_io)))
+(while_statement body: (statement_block (return_statement (call_expression function: (member_expression) @loop_recv) @loop_io)))
 (call_expression
   function: (member_expression
     object: (call_expression

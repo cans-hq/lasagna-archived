@@ -10,15 +10,15 @@ use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
 
 const EXIT_LANG: u8 = 5;
 
-fn base_env() -> BTreeMap<String, String> {
+pub(super) fn base_env() -> BTreeMap<String, String> {
     BTreeMap::from([("CI".to_string(), "1".to_string())])
 }
 
-fn is_python(unit: &UnitState) -> bool {
+pub(super) fn is_python(unit: &UnitState) -> bool {
     unit.manifest.language == "python"
 }
 
-fn phase_rank(id: &PhaseId) -> u32 {
+pub(super) fn phase_rank(id: &PhaseId) -> u32 {
     u32::from(id.rank_or_zero())
 }
 
@@ -81,7 +81,7 @@ pub fn pytest_unit_test_spec(unit: &UnitState, globs: &[String]) -> Option<Compi
     })
 }
 
-fn tier_filter(glob: &str) -> Option<String> {
+pub(super) fn tier_filter(glob: &str) -> Option<String> {
     let tier = glob.strip_prefix("*.").and_then(|g| g.strip_suffix(".*"))?;
     if tier.is_empty() || tier.contains('*') || tier.contains('.') || tier.contains('/') {
         return None;
@@ -89,12 +89,12 @@ fn tier_filter(glob: &str) -> Option<String> {
     Some(tier.to_string())
 }
 
-fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
+pub(super) fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
     module.domain.as_ref() == Some(&unit.manifest.id)
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
 
-fn semantic_diag(
+pub(super) fn semantic_diag(
     rule_id: &str,
     severity: Severity,
     unit: &UnitState,
@@ -122,67 +122,21 @@ fn semantic_diag(
     }
 }
 
-fn unpinned_dependency_gate(
-    input: &SemanticEvalInput<'_>,
+#[allow(clippy::too_many_arguments)]
+pub(super) fn semantic_diag_exit(
+    rule_id: &str,
+    severity: Severity,
+    exit: u8,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
-) -> Vec<Diagnostic> {
-    if rank < 4 {
-        return Vec::new();
-    }
-    let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n == "pyproject.toml") else {
-        return Vec::new();
-    };
-    let mut diags = Vec::new();
-    // Only dependency tables carry version pins: `name = "pkg"` inside
-    // [project] metadata is not a dependency and must not be flagged.
-    let mut in_dep_section = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            let section = trimmed.trim_matches(|c| c == '[' || c == ']');
-            in_dep_section = matches!(
-                section,
-                "project.dependencies"
-                    | "project.optional-dependencies"
-                    | "tool.poetry.dependencies"
-                    | "dependencies"
-                    | "dev-dependencies"
-            );
-            continue;
-        }
-        if !in_dep_section {
-            continue;
-        }
-        let Some((name, rest)) = trimmed.split_once('=') else { continue };
-        let rest = rest.trim().trim_start_matches('[');
-        let Some(spec) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) else {
-            continue;
-        };
-        let floating = spec.is_empty()
-            || spec == "*"
-            || spec.starts_with('^')
-            || spec.starts_with(">=")
-            || spec.starts_with('~')
-            || spec.starts_with('>');
-        if !floating {
-            continue;
-        }
-        let mut diag = semantic_diag(
-            "rule-dag-purity/require-pinned-dependencies",
-            Severity::Error,
-            unit,
-            phase,
-            &unit.root_dir.join("pyproject.toml"),
-            None,
-            format!("UNPINNED_DEPENDENCY_ERROR: `{}` pinned as `{}`", name.trim(), spec),
-            "pin the exact version (==x.y.z)",
-        );
-        diag.exit_code = 1;
-        diags.push(diag);
-    }
-    diags
+    file: &PathBuf,
+    span: Option<LineColSpan>,
+    message: String,
+    hint: &str,
+) -> Diagnostic {
+    let mut diag = semantic_diag(rule_id, severity, unit, phase, file, span, message, hint);
+    diag.exit_code = exit;
+    diag
 }
 
 pub fn eval_python_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
@@ -190,7 +144,6 @@ pub fn eval_python_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let phase = &input.target_phase;
     let rank = phase_rank(phase);
     let mut diags: Vec<Diagnostic> = Vec::new();
-    diags.extend(unpinned_dependency_gate(input, unit, phase, rank));
 
     for module in input.modules {
         if !module_in_unit(module, unit) {
@@ -236,6 +189,10 @@ pub fn eval_python_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
             }
         }
     }
+
+    diags.extend(super::dep_gates::unused_dependency_gate(input, unit, phase, rank));
+    diags.extend(super::dep_gates::unpinned_dependency_gate(input, unit, phase, rank));
+    diags.extend(super::dep_gates::stale_feature_flag_gate(input, unit, phase, rank));
 
     diags
 }

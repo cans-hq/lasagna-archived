@@ -613,7 +613,6 @@ pub fn lifecycle_describe_config(snap: &WorkspaceSnapshot) -> serde_json::Value 
 }
 pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let offline_enforced = snap.config.plugins.remote.enforce_offline_runtime;
     for (preset_id, preset) in &snap.locked_presets {
         if preset.sha256 == [0u8; 32] || preset.id.is_empty() {
             diags.push(diagnostic(
@@ -637,39 +636,6 @@ pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
                 PathBuf::from("lasagna.lock"),
                 format!("locked plugin `{plugin_id}` carries an all-zero sha256 pin"),
                 "run `lasagna plugin fetch --frozen` to restore offline pins",
-            ));
-        }
-        let remote_source = !matches!(
-            plugin.source,
-            kernel_ir::idl::workspace::SourceUri::Local { .. }
-        );
-        if offline_enforced && remote_source && plugin.platform_binaries.is_none() {
-            diags.push(diagnostic(
-                "pipeline/frozen-lockfile-parity",
-                Severity::Error,
-                7,
-                PipelineLayer::L0,
-                PathBuf::from("lasagna.lock"),
-                format!(
-                    "remote plugin `{plugin_id}` has no platform_binaries for offline execution"
-                ),
-                "run `lasagna plugin fetch --frozen` to vendor platform binaries",
-            ));
-        }
-    }
-    for external in &snap.config.plugins.external_enabled {
-        if !snap.locked_plugins.contains_key(&external.id) {
-            diags.push(diagnostic(
-                "pipeline/frozen-lockfile-parity",
-                Severity::Error,
-                7,
-                PipelineLayer::L0,
-                PathBuf::from("lasagna.lock"),
-                format!(
-                    "external plugin `{}` is enabled but missing from the lockfile",
-                    external.id
-                ),
-                "run `lasagna plugin add` or `lasagna plugin fetch --frozen`",
             ));
         }
     }
@@ -705,6 +671,22 @@ pub fn build_token_budget_diagnostics(
 ) -> Vec<Diagnostic> {
     let caps = &snap.config.token_budget.caps;
     let warn_threshold = snap.config.token_budget.warn_threshold;
+    let lang_multiplier = |ext: &str| -> f64 {
+        let plugin_id = match ext {
+            "rs" => "lang-rust",
+            "ts" | "tsx" => "lang-typescript",
+            "go" => "lang-go",
+            "py" => "lang-python",
+            _ => return 1.0,
+        };
+        snap.config
+            .plugin_configs
+            .get(plugin_id)
+            .and_then(|cfg| cfg.get("token_multiplier"))
+            .and_then(serde_json::Value::as_f64)
+            .filter(|m| *m >= 0.1)
+            .unwrap_or(1.0)
+    };
     let mut diags = Vec::new();
     let mut unit_totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for module in modules {
@@ -718,7 +700,14 @@ pub fn build_token_budget_diagnostics(
             .and_then(|(_, unit_state)| unit_state.manifest.token_budget.as_ref())
             .and_then(|budget| budget.per_file)
             .filter(|cap| *cap != 0);
-        let cap = override_cap.unwrap_or(caps.per_file);
+        let multiplier = module
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(lang_multiplier)
+            .unwrap_or(1.0);
+        let base_cap = override_cap.unwrap_or(caps.per_file);
+        let cap = ((base_cap as f64) * multiplier).floor().max(1.0) as u32;
         if cap == 0 {
             continue;
         }

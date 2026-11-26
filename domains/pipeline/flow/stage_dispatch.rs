@@ -18,6 +18,11 @@ use crate::flow::run_check::{PipelineError, PipelinePorts};
 pub fn collect_grammars(hooks: &HookBundle<'_>) -> Vec<LanguageGrammar> {
     hooks.languages.iter().map(|l| l.grammar()).collect()
 }
+/// Flow re-export of the core unit-scope spec builder (apps may not reach
+/// into `core/` directly; only `flow` and `adapters` are public).
+pub fn unit_specs_of(snap: &WorkspaceSnapshot) -> Vec<kernel_ir::idl::telemetry::UnitScopeSpec> {
+    unit_scope_specs(snap)
+}
 
 fn language_index<'a>(hooks: &'a HookBundle<'a>) -> BTreeMap<String, &'a dyn LanguagePlugin> {
     hooks.languages.iter().map(|l| (l.grammar().language_id, *l)).collect()

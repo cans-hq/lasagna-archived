@@ -60,6 +60,14 @@ fn in_scope(module: &ParsedModule, slice: &ContextSlice) -> bool {
     (in_focus(module, slice) || is_contract_module(module)) && layer_matches(module, slice)
 }
 
+fn is_tests_module(module: &ParsedModule) -> bool {
+    module.layer == Some(kernel_ir::idl::workspace::LayerKind::Tests)
+        || module
+            .path
+            .components()
+            .any(|c| c.as_os_str() == "tests")
+}
+
 fn referenced_crates(slice: &ContextSlice) -> BTreeSet<String> {
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for module in &slice.modules {
@@ -378,7 +386,20 @@ fn contract_state_entry(contract: &ContractState, text: &str, tokens: u32) -> En
     }
 }
 
-pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, PluginErr> {
+const SNIPPET_CHAR_CAP: usize = 4096;
+
+fn truncate_snippet(text: &str) -> String {
+    if text.chars().count() <= SNIPPET_CHAR_CAP {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(SNIPPET_CHAR_CAP).collect();
+    format!("{cut}\n… [snippet truncated at {SNIPPET_CHAR_CAP} chars]")
+}
+
+pub fn pack_context_slice(
+    slice: &ContextSlice,
+    sources: &std::collections::BTreeMap<PathBuf, String>,
+) -> Result<ContextPackReport, PluginErr> {
     if slice.modules.is_empty() && slice.contracts.is_empty() {
         return Err(PluginErr {
             code: "EMPTY_CONTEXT_SLICE".to_string(),
@@ -450,8 +471,18 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         entries.push(contract_state_entry(contract, &text, tokens));
     }
 
+    // Test-tier sources only ride context slices once the unit reached P4
+    // (below that the test surface is not contractual context).
+    let tests_allowed = phase_rank(&phase) >= 4;
     let mut module_rows: Vec<(&ParsedModule, bool)> = Vec::new();
     for module in &slice.modules {
+        if !tests_allowed && is_tests_module(module) {
+            excluded.push(format!(
+                "{} (tests tier requires phase >= P4)",
+                module.path.display()
+            ));
+            continue;
+        }
         if !layer_matches(module, slice) {
             excluded.push(module.path.display().to_string());
             continue;
@@ -483,9 +514,11 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
             let tokens = count_bpe_tokens(tokenizer, &text);
             ("sigs".to_string(), tokens, (!text.is_empty()).then_some(text))
         } else if slice.tier == ContextTier::Used && contract_row {
-            ("used".to_string(), module.bpe_tokens, None)
+            let body = sources.get(&module.path).map(|text| truncate_snippet(text));
+            ("used".to_string(), module.bpe_tokens, body)
         } else {
-            (tier_label.clone(), module.bpe_tokens, None)
+            let body = sources.get(&module.path).map(|text| truncate_snippet(text));
+            (tier_label.clone(), module.bpe_tokens, body)
         };
         entries.push(Entry {
             rank: if contract_row { 0 } else { 1 },

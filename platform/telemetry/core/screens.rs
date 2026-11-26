@@ -1966,7 +1966,7 @@ pub fn render_codegen_screen(r: &CodegenReport) -> String {
     lines.push(String::new());
 
     lines.push(format!(
-        "CODEGEN PARITY & SANDBOX VIOLATIONS (EXIT {} · {} FAILURES)",
+        "CODEGEN PARITY VIOLATIONS (EXIT {} · {} FAILURES)",
         r.exit_code,
         r.violations.len()
     ));
@@ -2176,23 +2176,22 @@ pub fn render_plugin_doctor_screen(r: &PluginDoctorReport) -> String {
     lines.push(rule_line());
     lines.push(format!(" {header}"));
     lines.push(format!(
-        " sandbox: stdio_timeout={}ms · env_scrub={} vars · trace: {}",
-        group_thousands(r.stdio_timeout_ms),
-        r.env_scrub_count,
+        " offline pins: {} rows · trace: {}",
+        group_thousands(r.rows.len() as u64),
         trace_short(&r.trace_id)
     ));
     lines.push(rule_line());
     lines.push(String::new());
 
     let presets = r.rows.iter().filter(|row| row.runtime == "preset").count();
-    let external = r.rows.len() - presets;
+    let builtins = r.rows.len() - presets;
     let census = if presets > 0 {
-        format!("{external} external + {presets} preset")
+        format!("{builtins} builtin + {presets} preset")
     } else {
-        format!("{external} rows")
+        format!("{builtins} rows")
     };
     lines.push(format!(
-        "LOCKFILE & SANDBOX HEALTH ({census} · {failed} FAILED)"
+        "LOCKFILE & PINNED-ARTIFACT HEALTH ({census} · {failed} FAILED)"
     ));
     lines.push(format!(
         "  {:<18}{:<9}{:<9}{}",

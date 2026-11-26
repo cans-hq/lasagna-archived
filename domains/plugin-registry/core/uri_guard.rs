@@ -3,20 +3,9 @@
 use std::path::{Component, PathBuf};
 
 use kernel_ir::idl::config::PluginsConfig;
-use kernel_ir::idl::lifecycle::CapabilitySpec;
-use kernel_ir::idl::workspace::{
-    LockfileManifest, LockfilePluginEntry, PlatformTriple, PluginHookKind, PluginIndex, SourceUri,
-};
+use kernel_ir::idl::workspace::{LockfileManifest, PluginIndex, SourceUri};
 
 use super::abi_verifier::{decode_hex, hex_encode};
-
-fn inside_codegen_lane(pattern: &str) -> bool {
-    let segs: Vec<&str> = pattern.split('/').collect();
-    segs.first() == Some(&"contracts")
-        && segs.len() >= 4
-        && matches!(segs.get(2), Some(&"idl") | Some(&"gen"))
-        && segs[1] != "*tests*"
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegistryFault {
@@ -26,8 +15,6 @@ pub(crate) enum RegistryFault {
     AbiMajorMismatch { expected: String, actual: String },
     ReservedVerbShadowed(String),
     OfflineNetworkForbidden,
-    CapabilityDenied(String),
-    MissingPlatformBinary { plugin_id: String, triple: PlatformTriple },
     IoFault(String),
 }
 
@@ -202,179 +189,14 @@ pub(crate) fn canonical_uri_text(uri: &SourceUri) -> String {
     }
 }
 
-pub(crate) fn host_platform_triple() -> PlatformTriple {
-    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        PlatformTriple::Aarch64UnknownLinuxGnu
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "musl")) {
-        PlatformTriple::X86_64UnknownLinuxMusl
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        PlatformTriple::X86_64UnknownLinuxGnu
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        PlatformTriple::Aarch64AppleDarwin
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        PlatformTriple::X86_64AppleDarwin
-    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        PlatformTriple::X86_64PcWindowsMsvc
-    } else {
-        PlatformTriple::X86_64UnknownLinuxGnu
-    }
-}
-
-pub(crate) fn resolve_plugin_binary_uri(
-    id: &str,
-    entry: &LockfilePluginEntry,
-    triple: PlatformTriple,
-) -> Result<SourceUri, RegistryFault> {
-    match entry.platform_binaries.as_ref().and_then(|bins| bins.get(&triple)) {
-        Some(url) => parse_immutable_uri(url),
-        None => {
-            if entry.platform_binaries.is_some() {
-                Err(RegistryFault::MissingPlatformBinary {
-                    plugin_id: id.to_string(),
-                    triple,
-                })
-            } else {
-                parse_immutable_uri(&entry.source)
-            }
-        }
-    }
-}
-
-pub(crate) fn expected_plugin_sha256(entry: &LockfilePluginEntry, triple: PlatformTriple) -> String {
-    let Some(url) = entry.platform_binaries.as_ref().and_then(|bins| bins.get(&triple)) else {
-        return entry.sha256.clone();
-    };
-    match url.split("#sha256:").nth(1) {
-        Some(hex) if !hex.is_empty() => hex.to_string(),
-        _ => entry.sha256.clone(),
-    }
-}
-
-fn is_workspace_glob(pattern: &str) -> bool {
-    !pattern.is_empty()
-        && !pattern.starts_with('/')
-        && !pattern.starts_with('\\')
-        && !pattern.contains(':')
-        && !pattern.split(['/', '\\']).any(|segment| segment == "..")
-}
-
-fn is_program_name(program: &str) -> bool {
-    !program.is_empty() && !program.contains(['/', '\\', ':'])
-}
-
-pub(crate) fn validate_entry_capabilities(
-    hooks: &[PluginHookKind],
-    caps: &CapabilitySpec,
-) -> Result<(), RegistryFault> {
-    let denied = |detail: String| Err(RegistryFault::CapabilityDenied(detail));
-    if hooks.is_empty()
-        && (!caps.fs_read.is_empty() || !caps.fs_write.is_empty() || !caps.exec.is_empty() || caps.net)
-    {
-        return denied("no hooks declared; default-deny forbids every capability".to_string());
-    }
-    for pattern in caps.fs_read.iter().chain(caps.fs_write.iter()) {
-        if !is_workspace_glob(pattern) {
-            return denied(format!("path pattern `{pattern}` is not workspace-relative"));
-        }
-    }
-    for hook in hooks {
-        let fs_write_denied = !matches!(
-            hook,
-            PluginHookKind::CodegenPlugin | PluginHookKind::SyncPlugin | PluginHookKind::CommandPlugin
-        );
-        if fs_write_denied && !caps.fs_write.is_empty() {
-            return denied(format!("fs_write is denied for `{hook:?}` plugins"));
-        }
-        if matches!(hook, PluginHookKind::CodegenPlugin) {
-            for pattern in caps.fs_read.iter().chain(caps.fs_write.iter()) {
-                if !inside_codegen_lane(pattern) {
-                    return denied(format!(
-                        "codegen plugins may only touch `contracts/*/idl/**` and `contracts/*/gen/**`, got `{pattern}`"
-                    ));
-                }
-            }
-        } else {
-            for pattern in &caps.fs_write {
-                if pattern == "**" {
-                    return denied(format!("fs_write `[\"**\"]` is denied for `{hook:?}` plugins"));
-                }
-            }
-        }
-        let exec_denied = matches!(hook, PluginHookKind::RulePlugin | PluginHookKind::ContextPlugin);
-        if exec_denied && !caps.exec.is_empty() {
-            return denied(format!("exec is denied for `{hook:?}` plugins"));
-        }
-    }
-    for program in &caps.exec {
-        if !is_program_name(program) {
-            return denied(format!(
-                "exec entry `{program}` must be a declared program name, not a path"
-            ));
-        }
-    }
-    let net_opt_in = hooks
-        .iter()
-        .all(|hook| matches!(hook, PluginHookKind::SyncPlugin | PluginHookKind::CommandPlugin));
-    if caps.net && !net_opt_in {
-        return denied(
-            "net requires explicit opt-in (sync-*/cmd-* only); verification pipelines run offline"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
-fn parse_hook_kind(name: &str) -> Option<PluginHookKind> {
-    match name {
-        "LanguagePlugin" => Some(PluginHookKind::LanguagePlugin),
-        "RulePlugin" => Some(PluginHookKind::RulePlugin),
-        "LifecyclePlugin" => Some(PluginHookKind::LifecyclePlugin),
-        "ContextPlugin" => Some(PluginHookKind::ContextPlugin),
-        "SyncPlugin" => Some(PluginHookKind::SyncPlugin),
-        "CodegenPlugin" => Some(PluginHookKind::CodegenPlugin),
-        "CommandPlugin" => Some(PluginHookKind::CommandPlugin),
-        _ => None,
-    }
-}
-
 pub(crate) fn reconcile_external_plugins(
     cfg: &PluginsConfig,
     lock: &LockfileManifest,
     index: &PluginIndex,
 ) -> Result<(), RegistryFault> {
-    for ext in &cfg.external_enabled {
-        let Some(entry) = lock.plugins.get(&ext.id) else {
-            return Err(RegistryFault::FloatingSourceRejected(format!(
-                "plugin `{}` is enabled in lasagna.yaml but not pinned in lasagna.lock",
-                ext.id
-            )));
-        };
-        let pinned_runtime = entry.runtime.as_deref().unwrap_or("stdio");
-        if !pinned_runtime.eq_ignore_ascii_case(&ext.runtime) {
-            return Err(RegistryFault::IoFault(format!(
-                "plugin `{}` runtime mismatch: lasagna.lock pins `{pinned_runtime}`, lasagna.yaml enables `{}`",
-                ext.id, ext.runtime
-            )));
-        }
-        for hook in &ext.hooks {
-            let Some(kind) = parse_hook_kind(hook) else {
-                return Err(RegistryFault::IoFault(format!(
-                    "plugin `{}` declares unknown hook kind `{hook}`",
-                    ext.id
-                )));
-            };
-            if !entry.hooks.contains(&kind) {
-                return Err(RegistryFault::CapabilityDenied(format!(
-                    "plugin `{}` enables hook `{hook}` beyond the lasagna.lock pin",
-                    ext.id
-                )));
-            }
-        }
-        validate_entry_capabilities(&entry.hooks, &entry.capabilities)?;
-    }
+    let _ = lock;
     for command in &index.commands {
-        let enabled = cfg.external_enabled.iter().any(|ext| ext.id == command.plugin_id)
-            || cfg.builtin_enabled.iter().any(|id| *id == command.plugin_id);
+        let enabled = cfg.builtin_enabled.iter().any(|id| *id == command.plugin_id);
         if !enabled {
             return Err(RegistryFault::IoFault(format!(
                 "indexed command `{}` routes to non-enabled plugin `{}`",

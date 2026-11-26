@@ -1,5 +1,5 @@
 use kernel_ir::idl::lifecycle::{
-    ApprovalPolicy, CapabilitySpec, CiPhasePlan, ConfiguredRule, LifecycleSchema, MountPolicy,
+    ApprovalPolicy, CiPhasePlan, ConfiguredRule, LifecycleSchema, MountPolicy,
     PhaseId, PhaseSpec, QuarantineSpec, RuleId, WriteAccess, WriteRule,
 };
 use kernel_ir::idl::module_ir::{
@@ -93,23 +93,6 @@ fn quarantine_roundtrips_min_upstream_phase() {
     let back = roundtrip(&q);
     assert_eq!(back.min_upstream_phase, Some(PhaseId("P3".into())));
     assert!(!back.allow_fake_fallback);
-}
-#[test]
-fn capability_spec_roundtrips_default_deny_surface() {
-    let caps = CapabilitySpec {
-        fs_read: vec!["contracts/kernel-ir/**".into()],
-        fs_write: vec![],
-        exec: vec![],
-        net: false,
-    };
-    let back = roundtrip(&caps);
-    assert!(back.fs_write.is_empty());
-    assert!(!back.net);
-    let doc = serde_json::to_value(&caps).expect("serialize");
-    assert!(
-        doc.get("net").is_some(),
-        "net flag must serialize (default-deny evidence)"
-    );
 }
 fn parsed_module(path: &str) -> ParsedModule {
     ParsedModule {

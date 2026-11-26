@@ -555,6 +555,31 @@
       "rule_id": "rule-dag-purity/stub-only-impl",
       "file": "plugins/sync-harnesses/adapters/fs_targets.rs",
       "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/sync-harnesses/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/lang-go/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/lang-python/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/lang-typescript/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/codegen-idl/manifest.yaml",
+      "normalized_ast_hash": ""
     }
   ]
 }

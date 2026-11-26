@@ -41,9 +41,9 @@ pub struct LanguageGrammar {
     pub queries_scm: BTreeMap<String, String>,
 }
 
-pub const CANONICAL_QUERY_KEYS: [&str; 11] = [
+pub const CANONICAL_QUERY_KEYS: [&str; 12] = [
     "exports", "imports", "stubs", "sql_tables", "tests", "purity",
-    "flow_math", "loop_io", "primitives", "slop", "stems",
+    "flow_math", "loop_io", "primitives", "slop", "stems", "erasure",
 ];
 
 pub const SCM_SECTION_PREFIX: &str = "; @lasagna-query ";
@@ -252,6 +252,10 @@ pub struct ContextSlice {
     pub config: ResolvedGlobalConfig,
     pub modules: Vec<ParsedModule>,
     pub contracts: Vec<ContractState>,
+    /// Repo root for resolving relative module paths when the flow layer
+    /// loads real source content (Full/Used tiers). Additive ABI field.
+    #[serde(default)]
+    pub root: PathBuf,
 }
 
 pub trait ContextPlugin: Send + Sync {

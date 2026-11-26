@@ -15,7 +15,6 @@
       "unchecked_demotion_wipe",
       "locked_contract_bypass",
       "shell_redirection_escape",
-      "hostile_buggy_plugin",
       "floating_remote_dep",
       "legacy_strangler_bypass",
       "namespace_hijack",
@@ -38,8 +37,7 @@
     },
     "ban_sleep_polling": {
       "paths": ["contracts/*/tests/**", "domains/*/tests/**", "plugins/*/tests/**", "apps/*/tests/**"],
-      "except": ["sandbox_timeout"],
-      "forbidden_patterns": ["std::thread::sleep", "tokio::time::sleep"]
+            "forbidden_patterns": ["std::thread::sleep", "tokio::time::sleep"]
     },
     "ban_tautology_assertions": ["assert!(true)", "assert_eq!(1, 1)", "expect(true).toBe(true)"],
     "min_assertions_per_test_fn": 1

@@ -174,7 +174,6 @@ fn lifecycle_plugin_config_pins_boot_slice_plugin() {
             "{id} must be builtin-enabled"
         );
     }
-    assert!(cfg.plugins.external_enabled.is_empty());
     assert!(cfg.plugins.remote.enforce_offline_runtime);
     assert!(cfg.plugins.remote.require_immutable_rev);
 }

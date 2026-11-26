@@ -343,29 +343,12 @@ pub struct RemotePluginsConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SandboxConfig {
-    pub stdio_process_timeout_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExternalPluginConfig {
-    pub id: String,
-    pub runtime: String,
-    pub hooks: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PluginsConfig {
     pub lockfile: PathBuf,
     pub index_cache: PathBuf,
     pub remote: RemotePluginsConfig,
-    pub sandbox: SandboxConfig,
     #[serde(default)]
     pub builtin_enabled: Vec<String>,
-    #[serde(default)]
-    pub external_enabled: Vec<ExternalPluginConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
