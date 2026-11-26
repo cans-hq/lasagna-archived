@@ -8,7 +8,7 @@ use super::lifecycle::{
     QuarantineSpec, WriteRule,
 };
 use super::telemetry::Severity;
-use super::workspace::{ContractTopologyMode, LayoutOverride, LayerKind, UnitKind};
+use super::workspace::{ContractTopologyMode, LayerKind, LayoutOverride, UnitKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

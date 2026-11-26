@@ -15,9 +15,7 @@ pub fn render_sarif_2_1_0(
     let rules: Vec<Value> = rule_ids
         .iter()
         .map(|id| {
-            let first = all_diagnostics
-                .iter()
-                .find(|d| d.rule_id.as_str() == *id);
+            let first = all_diagnostics.iter().find(|d| d.rule_id.as_str() == *id);
             let short = first.map(|d| d.message.clone()).unwrap_or_default();
             let help = first.map(|d| d.agent_fix_hint.clone()).unwrap_or_default();
             json!({
@@ -39,10 +37,7 @@ pub fn render_sarif_2_1_0(
         .collect();
     let mut driver = Map::new();
     driver.insert("name".to_string(), json!("lasagna"));
-    driver.insert(
-        "version".to_string(),
-        json!(env!("CARGO_PKG_VERSION")),
-    );
+    driver.insert("version".to_string(), json!(env!("CARGO_PKG_VERSION")));
     driver.insert("rules".to_string(), Value::Array(rules));
     let mut tool = Map::new();
     tool.insert("driver".to_string(), Value::Object(driver));
@@ -89,7 +84,10 @@ fn sarif_result(d: &Diagnostic) -> Value {
         );
     }
     let mut properties = Map::new();
-    properties.insert("pipelineLayer".to_string(), json!(layer_label(d.pipeline_layer)));
+    properties.insert(
+        "pipelineLayer".to_string(),
+        json!(layer_label(d.pipeline_layer)),
+    );
     properties.insert("exitCode".to_string(), json!(d.exit_code));
     if let Some(unit) = &d.unit {
         properties.insert("unit".to_string(), json!(unit));

@@ -3,23 +3,26 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::reports::ScreenPayload;
 use kernel_ir::idl::config::ReportFormat;
-use kernel_ir::idl::telemetry::{CheckStateFooter, CheckOptions, ExecutionScope, ScreenId};
+use kernel_ir::idl::telemetry::{CheckStateFooter, CheckOptions, Diagnostic, ExecutionScope, ScreenId};
 use kernel_ir::idl::workspace::{
     ContractId, ContractState, ControlFiles, DomainId, DomainManifest, LayerKind, LayoutOverride,
     LockfileManifest, SourceUri, TopologyLayout, UnitId, UnitKind, UnitState, WorkspaceSnapshot,
 };
 use plugin_abi::idl::hooks::{
     ContextPlugin, ContextSlice, ContextTier, ContractDiffHook, DemoteMode, DemoteOpts,
-    HookBundle, LifecyclePlugin, PromoteOpts, SyncPlugin,
+    HookBundle, LifecyclePlugin, PromoteOpts, SyncPlugin, DemotionPlan, TransitionPlan,
 };
 use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
 use domain_containment::flow::guard_scope::ContainmentPorts;
-use domain_containment::flow::transition::{execute_demote, execute_promote, execute_promote_wave};
+use domain_containment::flow::transition::{
+    execute_demote, execute_promote, execute_promote_wave, PromoteOutcome,
+};
 use domain_containment::ContainmentScopeHook;
 use domain_pipeline::adapters::fs_workspace::{
     FsWorkspaceReader, FsWorkspaceWriter, OsDelegateRunner, RayonTreeSitterPool,
@@ -54,6 +57,7 @@ fn state_footer_line(exit_code: u8) -> String {
         status: JsonlTelemetrySink::footer_status_for_exit_code(exit_code),
         token_count: 0,
         next_actions: Vec::new(),
+        status_label: None,
     };
     JsonlTelemetrySink::render_footer(&footer)
 }
@@ -656,10 +660,18 @@ fn containment_exit(err: domain_containment::flow::guard_scope::ContainmentError
 }
 #[allow(clippy::too_many_arguments)]
 pub fn run_promote_command(
-    root: &Path, unit_id: Option<&str>, phase: Option<&str>, wave: Option<&str>, dry_run: bool,
-    sign: bool, sig: Option<&str>, cli_format: Option<&str>, output_path: Option<&str>,
+    root: &Path,
+    unit_id: Option<&str>,
+    phase: Option<&str>,
+    wave: Option<&str>,
+    dry_run: bool,
+    sign: bool,
+    sig: Option<&str>,
+    cli_format: Option<&str>,
+    output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let started = Instant::now();
     let (cfg, mut snap) = match prepare(root) {
         Ok(pair) => pair,
         Err(err) => return die(EXIT_USAGE, &err),
@@ -668,7 +680,10 @@ pub fn run_promote_command(
         return die(EXIT_LIFECYCLE, &err);
     }
     let Some(phase_raw) = phase else {
-        return die(EXIT_USAGE, "promote requires a target phase (lasagna promote <unit> <phase>|--wave <phase>)");
+        return die(
+            EXIT_USAGE,
+            "promote requires a target phase (lasagna promote <unit> <phase>|--wave <phase>)",
+        );
     };
     let target = PhaseId(phase_raw.to_string());
     let lock_path = root.join(".lasagna/.lock");
@@ -678,62 +693,284 @@ pub fn run_promote_command(
     let signer = SshSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
-    let opts = PromoteOpts { wave: wave.map(|w| PhaseId(w.to_string())), dry_run };
-    let result = if wave.is_some() {
-        execute_promote_wave(
-            root, &lock_path, &target, &opts, sign, sig.map(Path::new), &lifecycle, &graph, &snap,
-            &ports, Some(&telemetry), None,
-        )
-        .map(|outcomes| {
-            outcomes
-                .first()
-                .map(|o| (o.plan.unit.clone(), o.plan.from_phase.clone(), o.plan.to_phase.clone(), o.plan.requires_signature))
-        })
-    } else {
-        let Some(unit_raw) = unit_id else {
-            return die(EXIT_USAGE, "promote requires <unit> or --wave <phase>");
-        };
-        let unit = match snap.units.get(&UnitId(unit_raw.to_string())) {
-            Some(unit) => unit,
-            None => return die(EXIT_USAGE, &format!("unknown unit `{unit_raw}`")),
-        };
-        execute_promote(
-            root, &lock_path, unit, &target, &opts, sign, sig.map(Path::new), &lifecycle, &graph,
-            &snap, &ports, Some(&telemetry), None,
-        )
-        .map(|outcome| {
-            Some((
-                outcome.plan.unit.clone(),
-                outcome.plan.from_phase.clone(),
-                outcome.plan.to_phase.clone(),
-                outcome.plan.requires_signature,
-            ))
-        })
+    let opts = PromoteOpts {
+        wave: wave.map(|w| PhaseId(w.to_string())),
+        dry_run,
     };
-    match result {
-        Ok(Some((unit, from, to, signed))) => {
-            let signature = if signed { " (signed approval satisfied)" } else { "" };
-            let body = format!(
-                "PROMOTE {}: {} -> {}{signature}{}\nnext: lasagna check --scope domain:{}",
-                unit.0, from.0, to.0,
-                if dry_run { " [dry-run]" } else { "" },
-                unit.0,
-            );
-            emit_transition_output(&cfg, body, "lasagna promote", cli_format, output_path, allow_out_of_scope)
+
+    enum Transition {
+        Done(PromoteOutcome),
+        Blocked(Box<TransitionPlan>, Vec<Diagnostic>, u8),
+        SignatureDenied(Box<TransitionPlan>, String),
+    }
+
+    let result: Result<Transition, domain_containment::flow::guard_scope::ContainmentError> =
+        if wave.is_some() {
+            execute_promote_wave(
+                root,
+                &lock_path,
+                &target,
+                &opts,
+                sign,
+                sig.map(Path::new),
+                &lifecycle,
+                &graph,
+                &snap,
+                &ports,
+                Some(&telemetry),
+                None,
+            )
+            .map(|mut outcomes| match outcomes.pop() {
+                Some(outcome) => Transition::Done(outcome),
+                None => Transition::Done(PromoteOutcome {
+                    plan: empty_promote_plan(&target),
+                    signer: None,
+                }),
+            })
+        } else {
+            let Some(unit_raw) = unit_id else {
+                return die(EXIT_USAGE, "promote requires <unit> or --wave <phase>");
+            };
+            let unit = match snap.units.get(&UnitId(unit_raw.to_string())) {
+                Some(unit) => unit,
+                None => return die(EXIT_USAGE, &format!("unknown unit `{unit_raw}`")),
+            };
+            execute_promote(
+                root,
+                &lock_path,
+                unit,
+                &target,
+                &opts,
+                sign,
+                sig.map(Path::new),
+                &lifecycle,
+                &graph,
+                &snap,
+                &ports,
+                Some(&telemetry),
+                None,
+            )
+            .map(Transition::Done)
+        };
+
+    let report = match result {
+        Ok(Transition::Done(outcome)) => promote_report(
+            &outcome.plan,
+            outcome.signer.as_deref(),
+            Vec::new(),
+            0,
+            started,
+        ),
+        Ok(Transition::Blocked(plan, blockers, exit_code)) => {
+            promote_report(&plan, None, blockers, exit_code, started)
         }
-        Ok(None) => die(EXIT_USAGE, "wave matched no promotable units"),
-        Err(err) => {
-            let (code, message) = containment_exit(err);
-            die(code, &message)
+        Ok(Transition::SignatureDenied(plan, reason)) => {
+            promote_signature_denied(&plan, &reason, started)
         }
+        Err(err) => match err {
+            domain_containment::flow::guard_scope::ContainmentError::PromoteGateBlocked {
+                plan,
+                blockers,
+                exit_code,
+            } => promote_report(&plan, None, blockers, exit_code, started),
+            domain_containment::flow::guard_scope::ContainmentError::PromoteSignatureDenied {
+                plan,
+                reason,
+            } => promote_signature_denied(&plan, &reason, started),
+            other => {
+                let (code, message) = containment_exit(other);
+                return die(code, &message);
+            }
+        },
+    };
+    let exit_code = report.exit_code;
+    let screen_id = if exit_code == 0 && !dry_run {
+        ScreenId::PromoteReceipt
+    } else {
+        ScreenId::PromotePlan
+    };
+    emit_screen_report(
+        &cfg,
+        ScreenPayload::Promote(&report),
+        "lasagna promote",
+        screen_id,
+        cli_format,
+        output_path,
+        allow_out_of_scope,
+        exit_code,
+    )
+}
+
+/// Placeholder plan for an empty wave (no promotable units).
+fn empty_promote_plan(target: &PhaseId) -> TransitionPlan {
+    TransitionPlan {
+        unit: UnitId(String::new()),
+        from_phase: PhaseId("P0".into()),
+        to_phase: target.clone(),
+        approval: kernel_ir::idl::lifecycle::ApprovalPolicy::Auto,
+        stages: Vec::new(),
+        test_globs: Vec::new(),
+        requires_signature: false,
+        gate_checks: Vec::new(),
+        e2e_passed: 0,
+        e2e_total: 0,
+        upstream_floor: None,
+        allow_fake_fallback: false,
+        mutability_shift: None,
+        ledger: Vec::new(),
     }
 }
+
+/// Assemble the promote screen report from a transition plan.
+fn promote_report(
+    plan: &TransitionPlan,
+    signer: Option<&str>,
+    blockers: Vec<Diagnostic>,
+    exit_code: u8,
+    started: Instant,
+) -> kernel_ir::idl::reports::PromoteReport {
+    let healthy = blockers.is_empty() && exit_code == 0;
+    let mut next_actions = Vec::new();
+    if healthy {
+        next_actions.push(next_action("check", &["lasagna", "check"]));
+    } else {
+        next_actions.push(next_action("ctx", &["lasagna", "ctx", &plan.unit.0]));
+        next_actions.push(next_action(
+            "check",
+            &["lasagna", "check", "--scope", &plan.unit.0],
+        ));
+    }
+    kernel_ir::idl::reports::PromoteReport {
+        trace_id: JsonlTelemetrySink::new_trace_id(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        unit: plan.unit.clone(),
+        from_phase: plan.from_phase.clone(),
+        to_phase: plan.to_phase.clone(),
+        dry_run: false,
+        strict: false,
+        approval: plan.approval,
+        signer: signer.map(str::to_string),
+        verifier_label: None,
+        e2e_passed: plan.e2e_passed,
+        e2e_total: plan.e2e_total,
+        upstream_floor: plan.upstream_floor.clone(),
+        allow_fake_fallback: plan.allow_fake_fallback,
+        test_globs: plan.test_globs.clone(),
+        layer_health: if healthy {
+            [kernel_ir::idl::telemetry::LayerStatus::Pass; 7]
+        } else {
+            [kernel_ir::idl::telemetry::LayerStatus::Fail; 7]
+        },
+        gates: plan.gate_checks.clone(),
+        blockers,
+        mutability_shift: plan.mutability_shift.clone(),
+        ledger: plan.ledger.clone(),
+        exit_code,
+        next_actions,
+    }
+}
+
+/// Signature-denied promote report (EXIT 2 with the crypto blocker).
+fn promote_signature_denied(
+    plan: &TransitionPlan,
+    reason: &str,
+    started: Instant,
+) -> kernel_ir::idl::reports::PromoteReport {
+    let blocker = Diagnostic {
+        rule_id: "MISSING_CRYPTO_SIGNATURE".to_string(),
+        severity: kernel_ir::idl::telemetry::Severity::Error,
+        domain: None,
+        file: PathBuf::from(format!("domains/{}/manifest.yaml", plan.unit.0)),
+        span: Some(kernel_ir::idl::module_ir::LineColSpan {
+            start_line: 1,
+            start_col: 1,
+            end_line: 1,
+            end_col: 1,
+        }),
+        message: reason.to_string(),
+        agent_fix_hint: format!(
+            "Pass `--sign` (FIDO2/SSH key) or `--sig <path>` matching `.lasagna/allowed_signers`."
+        ),
+        exit_code: 2,
+        pipeline_layer: kernel_ir::idl::telemetry::PipelineLayer::L6,
+        unit: Some(plan.unit.0.clone()),
+        phase: Some(plan.from_phase.clone()),
+        symbol: None,
+        snippet: None,
+        actions: Vec::new(),
+    };
+    let mut report = promote_report(plan, None, vec![blocker], 2, started);
+    report.next_actions = vec![next_action(
+        "promote",
+        &[
+            "lasagna",
+            "promote",
+            &plan.unit.0,
+            &plan.to_phase.0,
+            "--sign",
+        ],
+    )];
+    report
+}
+
+/// One backticked next action (screens grammar: `argv joined`).
+fn next_action(id: &str, argv: &[&str]) -> kernel_ir::idl::telemetry::AgentAction {
+    kernel_ir::idl::telemetry::AgentAction {
+        id: id.to_string(),
+        kind: kernel_ir::idl::telemetry::AgentActionKind::Inspect,
+        label: None,
+        safe_auto: true,
+        requires_approval: None,
+        argv: argv.iter().map(|s| s.to_string()).collect(),
+        mcp: None,
+    }
+}
+
+/// Render a report screen through the telemetry renderers and emit it.
+fn emit_screen_report(
+    cfg: &ResolvedGlobalConfig,
+    payload: ScreenPayload<'_>,
+    command: &str,
+    screen_id: ScreenId,
+    cli_format: Option<&str>,
+    output_path: Option<&str>,
+    allow_out_of_scope: bool,
+    exit_code: u8,
+) -> ExitCode {
+    let format = format_str(cfg, cli_format);
+    let rendered =
+        match JsonlTelemetrySink::render_screen_output(&payload, command, screen_id, &format) {
+            Ok(text) => text,
+            Err(err) => return die(EXIT_FAULT, &format!("render fault: {err:?}")),
+        };
+    if let Some(code) = write_report(
+        cfg,
+        &rendered,
+        output_path,
+        allow_out_of_scope,
+        output_path.is_some(),
+    ) {
+        return die(code, "report sink rejected the output target");
+    }
+    ExitCode::from(exit_code)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_demote_command(
-    root: &Path, unit_id: &str, phase: &str, reason: &str, soft: bool, cascade: bool, forced: bool,
-    sign: bool, sig: Option<&str>, cli_format: Option<&str>, output_path: Option<&str>,
+    root: &Path,
+    unit_id: &str,
+    phase: &str,
+    reason: &str,
+    soft: bool,
+    cascade: bool,
+    forced: bool,
+    sign: bool,
+    sig: Option<&str>,
+    cli_format: Option<&str>,
+    output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
+    let started = Instant::now();
     let (cfg, mut snap) = match prepare(root) {
         Ok(pair) => pair,
         Err(err) => return die(EXIT_USAGE, &err),
@@ -750,7 +987,9 @@ pub fn run_demote_command(
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let opts = DemoteOpts {
-        mode: DemoteMode::Soft { cascade: cascade || !soft },
+        mode: DemoteMode::Soft {
+            cascade: cascade || !soft,
+        },
         reason: reason.to_string(),
         forced,
     };
@@ -758,38 +997,148 @@ pub fn run_demote_command(
         Some(unit) => unit,
         None => return die(EXIT_USAGE, &format!("unknown unit `{unit_id}`")),
     };
-    match execute_demote(
-        root, &lock_path, unit, &target, &opts, sign, sig.map(Path::new), &lifecycle, &graph, &snap,
-        &ports, Some(&telemetry), None,
-    ) {
-        Ok(plan) => {
-            let body = format!(
-                "DEMOTE {}: {} -> {} (cascade: {} domains, reason: {reason})\nnext: lasagna check --scope domain:{}",
-                plan.unit.0, plan.from_phase.0, plan.to_phase.0, plan.cascaded_domains.len(), plan.unit.0
-            );
-            emit_transition_output(&cfg, body, "lasagna demote", cli_format, output_path, allow_out_of_scope)
-        }
-        Err(err) => {
-            let (code, message) = containment_exit(err);
-            die(code, &message)
-        }
-    }
-}
-fn emit_transition_output(
-    cfg: &ResolvedGlobalConfig, body: String, command: &str, cli_format: Option<&str>,
-    output_path: Option<&str>, allow_out_of_scope: bool,
-) -> ExitCode {
-    let format = format_str(cfg, cli_format);
-    let rendered = if format == "agent-json" {
-        serde_json::json!({ "command": command, "exit_code": 0, "summary": body }).to_string()
-    } else {
-        body
+    let result = execute_demote(
+        root,
+        &lock_path,
+        unit,
+        &target,
+        &opts,
+        sign,
+        sig.map(Path::new),
+        &lifecycle,
+        &graph,
+        &snap,
+        &ports,
+        Some(&telemetry),
+        None,
+    );
+    let report = match result {
+        Ok(plan) => demote_report(&plan, Vec::new(), 0, soft, cascade, reason, started),
+        Err(err) => match err {
+            domain_containment::flow::guard_scope::ContainmentError::DemoteGateBlocked {
+                plan,
+                blockers,
+                exit_code,
+            } => demote_report(&plan, blockers, exit_code, soft, cascade, reason, started),
+            domain_containment::flow::guard_scope::ContainmentError::DemoteSignatureDenied {
+                plan,
+                reason: why,
+            } => demote_signature_denied(&plan, &why, soft, cascade, reason, started),
+            other => {
+                let (code, message) = containment_exit(other);
+                return die(code, &message);
+            }
+        },
     };
-    if let Some(code) = write_report(cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
-        return die(code, "report sink rejected the output target");
-    }
-    ExitCode::from(0)
+    let exit_code = report.exit_code;
+    emit_screen_report(
+        &cfg,
+        ScreenPayload::Demote(&report),
+        "lasagna demote",
+        ScreenId::DemotePlan,
+        cli_format,
+        output_path,
+        allow_out_of_scope,
+        exit_code,
+    )
 }
+
+/// Assemble the demote screen report from a demotion plan.
+fn demote_report(
+    plan: &DemotionPlan,
+    blockers: Vec<Diagnostic>,
+    exit_code: u8,
+    soft: bool,
+    cascade: bool,
+    reason: &str,
+    started: Instant,
+) -> kernel_ir::idl::reports::DemoteReport {
+    let mut next_actions = Vec::new();
+    if exit_code == 0 {
+        next_actions.push(next_action(
+            "check",
+            &["lasagna", "check", "--scope", &plan.unit.0],
+        ));
+    } else {
+        let mut argv = vec![
+            "lasagna".to_string(),
+            "demote".to_string(),
+            plan.unit.0.clone(),
+            plan.to_phase.0.clone(),
+        ];
+        if soft {
+            argv.push("--soft".to_string());
+        }
+        if cascade {
+            argv.push("--cascade".to_string());
+        }
+        argv.push("--reason".to_string());
+        argv.push(reason.to_string());
+        argv.push("--sign".to_string());
+        next_actions.push(kernel_ir::idl::telemetry::AgentAction {
+            id: "demote".to_string(),
+            kind: kernel_ir::idl::telemetry::AgentActionKind::Demote,
+            label: None,
+            safe_auto: false,
+            requires_approval: None,
+            argv,
+            mcp: None,
+        });
+    }
+    kernel_ir::idl::reports::DemoteReport {
+        trace_id: JsonlTelemetrySink::new_trace_id(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        unit: plan.unit.clone(),
+        from_phase: plan.from_phase.clone(),
+        to_phase: plan.to_phase.clone(),
+        soft,
+        cascade,
+        denied: exit_code != 0,
+        approval_label: plan.approval_label.clone(),
+        impact_rows: plan.impact_rows.clone(),
+        blockers,
+        reason: reason.to_string(),
+        pre_restore_diff_hash: plan.pre_restore_diff_hash.clone(),
+        exit_code,
+        next_actions,
+    }
+}
+
+/// Signature-denied demote report (EXIT 2 with the crypto blocker).
+fn demote_signature_denied(
+    plan: &DemotionPlan,
+    why: &str,
+    soft: bool,
+    cascade: bool,
+    reason: &str,
+    started: Instant,
+) -> kernel_ir::idl::reports::DemoteReport {
+    let blocker = Diagnostic {
+        rule_id: "MISSING_CRYPTO_SIGNATURE".to_string(),
+        severity: kernel_ir::idl::telemetry::Severity::Error,
+        domain: None,
+        file: PathBuf::from(format!("domains/{}/manifest.yaml", plan.unit.0)),
+        span: Some(kernel_ir::idl::module_ir::LineColSpan {
+            start_line: 1,
+            start_col: 1,
+            end_line: 1,
+            end_col: 1,
+        }),
+        message: why.to_string(),
+        agent_fix_hint: "Re-run with `--sign` matching `.lasagna/allowed_signers`.".to_string(),
+        exit_code: 2,
+        pipeline_layer: kernel_ir::idl::telemetry::PipelineLayer::L6,
+        unit: Some(plan.unit.0.clone()),
+        phase: Some(plan.from_phase.clone()),
+        symbol: None,
+        snippet: None,
+        actions: Vec::new(),
+    };
+    demote_report(plan, vec![blocker], 2, soft, cascade, reason, started)
+}
+
+
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_sweep_command(
     root: &Path, scope: ExecutionScope, restore: Option<&str>, force: bool, reason: Option<&str>,

@@ -3,7 +3,7 @@
  gate: L1✗ L2✗ L3✗ L4✗ L5✗ L6✓ · approval: Signed · trace: 9f8a1d11
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-TRANSITION GATES (ledger: P3 ──▶ P4 · 11 blockers across 9 P4-hardening rules)
+TRANSITION GATES (ledger: P3 ──▶ P4 · 24 blockers across 9 P4-hardening rules)
   [✓] Current P3 Complete  : ledger@P3 passes current-phase gates (0 P3 errors)
   [✗] P4 Strict Layout     : 2 single-file `dir` layers (`StrictSingleFileDir`)
   [✗] P4 Dependency Lock   : 3 floating semver specs in `Cargo.toml` (`RequirePinnedDependencies`)

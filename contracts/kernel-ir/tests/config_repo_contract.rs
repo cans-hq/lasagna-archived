@@ -27,7 +27,10 @@ fn repo_config_declares_all_five_phases() {
         .map(|p: &PhaseId| p.0.clone())
         .collect();
     for phase in ["P0", "P1", "P2", "P3", "P4"] {
-        assert!(keys.contains(phase), "phase {phase} must be configured in lasagna.yaml");
+        assert!(
+            keys.contains(phase),
+            "phase {phase} must be configured in lasagna.yaml"
+        );
     }
     assert_eq!(cfg.lifecycle.plugin, "lifecycle-sdd");
     assert_eq!(cfg.lifecycle.preset, "local:builtin/sdd-5");
@@ -150,7 +153,10 @@ fn hard_control_locks_cover_lasagna_control_plane() {
         );
     }
     assert!(cfg.containment.negative_invariants.required);
-    assert_eq!(cfg.containment.negative_invariants.anchor, "Negative Invariants");
+    assert_eq!(
+        cfg.containment.negative_invariants.anchor,
+        "Negative Invariants"
+    );
 }
 #[test]
 fn lifecycle_plugin_config_pins_boot_slice_plugin() {
@@ -163,7 +169,10 @@ fn lifecycle_plugin_config_pins_boot_slice_plugin() {
         "rule-dag-purity",
         "ctx-bpe",
     ] {
-        assert!(builtin.iter().any(|b| b == id), "{id} must be builtin-enabled");
+        assert!(
+            builtin.iter().any(|b| b == id),
+            "{id} must be builtin-enabled"
+        );
     }
     assert!(cfg.plugins.external_enabled.is_empty());
     assert!(cfg.plugins.remote.enforce_offline_runtime);
@@ -175,7 +184,10 @@ fn pipeline_fail_fast_and_single_worker_budget() {
     assert!(cfg.pipeline.fail_fast);
     assert_eq!(cfg.pipeline.affected_pruning, true);
     assert_eq!(cfg.pipeline.l4_l5_max_workers, "1");
-    assert_eq!(cfg.pipeline.baseline_ratchet, PathBuf::from(".lasagna/baseline.json"));
+    assert_eq!(
+        cfg.pipeline.baseline_ratchet,
+        PathBuf::from(".lasagna/baseline.json")
+    );
 }
 #[test]
 fn reporting_is_atomic_and_bounded() {

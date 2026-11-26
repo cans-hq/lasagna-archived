@@ -6,7 +6,9 @@ use kernel_ir::idl::lifecycle::{
 };
 use kernel_ir::idl::module_ir::{DomainGraph, DomainGraphEdge, ImportEdge, ParsedModule};
 use kernel_ir::idl::reports::ContractDiffReport;
-use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, PipelineLayer, Severity, UnitScopeSpec};
+use kernel_ir::idl::telemetry::{
+    Diagnostic, ExecutionScope, PipelineLayer, Severity, UnitScopeSpec,
+};
 use kernel_ir::idl::workspace::{
     ContractId, DomainId, LayerKind, UnitId, UnitState, WorkspaceSnapshot,
 };
@@ -69,10 +71,14 @@ pub(crate) fn layer_of_file_in_unit(unit: &UnitState, file: &Path) -> Option<Lay
     let root_str = unit.root_dir.to_str()?;
     let file_normalized = file_str.replace('\\', "/");
     let root_normalized = root_str.replace('\\', "/");
-    let file_segments: Vec<&str> =
-        file_normalized.split('/').filter(|segment| !segment.is_empty()).collect();
-    let root_segments: Vec<&str> =
-        root_normalized.split('/').filter(|segment| !segment.is_empty()).collect();
+    let file_segments: Vec<&str> = file_normalized
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let root_segments: Vec<&str> = root_normalized
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
     if root_segments.is_empty() || file_segments.len() <= root_segments.len() {
         return None;
     }
@@ -139,8 +145,12 @@ pub fn compute_affected_units(snap: &WorkspaceSnapshot, dirty: &[String]) -> Vec
     let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (uid, unit) in &snap.units {
         let dependent = uid.0.clone();
-        let mut pins: Vec<&ContractId> =
-            unit.manifest.depends_on.iter().map(|pin| &pin.contract_id).collect();
+        let mut pins: Vec<&ContractId> = unit
+            .manifest
+            .depends_on
+            .iter()
+            .map(|pin| &pin.contract_id)
+            .collect();
         if let Some(implements) = &unit.manifest.implements {
             pins.push(implements);
         }
@@ -231,7 +241,10 @@ pub fn filter_unit_diagnostics(diags: &[Diagnostic], unit: &UnitState) -> Vec<Di
         .iter()
         .filter(|diag| {
             let by_unit = diag.unit.as_deref() == Some(unit.manifest.id.0.as_str());
-            let by_domain = diag.domain.as_ref().is_some_and(|d| d.0 == unit.manifest.id.0);
+            let by_domain = diag
+                .domain
+                .as_ref()
+                .is_some_and(|d| d.0 == unit.manifest.id.0);
             by_unit || by_domain || path_in_unit(&diag.file, unit)
         })
         .cloned()
@@ -258,11 +271,19 @@ fn path_in_unit(file: &Path, unit: &UnitState) -> bool {
         .any(|offset| file_comps[offset..].starts_with(&root_comps))
 }
 pub fn build_domain_graph(snap: &WorkspaceSnapshot, edges: &[ImportEdge]) -> DomainGraph {
-    let nodes: BTreeSet<String> = snap.units.values().map(|u| u.manifest.id.0.clone()).collect();
+    let nodes: BTreeSet<String> = snap
+        .units
+        .values()
+        .map(|u| u.manifest.id.0.clone())
+        .collect();
     let mut by_pair: BTreeMap<(String, String), BTreeSet<PathBuf>> = BTreeMap::new();
     for edge in edges {
-        let Some(dst_domain) = &edge.dst_domain else { continue };
-        let Some((src_unit_id, _)) = unit_of_path(snap, &edge.src_file) else { continue };
+        let Some(dst_domain) = &edge.dst_domain else {
+            continue;
+        };
+        let Some((src_unit_id, _)) = unit_of_path(snap, &edge.src_file) else {
+            continue;
+        };
         let from = src_unit_id.0.clone();
         let to = dst_domain.0.clone();
         if from == to || !nodes.contains(&from) || !nodes.contains(&to) {
@@ -333,8 +354,8 @@ pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option
         .collect();
     lower.sort_by_key(|candidate| candidate.rank);
     for lower_phase in lower {
-        let merged = merged_phase_spec(snap, &lower_phase.id)
-            .unwrap_or_else(|| lower_phase.clone());
+        let merged =
+            merged_phase_spec(snap, &lower_phase.id).unwrap_or_else(|| lower_phase.clone());
         for rule in &merged.rules {
             if rule.non_inheritable {
                 continue;
@@ -372,7 +393,10 @@ fn fallback_phase_spec(phase: &PhaseId) -> PhaseSpec {
         write_rules: Vec::new(),
         rules: Vec::new(),
         lexical_bans: Vec::new(),
-        quarantine: QuarantineSpec { min_upstream_phase: None, allow_fake_fallback: false },
+        quarantine: QuarantineSpec {
+            min_upstream_phase: None,
+            allow_fake_fallback: false,
+        },
         ci_plan: CiPhasePlan {
             stages: Vec::new(),
             test_globs: Vec::new(),
@@ -439,11 +463,16 @@ pub fn resolve_max_workers(spec: &str) -> usize {
     let trimmed = spec.trim();
     let lowered = trimmed.to_ascii_lowercase();
     if lowered == "num_cpus/2" || lowered == "num_cpus / 2" {
-        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1usize);
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1usize);
         return (cpus / 2).max(1);
     }
     if lowered == "num_cpus" {
-        return std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1usize).max(1);
+        return std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1usize)
+            .max(1);
     }
     if let Ok(parsed) = trimmed.parse::<usize>() {
         return parsed.max(1);
@@ -524,7 +553,10 @@ pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
                 "run `lasagna plugin fetch --frozen` to restore offline pins",
             ));
         }
-        let remote_source = !matches!(plugin.source, kernel_ir::idl::workspace::SourceUri::Local { .. });
+        let remote_source = !matches!(
+            plugin.source,
+            kernel_ir::idl::workspace::SourceUri::Local { .. }
+        );
         if offline_enforced && remote_source && plugin.platform_binaries.is_none() {
             diags.push(diagnostic(
                 "pipeline/frozen-lockfile-parity",
@@ -547,7 +579,10 @@ pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
                 7,
                 PipelineLayer::L0,
                 PathBuf::from("lasagna.lock"),
-                format!("external plugin `{}` is enabled but missing from the lockfile", external.id),
+                format!(
+                    "external plugin `{}` is enabled but missing from the lockfile",
+                    external.id
+                ),
                 "run `lasagna plugin add` or `lasagna plugin fetch --frozen`",
             ));
         }

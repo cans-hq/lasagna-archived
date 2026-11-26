@@ -3,7 +3,7 @@
  mode: domain_federated · blast_radius: 18/8 dependents (EXCEEDED) · p1/2 · trace: 9f8a1e08
 ════════════════════════════════════════════════════════════════════════════════════════════
 
-CONTRACT ABI & TOPOLOGY VIOLATIONS (EXIT 2 · 4 BREAKING CLUSTERS)
+CONTRACT ABI & TOPOLOGY VIOLATIONS (EXIT 2 · 3 BREAKING CLUSTERS)
   [1] E2/L3 · CONTRACT_BLAST_RADIUS_EXCEEDED
       contracts/identity/manifest.yaml:1:1 · 18 consumers > `domain_federated` cap (`max_dependents: 8`)
       fix: Split contract or switch `topology_mode: hub_and_spoke` (additive-only across 3 minor tags).

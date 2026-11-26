@@ -141,7 +141,8 @@
         "pinned_abi_hash": { "type": "string" },
         "live_abi_hash": { "type": "string" },
         "fake_adapter": { "type": "string" },
-        "fake_drops_at": { "type": "string" }
+        "fake_drops_at": { "type": "string" },
+        "note": { "type": "string", "description": "Verbatim degraded-edge clause (e.g. DIAMOND_CONFLICT)." }
       }
     },
     "HygieneReport": {
@@ -319,6 +320,7 @@
       "required": ["exit_code", "status", "next_actions"],
       "properties": {
         "exit_code": { "type": "integer", "enum": [0, 1, 2, 3, 4, 5, 6, 7] },
+        "status_label": { "type": "string", "description": "Human exit reason for the TTY EXIT line." },
         "status": {
           "type": "string",
           "enum": ["pass", "phase_incomplete", "gate_blocked", "scope_violation", "containment_fault", "internal_fault", "token_cap_breached", "compiler_fault", "breaking_contract_drift"]

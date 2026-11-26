@@ -1,6 +1,6 @@
 # LASAGNA CLI & TUI Screen Spec (`examples/screens/`)
 
-> **Non-Governance Note:** Per `lasagna.whitepaper.md §2.2`, Markdown does not enforce invariants. Machine truth lives in `examples/screens/screen_dag_flow.json`, `contracts/kernel-ir` (`CheckReport`, `DiagnosticPage`), and `insta` golden snapshot tests.
+> **Non-Governance Note:** Per `lasagna.whitepaper.md §2.2`, Markdown does not enforce invariants. Machine truth lives in `examples/screens/screen_dag_flow.json`, `contracts/kernel-ir` (`CheckReport`, `DiagnosticPage`), and the golden snapshot suite `platform/telemetry/tests/screen_parity.rs`, which renders every `.tty` fixture byte-for-byte from its typed report (`cargo test -p platform-telemetry --test screen_parity`).
 
 ---
 

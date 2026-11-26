@@ -28,7 +28,7 @@ PACKED SLICE INVENTORY (14 files total · 8 in chunk 1/3 · 6 deferred in chunks
   pub enum BillingErr { NotImplemented, QuotaExceeded, InvalidCurrency }
   pub trait BillingContract { fn reserve_invoice(&self, acct: AccountId, amt: MoneyMinor) -> Result<InvoiceId, BillingErr>; }
 
-── [TIER 3 · TARGET SLICE (annotated inline faults)] ─────────────────────────────────────────
+── [TIER 3 · TARGET SLICE (annotated inline faults)] ───────────────────────────────────────
 ▶ domains/payment/core/ledger.rs (4,032 / 4,200 BPE · 96% [WARN])
  48 │ pub fn filter_entries(entries: &[Entry], pred: impl Fn(&Entry) -> bool) -> Vec<Entry> { // ! E3 CORE_IMPURE_SIGNATURE
  91 │     let pool: sqlx::PgPool = ...;                                                       // ! E3 CORE_IMPURE_IO

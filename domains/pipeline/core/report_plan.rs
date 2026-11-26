@@ -300,6 +300,7 @@ pub fn build_check_report(
         status: footer_status,
         token_count: 0,
         next_actions,
+        status_label: None,
     };
     footer.token_count = footer_token_estimate(&footer);
     let hygiene = HygieneReport {
@@ -362,6 +363,12 @@ pub fn build_check_report(
         }),
         pagination: Some(pagination),
         truncated,
+        errors_total: diags.iter().filter(|d| d.severity == Severity::Error).count() as u32,
+        warnings_total: diags
+            .iter()
+            .filter(|d| d.severity == Severity::Warning)
+            .count() as u32,
+        no_fail_fast: !opts.fail_fast,
         git_ref,
         git_sha,
         offline: opts.frozen,
@@ -602,6 +609,7 @@ fn cross_phase_couplings(snap: &WorkspaceSnapshot) -> Vec<kernel_ir::idl::teleme
                 live_abi_hash,
                 fake_adapter: unit.manifest.quarantined_fakes.get(&pin.contract_id).cloned(),
                 fake_drops_at: None,
+                note: None,
             });
         }
     }
@@ -644,8 +652,11 @@ fn build_clusters(diags: &[Diagnostic]) -> Vec<DiagnosticCluster> {
                 .find(|hint| !hint.is_empty())
                 .unwrap_or("")
                 .to_string();
-            let samples: Vec<Diagnostic> =
-                members.iter().take(CLUSTER_SAMPLES).map(|member| (*member).clone()).collect();
+            let samples: Vec<Diagnostic> = members
+                .iter()
+                .take(CLUSTER_SAMPLES)
+                .map(|member| (*member).clone())
+                .collect();
             Some(DiagnosticCluster {
                 rule_id,
                 exit_code,
@@ -654,6 +665,7 @@ fn build_clusters(diags: &[Diagnostic]) -> Vec<DiagnosticCluster> {
                 unit_count: units.len() as u32,
                 fix_hint,
                 samples,
+                qualifier: None,
             })
         })
         .collect()

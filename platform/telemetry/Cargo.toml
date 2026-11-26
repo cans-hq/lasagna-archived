@@ -6,6 +6,10 @@ license.workspace = true
 autotests = false
 [lib]
 path = "lib.rs"
+
+[[test]]
+name = "screen_parity"
+path = "tests/screen_parity.rs"
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
 serde.workspace = true
