@@ -205,49 +205,50 @@ fn unpinned_dependency_gate(
         if !name.ends_with("Cargo.toml") {
             continue;
         }
-        let mut in_deps = false;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('[') {
-                in_deps = trimmed.starts_with("[dependencies")
-                    || trimmed.starts_with("[dev-dependencies")
-                    || trimmed.starts_with("[build-dependencies");
-                continue;
+        let Ok(manifest) = cargo_toml::Manifest::from_str(text) else {
+            continue;
+        };
+        let sections = [
+            ("dependencies", &manifest.dependencies),
+            ("dev-dependencies", &manifest.dev_dependencies),
+            ("build-dependencies", &manifest.build_dependencies),
+        ];
+        for (section, deps) in sections {
+            for (crate_name, dep) in deps {
+                let version = match dep {
+                    cargo_toml::Dependency::Simple(req) => req.to_string(),
+                    cargo_toml::Dependency::Detailed(spec) => match &spec.version {
+                        Some(req) => req.to_string(),
+                        None => {
+                            if spec.path.is_some() {
+                                continue;
+                            }
+                            String::new()
+                        }
+                    },
+                    cargo_toml::Dependency::Inherited(_) => continue,
+                };
+                let floating = version.is_empty()
+                    || version == "*"
+                    || version == "latest"
+                    || (!version.starts_with('=') && (version.contains('^') || version.contains('~')));
+                if !floating {
+                    continue;
+                }
+                diags.push(semantic_diag_exit(
+                    "rule-dag-purity/require-pinned-dependencies",
+                    Severity::Error,
+                    1,
+                    unit,
+                    phase,
+                    &unit.root_dir.join(name),
+                    None,
+                    format!(
+                        "UNPINNED_DEPENDENCY_ERROR: `{crate_name}` pinned as `{version}` in [{section}]"
+                    ),
+                    "pin the exact version (=x.y.z) or a content-addressed ref",
+                ));
             }
-            if !in_deps {
-                continue;
-            }
-            let Some((crate_name, rest)) = trimmed.split_once('=') else { continue };
-            let rest = rest.trim();
-            let version = if let Some(v) = rest.strip_prefix('"') {
-                v.split('"').next().unwrap_or("")
-            } else if rest.starts_with('{') {
-                let inner = rest.trim_start_matches('{');
-                inner
-                    .find("version")
-                    .and_then(|at| inner[at..].split('"').nth(1))
-                    .unwrap_or("")
-            } else {
-                continue;
-            };
-            let floating = version.is_empty()
-                || version == "*"
-                || version == "latest"
-                || (!version.starts_with('=') && version.chars().any(|c| c == '^' || c == '~'));
-            if !floating {
-                continue;
-            }
-            diags.push(semantic_diag_exit(
-                "rule-dag-purity/require-pinned-dependencies",
-                Severity::Error,
-                1,
-                unit,
-                phase,
-                &unit.root_dir.join(name),
-                None,
-                format!("UNPINNED_DEPENDENCY_ERROR: `{}` pinned as `{}`", crate_name.trim(), version),
-                "pin the exact version (=x.y.z) or a content-addressed ref",
-            ));
         }
     }
     diags
@@ -265,21 +266,10 @@ fn stale_feature_flag_gate(
     let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n.ends_with("Cargo.toml")) else {
         return Vec::new();
     };
-    let mut declared: Vec<String> = Vec::new();
-    let mut in_features = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_features = trimmed == "[features]";
-            continue;
-        }
-        if !in_features {
-            continue;
-        }
-        if let Some((key, _)) = trimmed.split_once('=') {
-            declared.push(key.trim().to_string());
-        }
-    }
+    let Ok(manifest) = cargo_toml::Manifest::from_str(text) else {
+        return Vec::new();
+    };
+    let declared: Vec<String> = manifest.features.keys().cloned().collect();
     if declared.is_empty() {
         return Vec::new();
     }
@@ -298,8 +288,8 @@ fn stale_feature_flag_gate(
             }
         }
     }
-    for feature in &declared {
-        if text.matches(&format!("\"{feature}\"")).count() > 1 {
+    for (feature, enables) in &manifest.features {
+        if enables.iter().any(|dep| dep == &format!("dep:{feature}")) {
             used.insert(feature.clone());
         }
     }

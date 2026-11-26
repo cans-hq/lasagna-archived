@@ -12,6 +12,7 @@ name = "screen_parity"
 path = "tests/screen_parity.rs"
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
+tempfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

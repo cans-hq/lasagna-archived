@@ -8,6 +8,7 @@ autotests = false
 path = "lib.rs"
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
+tempfile.workspace = true
 plugin-abi = { path = "../../contracts/plugin-abi" }
 blake3.workspace = true
 rayon.workspace = true

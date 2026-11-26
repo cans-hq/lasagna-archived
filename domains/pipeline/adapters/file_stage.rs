@@ -180,53 +180,40 @@ fn split_pragma_fields(fields: &str) -> Vec<&str> {
 }
 
 
-fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
-    const MAX_RETRIES: u32 = 6;
-    const BASE_DELAY_MS: u64 = 1;
-    let mut attempt: u32 = 0;
-    loop {
-        match std::fs::rename(tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(err) if attempt < MAX_RETRIES && rename_retryable(&err) => {
-                let delay_ms = BASE_DELAY_MS << attempt;
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                attempt += 1;
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-fn rename_retryable(err: &std::io::Error) -> bool {
-    if cfg!(windows) {
-        matches!(err.raw_os_error(), Some(5) | Some(32))
-            || err.kind() == std::io::ErrorKind::PermissionDenied
-    } else {
-        false
-    }
-}
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    std::fs::create_dir_all(&parent)
+        .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+    const MAX_RETRIES: u32 = 6;
+    let mut attempt: u32 = 0;
+    loop {
+        let staged = (|| -> Result<(), String> {
+            let mut tmp = tempfile::NamedTempFile::new_in(&parent)
+                .map_err(|err| format!("create temp in {}: {err}", parent.display()))?;
+            tmp.write_all(bytes).map_err(|e| e.to_string())?;
+            tmp.flush().map_err(|e| e.to_string())?;
+            tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+            tmp.persist(path).map_err(|err| err.error.to_string())?;
+            Ok(())
+        })();
+        match staged {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                attempt += 1;
+                if attempt > MAX_RETRIES || !cfg!(windows) {
+                    return Err(format!(
+                        "atomic write {}: {err}",
+                        path.display()
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1 << (attempt - 1).min(5)));
+            }
         }
     }
-    let tmp = path.with_file_name(format!(
-        "{}.{}.tmp",
-        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        std::process::id()
-    ));
-    {
-        let mut file = File::create(&tmp).map_err(|err| format!("create {}: {err}", tmp.display()))?;
-        file.write_all(bytes).map_err(|err| format!("write {}: {err}", tmp.display()))?;
-        file.sync_all().map_err(|err| format!("sync {}: {err}", tmp.display()))?;
-    }
-    rename_with_backoff(&tmp, path).map_err(|err| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename {} -> {}: {err}", tmp.display(), path.display())
-    })
 }
 #[allow(dead_code)]
 pub(crate) fn unit_of_path<'a>(

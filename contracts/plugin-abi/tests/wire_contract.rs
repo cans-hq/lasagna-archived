@@ -385,3 +385,20 @@ fn manifest_tolerates_unknown_fields_for_additive_abi_growth() {
     let parsed: PluginManifest = serde_json::from_value(doc).expect("additive parse");
     assert_eq!(parsed.id, "ctx-bpe");
 }
+#[test]
+fn glob_semantics_pinned_to_globset() {
+    use plugin_abi::idl::hooks::glob_match;
+    assert!(glob_match("**", "domains/containment/adapters/gix_worktree.rs"));
+    assert!(glob_match("contracts/*/tests/**", "contracts/plugin-abi/tests/wire_contract.rs"));
+    assert!(!glob_match("contracts/*/tests/**", "contracts/plugin-abi/idl/hooks.rs"));
+    assert!(glob_match("apps/*", "apps/cli"));
+    assert!(!glob_match("apps/*", "apps/cli/cli.wiring.rs"), "* must not cross a path separator");
+    assert!(!glob_match("docs/*.md", "docs/test-plan/README.md"), "* must not cross a path separator");
+    assert!(glob_match("docs/*.md", "docs/README.md"));
+    assert!(glob_match("lang-?/main.go", "lang-g/main.go"), "? matches exactly one character");
+    assert!(!glob_match("lang-?/main.go", "lang-go/main.go"), "? must not match two characters");
+    assert!(glob_match(".github/**", ".github/workflows/ci.yml"));
+    assert!(glob_match("cli.wiring.rs", "cli.wiring.rs"), "literal patterns match verbatim");
+    assert!(!glob_match("cli.wiring.rs", "cli.wiring.rs.bak"));
+    assert!(!glob_match("[unclosed", "x"), "unbuildable globs never match");
+}

@@ -10,7 +10,7 @@ phase: P2
 owns: [strict-idl-codegen]
 depends_on:
   - { contract_id: contracts.kernel-ir, pinned_abi_hash: "c441456f8c208b471e27be5c3f408ac52dfc201cd9dde7df7feccf95ca5dac47" }
-  - { contract_id: contracts.plugin-abi, pinned_abi_hash: "9bf6270ab7677126f10ff5aaff900511cf36d4ed205b4e1edb61ba6a686117e8" }
+  - { contract_id: contracts.plugin-abi, pinned_abi_hash: "bb40bd7283a50f3183bd589b1a6a703521e75ea6143c209d48d0226983677210" }
 quarantined_fakes: {}
 phase_anchors:
   P0: "d2a167b4146eca57a2935cc5811b0a325416c8da"

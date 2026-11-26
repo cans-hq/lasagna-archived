@@ -88,81 +88,79 @@ fn state_footer_line(exit_code: u8) -> String {
     JsonlTelemetrySink::render_footer(&footer)
 }
 fn enforce_yaml_strict(raw: &str, origin: &str) -> Result<(), String> {
-    for (idx, line) in raw.lines().enumerate() {
-        let body = line.split('#').next().unwrap_or(line);
-        let mut chars = body.char_indices().peekable();
-        let mut prev_is_space = true;
-        while let Some((pos, ch)) = chars.next() {
-            let next = body[pos + ch.len_utf8()..].chars().next();
-            let boundary = prev_is_space && matches!(ch, '&' | '*');
-            if boundary && next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-                return Err(format!(
-                    "{origin}: yaml_strict rejects anchor/alias syntax at line {} ({}:) — plain values only",
-                    idx + 1,
-                    line.trim()
-                ));
-            }
-            prev_is_space = ch.is_ascii_whitespace();
+    enum Frame {
+        Map { seen: Vec<String>, expecting_key: bool, is_value: bool },
+        Seq { is_value: bool },
+    }
+    fn frame_is_value(frame: &Frame) -> bool {
+        match frame {
+            Frame::Map { is_value, .. } | Frame::Seq { is_value } => *is_value,
         }
     }
-    if let Some((line_no, key)) = find_duplicate_key(raw) {
-        return Err(format!(
-            "{origin}: yaml_strict rejects duplicate key `{key}` at line {line_no}",
-        ));
+    let mut parser = saphyr_parser::Parser::new_from_str(raw);
+    let mut stack: Vec<Frame> = Vec::new();
+    while let Some(item) = parser.next() {
+        let (event, span) = item
+            .map_err(|err| format!("{origin}: yaml_strict parse error: {err}"))?;
+        let line = span.start.line();
+        let reject_anchor = |origin: &str| -> String {
+            let text = raw.lines().nth(line.saturating_sub(1)).unwrap_or_default();
+            format!(
+                "{origin}: yaml_strict rejects anchor/alias syntax at line {line} ({text}:) — plain values only"
+            )
+        };
+        match event {
+            saphyr_parser::Event::Alias(_) => return Err(reject_anchor(origin)),
+            saphyr_parser::Event::Scalar(value, _style, anchor, _tag) => {
+                if anchor != 0 {
+                    return Err(reject_anchor(origin));
+                }
+                if let Some(Frame::Map { seen, expecting_key, .. }) = stack.last_mut() {
+                    if *expecting_key {
+                        if seen.iter().any(|known| known == value.as_ref()) {
+                            return Err(format!(
+                                "{origin}: yaml_strict rejects duplicate key `{value}` at line {line}",
+                            ));
+                        }
+                        seen.push(value.into_owned());
+                        *expecting_key = false;
+                    } else {
+                        *expecting_key = true;
+                    }
+                }
+            }
+            saphyr_parser::Event::MappingStart(anchor, _tag) => {
+                if anchor != 0 {
+                    return Err(reject_anchor(origin));
+                }
+                let is_value = matches!(
+                    stack.last(),
+                    Some(Frame::Map { expecting_key: false, .. })
+                );
+                stack.push(Frame::Map { seen: Vec::new(), expecting_key: true, is_value });
+            }
+            saphyr_parser::Event::SequenceStart(anchor, _tag) => {
+                if anchor != 0 {
+                    return Err(reject_anchor(origin));
+                }
+                let is_value = matches!(
+                    stack.last(),
+                    Some(Frame::Map { expecting_key: false, .. })
+                );
+                stack.push(Frame::Seq { is_value });
+            }
+            saphyr_parser::Event::MappingEnd | saphyr_parser::Event::SequenceEnd => {
+                let popped = stack.pop();
+                if popped.as_ref().is_some_and(frame_is_value) {
+                    if let Some(Frame::Map { expecting_key, .. }) = stack.last_mut() {
+                        *expecting_key = true;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
-}
-fn find_duplicate_key(raw: &str) -> Option<(usize, String)> {
-    let mut stack: Vec<(usize, Vec<String>)> = Vec::new();
-    for (idx, line) in raw.lines().enumerate() {
-        let body = line.split('#').next().unwrap_or(line);
-        let trimmed = body.trim_end();
-        if trimmed.trim().is_empty() {
-            continue;
-        }
-        let indent = body.len() - body.trim_start().len();
-        while let Some((top_indent, _)) = stack.last() {
-            if *top_indent >= indent {
-                stack.pop();
-            } else {
-                break;
-            }
-        }
-        let anchor = trimmed.trim_start();
-        if anchor.starts_with('-') {
-            continue;
-        }
-        let Some(key) = anchor.split(":").next().map(|k| k.trim().to_string()) else {
-            continue;
-        };
-        if key.is_empty() {
-            continue;
-        }
-        match stack.last_mut() {
-            Some((top_indent, seen)) if *top_indent == indent => {
-                if seen.contains(&key) {
-                    return Some((idx + 1, key));
-                }
-                seen.push(key.clone());
-            }
-            _ => stack.push((indent, vec![key.clone()])),
-        }
-        let rest = &anchor[key.len()..];
-        if rest.trim_start().starts_with('{') {
-            let mut flow_seen: Vec<String> = Vec::new();
-            for pair in rest.trim().trim_matches(|c| c == '{' || c == '}').split(',') {
-                let flow_key = pair.split(':').next().unwrap_or("").trim().to_string();
-                if flow_key.is_empty() {
-                    continue;
-                }
-                if flow_seen.contains(&flow_key) {
-                    return Some((idx + 1, flow_key));
-                }
-                flow_seen.push(flow_key);
-            }
-        }
-    }
-    None
 }
 fn load_config(root: &Path) -> Result<ResolvedGlobalConfig, String> {
     let raw = fs::read_to_string(root.join("lasagna.yaml"))
@@ -211,18 +209,21 @@ fn topology_of(manifest: &DomainManifest) -> TopologyLayout {
         _ => TopologyLayout::Dir,
     }
 }
-fn collect_unit_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
-    if depth > 3 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    paths.sort();
-    for path in paths {
-        if path.is_dir() {
-            collect_unit_files(root, &path, out, depth + 1);
-        } else if path.is_file() {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
+fn collect_unit_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    let walker = ignore::WalkBuilder::new(dir)
+        .hidden(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .ignore(false)
+        .parents(false)
+        .follow_links(false)
+        .max_depth(Some(3))
+        .sort_by_file_path(|a, b| a.cmp(b))
+        .build();
+    for entry in walker.flatten() {
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            let rel = entry.path().strip_prefix(root).unwrap_or(entry.path());
             out.push(rel.to_path_buf());
         }
     }
@@ -238,20 +239,9 @@ fn source_uri_of(raw: &str) -> Result<SourceUri, String> {
     domain_plugin_registry::flow::discover::parse_locked_source_uri(raw)
 }
 fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
-    let bytes = raw.as_bytes();
-    if bytes.len() != 64 {
-        return Err(format!("malformed sha256 pin `{raw}`: expected 64 hex chars, got {}", bytes.len()));
-    }
     let mut out = [0u8; 32];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        let high = (pair[0] as char).to_digit(16);
-        let low = (pair[1] as char).to_digit(16);
-        let (high, low) = (high, low);
-        let (Some(high), Some(low)) = (high, low) else {
-            return Err(format!("malformed sha256 pin `{raw}`: non-hex characters"));
-        };
-        *slot = (high * 16 + low) as u8;
-    }
+    hex::decode_to_slice(raw, &mut out)
+        .map_err(|err| format!("malformed sha256 pin `{raw}`: {err}"))?;
     Ok(out)
 }
 fn hash_bytes(parts: &[&[u8]]) -> [u8; 32] {
@@ -290,7 +280,7 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
                 if entry.is_dir() {
                     if let Some(kind) = layer_kind_of(&name) {
                         let mut files = Vec::new();
-                        collect_unit_files(root, &entry, &mut files, 1);
+                        collect_unit_files(root, &entry, &mut files);
                         layers.insert(kind, files);
                     }
                 } else if entry.is_file() {
@@ -479,7 +469,7 @@ fn prep_die(err: PrepFault) -> ExitCode {
 }
 
 fn hex_trace(trace: [u8; 16]) -> String {
-    trace.iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(trace)
 }
 
 fn format_str(cfg: &ResolvedGlobalConfig, cli_format: Option<&str>) -> String {

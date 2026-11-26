@@ -9,3 +9,4 @@ path = "lib.rs"
 kernel-ir = { path = "../kernel-ir" }
 serde.workspace = true
 serde_json.workspace = true
+globset.workspace = true

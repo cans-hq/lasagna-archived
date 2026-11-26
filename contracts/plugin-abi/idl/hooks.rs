@@ -70,35 +70,11 @@ pub fn split_scm_sections(scm: &str) -> BTreeMap<String, String> {
 }
 
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    seg_match(&pat, &segs)
-}
-
-fn seg_match(pat: &[&str], segs: &[&str]) -> bool {
-    match pat.first() {
-        None => segs.is_empty(),
-        Some(&"**") => pat.len() == 1 || (0..=segs.len()).any(|skip| seg_match(&pat[1..], &segs[skip..])),
-        Some(p) => match segs.first() {
-            Some(s) if seg_lit_match(p, s) => seg_match(&pat[1..], &segs[1..]),
-            _ => false,
-        },
-    }
-}
-
-fn seg_lit_match(pat: &str, text: &str) -> bool {
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    lit_go(&p, &t)
-}
-
-fn lit_go(p: &[char], t: &[char]) -> bool {
-    match p.first() {
-        None => t.is_empty(),
-        Some('*') => (0..=t.len()).any(|skip| lit_go(&p[1..], &t[skip..])),
-        Some('?') => !t.is_empty() && lit_go(&p[1..], &t[1..]),
-        Some(c) => !t.is_empty() && t[0] == *c && lit_go(&p[1..], &t[1..]),
-    }
+    globset::GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .map(|glob| glob.compile_matcher().is_match(path))
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

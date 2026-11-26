@@ -73,16 +73,23 @@ Autonomous agents routinely attempt accidental or heuristic bypasses during erro
 | Crate | Subsystem | Selection Rationale |
 |---|---|---|
 | `clap` (v4, derive) | `apps/cli` | Supports `allow_external_subcommands` for dynamic `cmd-*` plugin dispatch (`§4.2`). |
-| `ignore` | `domains/pipeline` | `.gitignore`-aware parallel directory traversal matching `rg` semantics (`[WP §6.4]`). |
+| `ignore` | `apps/cli` | Depth-bounded, deterministically-sorted unit layer discovery via `WalkBuilder` (manifests/grammar assets), replacing hand-rolled BFS walkers. |
 | `rayon` | `domains/pipeline` | Deterministic data-parallel parsing across modules in Layer 3. |
 | `tree-sitter` | `domains/pipeline` | Native CST parsing executing `LanguagePlugin` grammars across worker threads. |
-| `petgraph` | `plugins/rule-dag-purity` | Native Tarjan SCC cycle detection and BFS reachability for zombie-file pruning. |
+| `petgraph` | `plugins/rule-dag-purity` | Native Tarjan SCC cycle detection and adjacency-graph reachability for zombie-file pruning (`§5.3`). |
+| `sqlparser` | `plugins/rule-dag-purity` | ANSI SQL AST table extraction (CTE-aware) for `CROSS_DOMAIN_TABLE_ACCESS`, replacing word-split heuristics. |
+| `cargo_toml` | `plugins/lang-rust` | Typed `Cargo.toml` parsing for pinned-dependency and stale-feature gates, replacing line splitting. |
+| `globset` | `contracts/plugin-abi`, `domains/containment` | Single glob engine for ABI rule targets and scope locks (`literal_separator` semantics; replaces hand-rolled backtracking matcher). |
+| `saphyr-parser` | `apps/cli` | Streaming YAML 1.2 event scan enforcing `yaml_strict` (anchor/alias + duplicate keys, block and flow). |
+| `tempfile` | `domains/*`, `platform/telemetry` | `NamedTempFile::persist` atomic writes with Windows sharing-violation backoff, replacing 4 copy-pasted helpers. |
+| `wait-timeout` | `domains/containment` | Bounded child-process waits for signer and system-`git` delegation, replacing poll loops. |
+| `hex` | `apps/cli` | SHA-256 pin decode/encode for lockfile verification. |
 | `tiktoken-rs` | `plugins/ctx-bpe` | Exact `cl100k_base`/`o200k_base` BPE counting (`[WP §6.3]`). |
 | `blake3` + `bincode` | `platform/cache` | High-throughput content hashing and zero-alloc binary IR deserialization. |
-| `gix` | `domains/containment` | High-performance in-process Git tree/diff traversal meeting L0–L2 sub-35ms SLA. |
+| `gix` | `domains/containment` | Read-only HEAD/status/diff/tree/blob inspection inside L0–L2 budgets; **all worktree mutations delegate to system `git`** (checkout/restore, index rm, clean). |
 | `which` | `domains/pipeline`, `domains/sandbox` | Cross-platform executable and Windows `PATHEXT` shim resolution without shell invocation. |
 | `serde_yml` + `serde_json` | `contracts/kernel-ir` | Control-plane YAML parsing (`lasagna.yaml`, `manifest.yaml`) and `agent-json` / JSON-RPC wire protocols. |
-| `minijinja` | `plugins/cmd-scaffolder` | Lightweight Jinja2-compatible embedded templates for `init` presets and `domain add`. |
+| `minijinja` | `plugins/cmd-scaffolder` | Lightweight Jinja2-compatible embedded templates for `init` presets and `domain add` (P2 — not yet wired). |
 | `uuid` (v7) | `platform/telemetry` | Monotonic `trace_id` and `event_id` generation. |
 
 *Note on Git Operations:* Read-only HEAD, status, and diff inspections run in-process via `gix` (`gitoxide`) to stay inside L0–L2 latency budgets; mutating worktrees, checkouts, and signed commits delegate to system `git`.

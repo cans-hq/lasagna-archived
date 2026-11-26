@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
-use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
+use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule, hex_encode};
 use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
@@ -15,70 +15,24 @@ pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
         .enumerate()
         .map(|(i, n)| (n.0.as_str(), i))
         .collect();
-    let n = graph.nodes.len();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut pet: petgraph::Graph<(), (), petgraph::Directed, usize> =
+        petgraph::Graph::with_capacity(graph.nodes.len(), graph.edges.len());
+    let nodes: Vec<petgraph::graph::NodeIndex<usize>> = (0..graph.nodes.len())
+        .map(|_| pet.add_node(()))
+        .collect();
     for edge in &graph.edges {
-        if let (Some(&f), Some(&t)) = (index_of.get(edge.from.0.as_str()), index_of.get(edge.to.0.as_str())) {
-            if !adj[f].contains(&t) {
-                adj[f].push(t);
+        if let (Some(&f), Some(&t)) = (
+            index_of.get(edge.from.0.as_str()),
+            index_of.get(edge.to.0.as_str()),
+        ) {
+            if f != t {
+                pet.add_edge(nodes[f], nodes[t], ());
             }
         }
     }
-    let mut visited = vec![false; n];
-    let mut on_stack = vec![false; n];
-    let mut low = vec![usize::MAX; n];
-    let mut disc = vec![usize::MAX; n];
-    let mut counter = 0usize;
-    for start in 0..n {
-        if visited[start] {
-            continue;
-        }
-        let mut stack: Vec<(usize, usize)> = Vec::new();
-        let mut scc_stack: Vec<usize> = Vec::new();
-        visited[start] = true;
-        disc[start] = counter;
-        low[start] = counter;
-        counter += 1;
-        scc_stack.push(start);
-        on_stack[start] = true;
-        stack.push((start, 0));
-        while let Some(&mut (node, ref mut next)) = stack.last_mut() {
-            if *next < adj[node].len() {
-                let child = adj[node][*next];
-                *next += 1;
-                if !visited[child] {
-                    visited[child] = true;
-                    disc[child] = counter;
-                    low[child] = counter;
-                    counter += 1;
-                    scc_stack.push(child);
-                    on_stack[child] = true;
-                    stack.push((child, 0));
-                } else if on_stack[child] {
-                    low[node] = low[node].min(disc[child]);
-                }
-            } else {
-                stack.pop();
-                if let Some(&(parent, _)) = stack.last() {
-                    low[parent] = low[parent].min(low[node]);
-                }
-                if low[node] == disc[node] {
-                    let mut scc_size = 0usize;
-                    while let Some(top) = scc_stack.pop() {
-                        on_stack[top] = false;
-                        scc_size += 1;
-                        if top == node {
-                            break;
-                        }
-                    }
-                    if scc_size > 1 {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    petgraph::algo::tarjan_scc(&pet)
+        .iter()
+        .any(|scc| scc.len() > 1 || pet.find_edge(scc[0], scc[0]).is_some())
 }
 fn batch_cross_edges<'a>(
     batch: &'a [ParsedModule],
@@ -414,15 +368,25 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                     entrypoints.insert(m.path.clone());
                 }
             }
+            let mut import_graph: petgraph::graphmap::DiGraphMap<&std::path::Path, ()> =
+                petgraph::graphmap::DiGraphMap::new();
+            for e in &edges {
+                if !is_test_root(&e.src_file) {
+                    import_graph.add_edge(&e.src_file, &e.dst_file, ());
+                }
+            }
             let mut reachable: std::collections::BTreeSet<std::path::PathBuf> = entrypoints.clone();
-            let mut frontier: Vec<std::path::PathBuf> = reachable.iter().cloned().collect();
+            let mut frontier: Vec<&std::path::Path> = Vec::new();
+            for seed in import_graph.nodes() {
+                let seed: &std::path::Path = seed;
+                if entrypoints.contains(seed) {
+                    frontier.push(seed);
+                }
+            }
             while let Some(src) = frontier.pop() {
-                for e in &edges {
-                    if e.src_file == src
-                        && !is_test_root(&e.src_file)
-                        && reachable.insert(e.dst_file.clone())
-                    {
-                        frontier.push(e.dst_file.clone());
+                for dst in import_graph.neighbors(src) {
+                    if reachable.insert(dst.to_path_buf()) {
+                        frontier.push(dst);
                     }
                 }
             }
@@ -616,8 +580,8 @@ pub fn compute_contract_diff(
             .filter_map(|p| live_map.get(p))
             .flat_map(|b| b.iter().copied()),
     );
-    report.old_abi_hash = hex(&old_hash_bytes);
-    report.new_abi_hash = hex(&new_hash_bytes);
+    report.old_abi_hash = hex_encode(&old_hash_bytes);
+    report.new_abi_hash = hex_encode(&new_hash_bytes);
     let changed = old_hash_bytes != new_hash_bytes;
     let pre_ship = snap
         .contracts
@@ -774,12 +738,5 @@ fn blake3_of(bytes: impl Iterator<Item = u8>) -> [u8; 32] {
     let digest = blake3::hash(&collected);
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_bytes());
-    out
-}
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for b in bytes {
-        out.push_str(&format!("{:02x}", b));
-    }
     out
 }

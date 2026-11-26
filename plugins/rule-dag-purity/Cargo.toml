@@ -13,3 +13,5 @@ blake3.workspace = true
 gix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+petgraph.workspace = true
+sqlparser.workspace = true

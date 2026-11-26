@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::workspace::{LockfileManifest, PluginIndex, SourceUri};
@@ -11,26 +11,7 @@ enum ArtifactRead {
     Missing,
     Bytes(Vec<u8>),
 }
-fn rename_with_backoff(src: &Path, dst: &Path) -> std::io::Result<()> {
-    const ATTEMPTS: usize = 5;
-    let mut delay_ms = 10u64;
-    for attempt in 0..ATTEMPTS {
-        match fs::rename(src, dst) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                let retryable = cfg!(windows)
-                    && err.kind() == std::io::ErrorKind::PermissionDenied
-                    && attempt + 1 < ATTEMPTS;
-                if !retryable {
-                    return Err(err);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                delay_ms = delay_ms.saturating_mul(2);
-            }
-        }
-    }
-    Err(std::io::Error::other("atomic rename retry exhausted"))
-}
+
 fn read_artifact(path: &Path) -> Result<ArtifactRead, RegistryFault> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -104,27 +85,43 @@ impl LockfileStorePort for FsRegistryStore {
                 })?;
             }
         }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or(0);
-        let tmp = PathBuf::from(format!(
-            "{}.{}-{}.tmp",
-            path.display(),
-            std::process::id(),
-            nanos
-        ));
-        let write = || -> std::io::Result<()> {
-            let mut file = File::create(&tmp)?;
-            file.write_all(body.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            rename_with_backoff(&tmp, path)
+        let parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
         };
-        if let Err(err) = write() {
-            let _ = fs::remove_file(&tmp);
+        const ATTEMPTS: usize = 5;
+        let mut delay_ms = 10u64;
+        let mut written = false;
+        for attempt in 0..ATTEMPTS {
+            let staged = (|| -> std::io::Result<()> {
+                let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+                tmp.write_all(body.as_bytes())?;
+                tmp.flush()?;
+                tmp.as_file().sync_all()?;
+                tmp.persist(path).map_err(|err| err.error)?;
+                Ok(())
+            })();
+            match staged {
+                Ok(()) => {
+                    written = true;
+                    break;
+                }
+                Err(err) => {
+                    let retryable = cfg!(windows) && attempt + 1 < ATTEMPTS;
+                    if !retryable {
+                        return Err(RegistryFault::IoFault(format!(
+                            "write index {}: {err}",
+                            path.display()
+                        )));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    delay_ms = delay_ms.saturating_mul(2);
+                }
+            }
+        }
+        if !written {
             return Err(RegistryFault::IoFault(format!(
-                "write index {}: {err}",
+                "write index {}: atomic rename retry exhausted",
                 path.display()
             )));
         }

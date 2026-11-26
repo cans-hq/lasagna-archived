@@ -13,31 +13,7 @@ pub struct JsonlTelemetrySink {
     pub audit_log_path: PathBuf,
 }
 
-fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
-    const MAX_RETRIES: u32 = 6;
-    const BASE_DELAY_MS: u64 = 1;
-    let mut attempt: u32 = 0;
-    loop {
-        match std::fs::rename(tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(err) if attempt < MAX_RETRIES && rename_retryable(&err) => {
-                let delay_ms = BASE_DELAY_MS << attempt;
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                attempt += 1;
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
 
-fn rename_retryable(err: &std::io::Error) -> bool {
-    if cfg!(windows) {
-        matches!(err.raw_os_error(), Some(5) | Some(32))
-            || err.kind() == std::io::ErrorKind::PermissionDenied
-    } else {
-        false
-    }
-}
 
 
 impl JsonlTelemetrySink {
@@ -107,22 +83,31 @@ impl JsonlTelemetrySink {
             }
         }
         if atomic {
-            let file_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "report".to_string());
-            let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-            {
-                let mut file = std::fs::File::create(&tmp)
-                    .map_err(|e| TelemetryError::IoFault(e.to_string()))?;
-                file.write_all(rendered.as_bytes())
-                    .map_err(|e| TelemetryError::IoFault(e.to_string()))?;
-                file.sync_all()
-                    .map_err(|e| TelemetryError::IoFault(e.to_string()))?;
-            }
-            if let Err(e) = rename_with_backoff(&tmp, path) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(TelemetryError::IoFault(e.to_string()));
+            let parent = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+                _ => PathBuf::from("."),
+            };
+            const MAX_RETRIES: u32 = 6;
+            let mut attempt: u32 = 0;
+            loop {
+                let staged = (|| -> Result<(), std::io::Error> {
+                    let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+                    tmp.write_all(rendered.as_bytes())?;
+                    tmp.flush()?;
+                    tmp.as_file().sync_all()?;
+                    tmp.persist(path).map_err(|e| e.error)?;
+                    Ok(())
+                })();
+                match staged {
+                    Ok(()) => break,
+                    Err(e) => {
+                        attempt += 1;
+                        if attempt > MAX_RETRIES || !cfg!(windows) {
+                            return Err(TelemetryError::IoFault(e.to_string()));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(1 << (attempt - 1).min(5)));
+                    }
+                }
             }
         } else {
             std::fs::write(path, rendered.as_bytes())

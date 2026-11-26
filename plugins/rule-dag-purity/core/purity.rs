@@ -1099,73 +1099,66 @@ fn in_memory_ports(
 }
 
 fn sql_verb_table(text: &str) -> Option<(String, Vec<String>)> {
-    let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let words: Vec<&str> = cleaned.split(' ').collect();
-    let verb = words.first()?.to_ascii_lowercase();
-    let mut tables: Vec<String> = Vec::new();
-    let mut push_table = |word: &str| {
-        let table = word
-            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .trim_end_matches(',')
-            .to_ascii_lowercase();
-        if table.is_empty()
-            || matches!(
-                table.as_str(),
-                "select" | "insert" | "update" | "delete" | "create" | "drop" | "alter"
-                    | "into" | "from" | "where" | "set" | "values" | "table" | "index"
-                    | "if" | "not" | "exists" | "on" | "as" | "join" | "and" | "or"
-            )
-        {
-            return;
+    use sqlparser::ast::{visit_relations, Statement};
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::parser::Parser;
+
+    let statements = Parser::parse_sql(&GenericDialect {}, text).ok()?;
+    let first = statements.first()?;
+    let verb = match first {
+        Statement::Query(_) => "select",
+        Statement::Insert { .. } => "insert",
+        Statement::Delete { .. } => "delete",
+        Statement::Update { .. } => "update",
+        Statement::CreateTable { .. } => "create",
+        Statement::Drop { .. } => "drop",
+        Statement::AlterTable { .. } => "alter",
+        _ => return None,
+    };
+    let mut cte_names: Vec<String> = Vec::new();
+    for statement in &statements {
+        if let Statement::Query(query) = statement {
+            if let Some(with) = &query.with {
+                for cte in &with.cte_tables {
+                    cte_names.push(cte.alias.name.value.to_ascii_lowercase());
+                }
+            }
         }
-        if !tables.contains(&table) {
+    }
+    let mut tables: Vec<String> = Vec::new();
+    let mut push_table = |name: &str| {
+        let rendered = name.to_ascii_lowercase();
+        let table = rendered
+            .rsplit('.')
+            .next()
+            .unwrap_or(rendered.as_str())
+            .trim_matches('"')
+            .to_string();
+        let is_local = table.is_empty() || cte_names.iter().any(|cte| cte == &table);
+        if !is_local && !tables.contains(&table) {
             tables.push(table);
         }
     };
-    match verb.as_str() {
-        "select" => {
-            for (idx, word) in words.iter().enumerate() {
-                let lowered = word.to_ascii_lowercase();
-                if lowered == "from" || lowered == "join" {
-                    if let Some(next) = words.get(idx + 1) {
-                        push_table(next);
-                    }
-                }
+    for statement in &statements {
+        if let sqlparser::ast::Statement::Drop {
+            object_type: sqlparser::ast::ObjectType::Table,
+            names,
+            ..
+        } = statement
+        {
+            for name in names {
+                push_table(&name.to_string());
             }
         }
-        "insert" => {
-            if let Some(into) = words.iter().position(|w| w.eq_ignore_ascii_case("into")) {
-                if let Some(next) = words.get(into + 1) {
-                    push_table(next);
-                }
-            }
-        }
-        "delete" => {
-            if let Some(from) = words.iter().position(|w| w.eq_ignore_ascii_case("from")) {
-                if let Some(next) = words.get(from + 1) {
-                    push_table(next);
-                }
-            }
-        }
-        "update" => {
-            if let Some(next) = words.get(1) {
-                push_table(next);
-            }
-        }
-        "create" | "drop" | "alter" => {
-            let mut idx = 1;
-            if words.get(1).map(|w| w.eq_ignore_ascii_case("table")).unwrap_or(false) {
-                idx = 2;
-            }
-            if let Some(next) = words.get(idx) {
-                if !next.eq_ignore_ascii_case("if") {
-                    push_table(next);
-                }
-            }
-        }
-        _ => {}
+        let mut visit =
+            |relation: &sqlparser::ast::ObjectName| {
+                push_table(&relation.to_string());
+                std::ops::ControlFlow::<()>::Continue(())
+            };
+        let visitor = &mut visit;
+        let _traversed = visit_relations(statement, visitor);
     }
-    Some((verb, tables))
+    Some((verb.to_string(), tables))
 }
 
 fn sql_statements(m: &ParsedModule) -> Vec<(String, Option<kernel_ir::idl::module_ir::LineColSpan>)> {

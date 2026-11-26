@@ -4,7 +4,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use wait_timeout::ChildExt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gix::bstr::{ByteSlice, BStr};
 use gix::object::tree::diff::ChangeDetached;
 use gix::status::index_worktree::iter::Item as StatusItem;
@@ -20,6 +21,7 @@ const VERIFY_TIMEOUT_MS: u64 = 10_000;
 const SIGN_TIMEOUT_MS: u64 = 30_000;
 const MAX_AGENT_KEYS: usize = 8;
 const MAX_CHILD_OUTPUT_BYTES: usize = 1 << 20;
+const GIT_TIMEOUT_MS: u64 = 120_000;
 const SYNC_FENCE_BEGIN: &str = "<!-- lasagna:begin -->";
 
 const SYNC_FENCE_END: &str = "<!-- lasagna:end -->";
@@ -72,55 +74,29 @@ fn unique_suffix() -> String {
     format!("{}-{}", std::process::id(), nanos)
 }
 
-fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
-    const MAX_RETRIES: u32 = 6;
-    const BASE_DELAY_MS: u64 = 1;
-    let mut attempt: u32 = 0;
-    loop {
-        match std::fs::rename(tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(err) if attempt < MAX_RETRIES && rename_retryable(&err) => {
-                let delay_ms = BASE_DELAY_MS << attempt;
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                attempt += 1;
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-fn rename_retryable(err: &std::io::Error) -> bool {
-    if cfg!(windows) {
-        matches!(err.raw_os_error(), Some(5) | Some(32))
-            || err.kind() == std::io::ErrorKind::PermissionDenied
-    } else {
-        false
-    }
-}
-
-
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
     fs::create_dir_all(&parent)?;
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = parent.join(format!(".{file_name}.{}.tmp", unique_suffix()));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        rename_with_backoff(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+    const MAX_RETRIES: u32 = 6;
+    let mut attempt: u32 = 0;
+    loop {
+        let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+        tmp.write_all(bytes)?;
+        tmp.flush()?;
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                attempt += 1;
+                if attempt > MAX_RETRIES || !cfg!(windows) {
+                    return Err(err.error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1 << (attempt - 1).min(5)));
+            }
+        }
     }
-    result
 }
 fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     fn is_cross_device(err: &std::io::Error) -> bool {
@@ -215,23 +191,17 @@ fn run_bounded(
         }
     }
     drop(child.stdin.take());
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(ContainmentFault::GitFault(format!(
-                        "`{program}` exceeded {timeout_ms}ms and was killed"
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(err) => {
-                return Err(ContainmentFault::GitFault(format!("`{program}` wait: {err}")));
-            }
+    let status = match child.wait_timeout(Duration::from_millis(timeout_ms)) {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            drop(child.kill());
+            drop(child.wait());
+            return Err(ContainmentFault::GitFault(format!(
+                "`{program}` exceeded {timeout_ms}ms and was killed"
+            )));
+        }
+        Err(err) => {
+            return Err(ContainmentFault::GitFault(format!("`{program}` wait: {err}")));
         }
     };
     let stdout_pipe: Box<dyn Read> = match child.stdout.take() {
@@ -245,6 +215,27 @@ fn run_bounded(
     };
     let _stderr = read_capped(stderr_pipe);
     Ok(ProcOutcome { success: status.success(), stdout })
+}
+fn run_git(root: &Path, args: &[&str], context: &str) -> Result<String, ContainmentFault> {
+    let mut command = Command::new("git");
+    command.current_dir(root).args(args);
+    match run_bounded(&mut command, None, GIT_TIMEOUT_MS) {
+        Ok(outcome) if outcome.success => {
+            Ok(String::from_utf8_lossy(&outcome.stdout).into_owned())
+        }
+        Ok(_) => Err(ContainmentFault::GitFault(format!(
+            "git {context} exited non-zero for `{}`",
+            rel_display(root)
+        ))),
+        Err(fault) => Err(ContainmentFault::GitFault(format!(
+            "git {context}: {fault:?}"
+        ))),
+    }
+}
+fn rel_display(root: &Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.display().to_string())
 }
 fn is_content_dirty<T, U>(status: &EntryStatus<T, U>) -> bool {
     !matches!(status, EntryStatus::NeedsUpdate(_))
@@ -337,257 +328,6 @@ fn anchor_tree<'a>(repo: &'a gix::Repository, anchor_sha: &str) -> Result<gix::T
     commit
         .tree()
         .map_err(|err| git_fault(format!("anchor tree `{anchor_sha}`"), err))
-}
-fn write_blob_file(repo: &gix::Repository, oid: &gix::hash::oid, disk: &Path, mode: gix::objs::tree::EntryMode) -> Result<(), ContainmentFault> {
-    let object = repo
-        .find_object(oid.to_owned())
-        .map_err(|err| git_fault("blob read", err))?;
-    if object.kind != gix::objs::Kind::Blob {
-        return Ok(());
-    }
-    fs::write(disk, &object.data).map_err(|err| io_fault("checkout write", disk, &err))?;
-    #[cfg(unix)]
-    if mode.is_executable() {
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = fs::Permissions::from_mode(0o755);
-        let _ = fs::set_permissions(disk, permissions);
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    Ok(())
-}
-#[cfg(unix)]
-fn write_symlink(repo: &gix::Repository, oid: &gix::hash::oid, disk: &Path) -> Result<(), ContainmentFault> {
-    let object = repo
-        .find_object(oid.to_owned())
-        .map_err(|err| git_fault("symlink read", err))?;
-    use std::os::unix::ffi::OsStrExt;
-    let target = std::ffi::OsStr::from_bytes(&object.data);
-    if disk.symlink_metadata().is_ok() {
-        if let Err(err) = fs::remove_file(disk) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                return Err(io_fault("symlink clear", disk, &err));
-            }
-        }
-    }
-    std::os::unix::fs::symlink(target, disk).map_err(|err| io_fault("symlink create", disk, &err))
-}
-#[cfg(not(unix))]
-fn write_symlink(_repo: &gix::Repository, _oid: &gix::hash::oid, _disk: &Path) -> Result<(), ContainmentFault> {
-    Ok(())
-}
-struct RestoredEntry {
-    rel: PathBuf,
-    oid: gix::ObjectId,
-    mode: gix::index::entry::Mode,
-}
-fn index_mode_of(mode: &gix::object::tree::EntryMode) -> gix::index::entry::Mode {
-    if mode.is_link() {
-        gix::index::entry::Mode::SYMLINK
-    } else if mode.is_executable() {
-        gix::index::entry::Mode::FILE_EXECUTABLE
-    } else {
-        gix::index::entry::Mode::FILE
-    }
-}
-fn anchor_tree_paths(
-    repo: &gix::Repository,
-    tree: &gix::Tree<'_>,
-    rel_dir: &Path,
-    out: &mut Vec<PathBuf>,
-    depth: usize,
-) -> Result<(), ContainmentFault> {
-    if depth > MAX_SWEEP_TREE_DEPTH {
-        return Err(ContainmentFault::GitFault(format!(
-            "anchor tree deeper than {MAX_SWEEP_TREE_DEPTH} levels at {}",
-            rel_dir.display()
-        )));
-    }
-    let tree_ref = tree
-        .decode()
-        .map_err(|err| git_fault("tree decode", err))?;
-    for entry in tree_ref.entries {
-        let name = bstr_to_path(entry.filename);
-        let child_rel = rel_dir.join(&name);
-        if entry.mode.is_tree() {
-            let subtree = repo
-                .find_tree(entry.oid.to_owned())
-                .map_err(|err| git_fault("anchor subtree read", err))?;
-            anchor_tree_paths(repo, &subtree, &child_rel, out, depth + 1)?;
-        } else if entry.mode.is_commit() {
-        } else {
-            out.push(child_rel);
-        }
-    }
-    Ok(())
-}
-fn prune_post_anchor_leftovers(
-    disk_dir: &Path,
-    anchor_paths: &[PathBuf],
-    rel_dir: &Path,
-    removed: &mut Vec<PathBuf>,
-    depth: usize,
-) -> Result<(), ContainmentFault> {
-    if depth > MAX_SWEEP_TREE_DEPTH {
-        return Err(ContainmentFault::GitFault(format!(
-            "post-anchor sweep deeper than {MAX_SWEEP_TREE_DEPTH} levels at {}",
-            disk_dir.display()
-        )));
-    }
-    let entries = match fs::read_dir(disk_dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(io_fault("post-anchor readdir", disk_dir, &err)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|err| io_fault("post-anchor entry", disk_dir, &err))?;
-        let name = entry.file_name();
-        let child = disk_dir.join(&name);
-        let child_rel = rel_dir.join(&name);
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(_) => continue,
-        };
-        if meta.is_dir() {
-            prune_post_anchor_leftovers(&child, anchor_paths, &child_rel, removed, depth + 1)?;
-        } else if !anchor_paths.contains(&child_rel) {
-            fs::remove_file(&child).map_err(|err| io_fault("post-anchor remove", &child, &err))?;
-            removed.push(child_rel);
-        }
-    }
-    Ok(())
-}
-fn write_tree_to_worktree(
-    repo: &gix::Repository,
-    tree: &gix::Tree<'_>,
-    disk_dir: &Path,
-    rel_dir: &Path,
-    restored: &mut Vec<RestoredEntry>,
-    depth: usize,
-) -> Result<(), ContainmentFault> {
-    if depth > MAX_SWEEP_TREE_DEPTH {
-        return Err(ContainmentFault::GitFault(format!(
-            "checkout tree deeper than {MAX_SWEEP_TREE_DEPTH} levels at {}",
-            disk_dir.display()
-        )));
-    }
-    let tree_ref = tree
-        .decode()
-        .map_err(|err| git_fault("tree decode", err))?;
-    for entry in tree_ref.entries {
-        let name = bstr_to_path(entry.filename);
-        let child = disk_dir.join(&name);
-        let child_rel = rel_dir.join(&name);
-        if entry.mode.is_tree() {
-            fs::create_dir_all(&child).map_err(|err| io_fault("checkout mkdir", &child, &err))?;
-            let subtree = repo
-                .find_tree(entry.oid.to_owned())
-                .map_err(|err| git_fault("subtree read", err))?;
-            write_tree_to_worktree(repo, &subtree, &child, &child_rel, restored, depth + 1)?;
-        } else if entry.mode.is_commit() {
-        } else if entry.mode.is_link() {
-            write_symlink(repo, entry.oid, &child)?;
-            restored.push(RestoredEntry { rel: child_rel, oid: entry.oid.to_owned(), mode: index_mode_of(&entry.mode) });
-        } else {
-            write_blob_file(repo, entry.oid, &child, entry.mode)?;
-            restored.push(RestoredEntry { rel: child_rel, oid: entry.oid.to_owned(), mode: index_mode_of(&entry.mode) });
-        }
-    }
-    Ok(())
-}
-fn sync_index_to_worktree(
-    repo: &gix::Repository,
-    restored: &[RestoredEntry],
-) -> Result<(), ContainmentFault> {
-    if restored.is_empty() {
-        return Ok(());
-    }
-    let workdir = repo
-        .work_dir()
-        .ok_or_else(|| ContainmentFault::GitFault("worktree dir unavailable".into()))?
-        .to_path_buf();
-    let snapshot = repo
-        .index_or_empty()
-        .map_err(|err| git_fault("index open", err))?;
-    let mut index: gix::index::File = (**snapshot).clone();
-    for entry in restored {
-        let rel_bstr = gix::bstr::ByteSlice::as_bstr(entry.rel.as_os_str().as_encoded_bytes());
-        let disk = workdir.join(&entry.rel);
-        let stat = worktree_stat(&disk)?;
-        match index.entry_index_by_path_and_stage(
-            rel_bstr,
-            gix::index::entry::Stage::Unconflicted,
-        ) {
-            Some(position) => {
-                let slot = &mut index.entries_mut()[position];
-                slot.id = entry.oid;
-                slot.mode = entry.mode;
-                slot.stat = stat;
-            }
-            None => {
-                index.dangerously_push_entry(
-                    stat,
-                    entry.oid,
-                    gix::index::entry::Flags::empty(),
-                    entry.mode,
-                    rel_bstr,
-                );
-            }
-        }
-    }
-    index.sort_entries();
-    index
-        .write(gix::index::write::Options {
-            extensions: gix::index::write::Extensions::None,
-            skip_hash: false,
-        })
-        .map_err(|err| git_fault("index write", err))?;
-    Ok(())
-}
-fn sync_index_removals(
-    repo: &gix::Repository,
-    gone: &[PathBuf],
-) -> Result<(), ContainmentFault> {
-    let snapshot = repo
-        .index_or_empty()
-        .map_err(|err| git_fault("index open", err))?;
-    let mut index: gix::index::File = (**snapshot).clone();
-    let gone_bstrs: Vec<gix::bstr::BString> = gone
-        .iter()
-        .map(|rel| {
-            gix::bstr::BString::from(rel.as_os_str().as_encoded_bytes().to_vec())
-        })
-        .collect();
-    index.remove_entries(|_position, path, _entry| {
-        gone_bstrs.iter().any(|gone| gone.as_bstr() == path)
-    });
-    index
-        .write(gix::index::write::Options {
-            extensions: gix::index::write::Extensions::None,
-            skip_hash: false,
-        })
-        .map_err(|err| git_fault("index write", err))?;
-    Ok(())
-}
-fn worktree_stat(disk: &Path) -> Result<gix::index::entry::Stat, ContainmentFault> {
-    let metadata = fs::metadata(disk)
-        .map_err(|err| io_fault("restored stat", disk, &err))?;
-    let (secs, nsecs) = metadata
-        .modified()
-        .ok()
-        .and_then(|stamp| stamp.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| (duration.as_secs() as u32, duration.subsec_nanos()))
-        .unwrap_or((0, 0));
-    let time = gix::index::entry::stat::Time { secs, nsecs };
-    Ok(gix::index::entry::Stat {
-        mtime: time,
-        ctime: time,
-        dev: 0,
-        ino: 0,
-        uid: 0,
-        gid: 0,
-        size: metadata.len() as u32,
-    })
 }
 fn inject_fence(existing: Option<&str>, fence_body: &str) -> String {
     let fenced_block = format!("{SYNC_FENCE_BEGIN}\n{fence_body}\n{SYNC_FENCE_END}\n");
@@ -724,9 +464,7 @@ impl WorktreePort for GixWorktreeAdapter {
                 .truncate(false)
                 .open(&target)
                 .map_err(|err| io_fault("lock open", &target, &err))?;
-            use std::os::fd::AsRawFd;
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
+            if file.try_lock().is_err() {
                 return Err(ContainmentFault::LockBusy);
             }
             let _ = file.set_len(0);
@@ -965,34 +703,46 @@ impl WorktreePort for GixWorktreeAdapter {
         let entry = anchor_tree
             .lookup_entry_by_path(&rel)
             .map_err(|err| git_fault("anchor tree lookup", err))?;
-        let Some(entry) = entry else {
+        if entry.is_none() {
             return Ok(());
-        };
-        let disk = root.join(&rel);
-        let mut restored: Vec<RestoredEntry> = Vec::new();
-        if entry.mode().is_tree() {
-            let subtree = entry
-                .object()
-                .map_err(|err| git_fault("anchor subtree read", err))?
-                .try_into_tree()
-                .map_err(|err| git_fault("anchor entry not a tree", err))?;
-            fs::create_dir_all(&disk).map_err(|err| io_fault("checkout mkdir", &disk, &err))?;
-            write_tree_to_worktree(&repo, &subtree, &disk, &rel, &mut restored, 0)?;
-            let mut anchor_paths: Vec<PathBuf> = Vec::new();
-            anchor_tree_paths(&repo, &subtree, &rel, &mut anchor_paths, 0)?;
-            let mut post_anchor: Vec<PathBuf> = Vec::new();
-            prune_post_anchor_leftovers(&disk, &anchor_paths, &rel, &mut post_anchor, 0)?;
-            if !post_anchor.is_empty() {
-                sync_index_removals(&repo, &post_anchor)?;
-            }
-        } else if entry.mode().is_link() {
-            write_symlink(&repo, entry.oid(), &disk)?;
-            restored.push(RestoredEntry { rel: rel.clone(), oid: entry.oid().to_owned(), mode: index_mode_of(&entry.mode()) });
-        } else if entry.mode().is_blob() {
-            write_blob_file(&repo, entry.oid(), &disk, entry.mode())?;
-            restored.push(RestoredEntry { rel: rel.clone(), oid: entry.oid().to_owned(), mode: index_mode_of(&entry.mode()) });
         }
-        sync_index_to_worktree(&repo, &restored)?;
+        let rel_str = rel
+            .to_str()
+            .ok_or_else(|| {
+                ContainmentFault::GitFault(format!("non-utf8 unit path {}", rel.display()))
+            })?
+            .trim_start_matches("./")
+            .to_string();
+        run_git(
+            root,
+            &["checkout", "-f", anchor_sha, "--", &rel_str],
+            "restore anchor tree",
+        )?;
+        let added = run_git(
+            root,
+            &[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--diff-filter=A",
+                "-z",
+                anchor_sha,
+                "HEAD",
+                "--",
+                &rel_str,
+            ],
+            "list post-anchor additions",
+        )?;
+        let additions: Vec<&str> = added
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .collect();
+        for chunk in additions.chunks(64) {
+            let mut args: Vec<&str> = vec!["rm", "-f", "--ignore-unmatch", "--"];
+            args.extend(chunk.iter().copied());
+            run_git(root, &args, "prune post-anchor additions")?;
+        }
+        run_git(root, &["clean", "-fdx", "--", &rel_str], "prune untracked leftovers")?;
         Ok(())
     }
 
@@ -1265,17 +1015,6 @@ fn serialize_manifest(manifest: &DomainManifest) -> Result<Vec<u8>, ContainmentF
         .map(|body| body.into_bytes())
         .map_err(|err| ContainmentFault::GitFault(format!("manifest serialize: {err}")))
 }
-fn manifest_tmp_path(target: &Path) -> PathBuf {
-    let parent = match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let file_name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    parent.join(format!(".{file_name}.{}.tmp", unique_suffix()))
-}
 #[derive(Debug, Default)]
 pub struct SshSignerAdapter;
 impl SignerVerifyPort for SshSignerAdapter {
@@ -1320,52 +1059,40 @@ impl SignerVerifyPort for SshSignerAdapter {
         &self,
         updates: &[(PathBuf, DomainManifest)],
     ) -> Result<(), ContainmentFault> {
-        let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let result = (|| -> Result<(), ContainmentFault> {
+        let mut staged: Vec<(tempfile::NamedTempFile, PathBuf)> = Vec::new();
+        (|| -> Result<(), ContainmentFault> {
             for (path, manifest) in updates {
                 let target = resolve_writable(path);
                 let body = serialize_manifest(manifest)?;
-                if let Some(parent) = target.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        fs::create_dir_all(parent)
-                            .map_err(|err| io_fault("manifest mkdir", parent, &err))?;
-                    }
-                }
-                let tmp = manifest_tmp_path(&target);
-                let write = (|| -> std::io::Result<()> {
-                    let mut file = fs::File::create(&tmp)?;
-                    file.write_all(&body)?;
-                    file.sync_all()?;
-                    drop(file);
-                    Ok(())
-                })();
-                if let Err(err) = write {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(io_fault("manifest stage", &target, &err));
-                }
+                let parent = match target.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+                    _ => PathBuf::from("."),
+                };
+                fs::create_dir_all(&parent)
+                    .map_err(|err| io_fault("manifest mkdir", &parent, &err))?;
+                let mut tmp = tempfile::NamedTempFile::new_in(&parent)
+                    .map_err(|err| io_fault("manifest stage", &target, &err))?;
+                tmp.write_all(&body)
+                    .and_then(|()| tmp.flush())
+                    .and_then(|()| tmp.as_file().sync_all())
+                    .map_err(|err| io_fault("manifest stage", &target, &err))?;
                 staged.push((tmp, target));
             }
             let originals: Vec<(PathBuf, Option<Vec<u8>>)> = staged
                 .iter()
                 .map(|(_, target)| (target.clone(), fs::read(target).ok()))
                 .collect();
-            for (idx, (tmp, target)) in staged.iter().enumerate() {
-                if let Err(err) = rename_with_backoff(tmp, target) {
+            for (idx, (tmp, target)) in staged.into_iter().enumerate() {
+                if let Err(err) = tmp.persist(&target) {
                     for (done_target, original) in originals.iter().take(idx) {
                         if let Some(bytes) = original {
-                            let _ = fs::write(done_target, bytes);
+                            drop(fs::write(done_target, bytes));
                         }
                     }
-                    return Err(io_fault("manifest swap", target, &err));
+                    return Err(io_fault("manifest swap", &target, &err.error));
                 }
             }
             Ok(())
-        })();
-        if result.is_err() {
-            for (tmp, _) in &staged {
-                let _ = fs::remove_file(tmp);
-            }
-        }
-        result
+        })()
     }
 }
