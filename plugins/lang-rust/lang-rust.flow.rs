@@ -17,10 +17,11 @@ pub fn grammar() -> LanguageGrammar {
 }
 
 pub fn resolve_imports(root: &Path, modules: &[ParsedModule], port: &dyn RustWorkspacePort) -> Vec<ImportEdge> {
+    let index = port.read_workspace_index(root);
     let Ok(manifests) = port.read_manifests(root) else {
         return Vec::new();
     };
-    resolver::resolve_cargo_imports(&manifests, modules)
+    resolver::resolve_cargo_imports(&manifests, modules, &index)
 }
 
 pub fn compiler_cmd(unit: &UnitState, port: &dyn RustWorkspacePort) -> Option<CompilerSpec> {

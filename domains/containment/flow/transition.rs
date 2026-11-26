@@ -416,10 +416,15 @@ fn sync_repo_harnesses(
         .collect();
     let summary = RepoMapSummary { units: entries, config: snap.config.clone() };
     let map_md = sync.render_repo_map(&summary);
-    worktree.write_repo_map_atomic(&root.join("REPO_MAP.md"), &map_md)?;
+    let repo_map_rel = kernel_ir::repo_map_rel_for_branch(kernel_ir::current_branch(root).as_deref());
+    worktree.write_repo_map_atomic(&root.join(repo_map_rel), &map_md)?;
     let body = sync.render_fence(&summary);
     let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();
-    Ok(worktree.sync_harnesses_batch(&updates)?)
+    Ok(worktree.sync_harnesses_batch(
+        &updates,
+        &snap.config.containment.sync.fence_begin,
+        &snap.config.containment.sync.fence_end,
+    )?)
 }
 fn execute_restore_checkout(
     root: &Path,
@@ -466,8 +471,8 @@ fn execute_restore_checkout(
         .filter(|p| path_starts_with_os(&normalize_lexical(p), &unit_root))
         .collect();
     if !leftovers.is_empty() {
-        let quarantine_dir = root.join(".lasagna/quarantine");
-        worktree.move_to_quarantine(root, &leftovers, &quarantine_dir)?;
+        let quarantine_dir = root.join(&snap.config.containment.sweep.quarantine_dir);
+        worktree.move_to_quarantine(root, &leftovers, &quarantine_dir, &snap.legacy_paths)?;
     }
 
     Ok(Some(hash))

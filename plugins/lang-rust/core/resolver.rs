@@ -5,10 +5,33 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
 
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceIndex {
+    pub unit_ids: BTreeMap<PathBuf, String>,
+    pub contract_ids: BTreeMap<PathBuf, String>,
+    pub external_roots: BTreeMap<String, PathBuf>,
+}
+
+impl WorkspaceIndex {
+    pub fn is_external_dir(&self, dir: &Path) -> bool {
+        self.external_roots
+            .values()
+            .any(|root| dir.strip_prefix(root).is_ok())
+    }
+
+    pub fn domain_of(&self, dir: &Path) -> Option<String> {
+        if let Some(contract_id) = self.contract_ids.get(dir) {
+            return Some(contract_id.clone());
+        }
+        self.unit_ids.get(dir).cloned()
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CrateEntry {
     dir: PathBuf,
     package_name: String,
+    domain: Option<String>,
 }
 
 pub fn package_name_of(manifest: &str) -> Option<String> {
@@ -253,13 +276,8 @@ fn resolve_specifier(
         return Some((dst, None, layer));
     }
     let entry = by_name.get(&first_norm)?;
-    let unit_id = entry
-        .dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())?;
     let dst = module_file(&entry.dir, &rest);
-    let domain = Some(DomainId(unit_id.to_string()));
+    let domain = entry.domain.clone().map(DomainId);
     let layer = rest.first().and_then(|seg| layer_of_segment(seg));
     Some((dst, domain, layer))
 }
@@ -267,12 +285,25 @@ fn resolve_specifier(
 pub fn resolve_cargo_imports(
     manifests: &[(PathBuf, String)],
     modules: &[ParsedModule],
+    index: &WorkspaceIndex,
 ) -> Vec<ImportEdge> {
     let mut by_name: BTreeMap<String, CrateEntry> = BTreeMap::new();
     for (manifest_path, contents) in manifests {
         let Some(package_name) = package_name_of(contents) else { continue };
         let dir = manifest_path.parent().unwrap_or(Path::new("")).to_path_buf();
-        by_name.insert(normalize_crate(&package_name), CrateEntry { dir, package_name });
+        let domain = if index.is_external_dir(&dir) {
+            None
+        } else {
+            index
+                .domain_of(&dir)
+                .or_else(|| {
+                    dir.file_name()
+                        .and_then(|name| name.to_str())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                })
+        };
+        by_name.insert(normalize_crate(&package_name), CrateEntry { dir, package_name, domain });
     }
 
     let mut edges: Vec<ImportEdge> = Vec::new();

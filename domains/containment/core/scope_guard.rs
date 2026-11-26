@@ -195,19 +195,48 @@ pub(crate) fn scope_allowed_roots(scope: &ExecutionScope, units: &[UnitScopeSpec
         }
         ExecutionScope::Domain { target } | ExecutionScope::App { target } => target,
     };
-    let unit_roots: Vec<PathBuf> = units
+    let scoped: Vec<&UnitScopeSpec> = units
         .iter()
         .filter(|unit| unit.unit.0 == *target)
-        .map(|unit| normalize_lexical(&unit.root_dir))
         .collect();
-    if !unit_roots.is_empty() {
-        return unit_roots;
+    if !scoped.is_empty() {
+        let mut roots: Vec<PathBuf> = scoped
+            .iter()
+            .map(|unit| normalize_lexical(&unit.root_dir))
+            .collect();
+        for unit in scoped {
+            roots.extend(writable_rule_roots(unit));
+        }
+        return roots;
     }
     let categories: &[&str] = match scope {
         ExecutionScope::App { .. } => APP_SCOPE_ROOTS.as_slice(),
         _ => DOMAIN_SCOPE_ROOTS.as_slice(),
     };
     categories.iter().map(|category| PathBuf::from(category).join(target)).collect()
+}
+
+fn writable_rule_roots(unit: &UnitScopeSpec) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for rule in &unit.phase.write_rules {
+        if !matches!(rule.access, WriteAccess::Writable | WriteAccess::AdditiveContractOnly) {
+            continue;
+        }
+        for pattern in resolve_rule_alternatives(&rule.target, Some(&unit.root_dir)) {
+            let root = pattern
+                .trim_end_matches("/**")
+                .trim_end_matches("/*")
+                .to_string();
+            if root.is_empty() || root == "**" || contains_glob_meta(&root) {
+                continue;
+            }
+            let normalized = normalize_lexical(Path::new(&root));
+            if !roots.contains(&normalized) {
+                roots.push(normalized);
+            }
+        }
+    }
+    roots
 }
 
 pub(crate) fn out_of_scope(rel_path: &Path, allowed_roots: &[PathBuf]) -> bool {
@@ -266,19 +295,19 @@ fn diagnostic(
 pub const SYNC_FENCE_BEGIN: &str = "<!-- lasagna:begin -->";
 pub const SYNC_FENCE_END: &str = "<!-- lasagna:end -->";
 
-pub fn fence_update_only(head: &[u8], work: &[u8]) -> bool {
+pub fn fence_update_only(head: &[u8], work: &[u8], fence_begin: &str, fence_end: &str) -> bool {
     if head == work {
         return true;
     }
     let split_outside = |bytes: &[u8]| -> Option<Vec<u8>> {
-        let begin = find_marker(bytes, SYNC_FENCE_BEGIN)?;
-        let end = find_marker(bytes, SYNC_FENCE_END)?;
+        let begin = find_marker(bytes, fence_begin)?;
+        let end = find_marker(bytes, fence_end)?;
         if end < begin {
             return None;
         }
         let mut out = Vec::with_capacity(bytes.len());
         out.extend_from_slice(&bytes[..begin]);
-        out.extend_from_slice(&bytes[end + SYNC_FENCE_END.len()..]);
+        out.extend_from_slice(&bytes[end + fence_end.len()..]);
         Some(out)
     };
     match (split_outside(head), split_outside(work)) {
@@ -404,6 +433,31 @@ pub fn evaluate_scope_and_write_rules_units(
                         &rel_path,
                         &unit.phase.id,
                         None,
+                        Some(unit),
+                    ));
+                    result.violating_paths.push(rel_path.clone());
+                }
+            }
+        } else if rel_path != Path::new(KERNEL_SYNC_EXEMPT) {
+            let mut granted = false;
+            let mut denied: Option<(&UnitScopeSpec, Option<WriteAccess>)> = None;
+            for unit in units {
+                match phase_write_access(&unit.phase, &rel_path) {
+                    Some(WriteAccess::Writable | WriteAccess::AdditiveContractOnly) => {
+                        granted = true;
+                    }
+                    Some(access) => {
+                        denied = denied.or(Some((unit, Some(access))));
+                    }
+                    None => {}
+                }
+            }
+            if !granted {
+                if let Some((unit, access)) = denied {
+                    result.diagnostics.push(boundary_diagnostic(
+                        &rel_path,
+                        &unit.phase.id,
+                        access,
                         Some(unit),
                     ));
                     result.violating_paths.push(rel_path.clone());

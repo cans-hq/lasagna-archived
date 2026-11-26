@@ -1,24 +1,29 @@
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
 use serde_json::Value;
 
-const EXIT_TOPOLOGY: u8 = 1;
+use plugin_abi::idl::hooks::glob_match;
 
-fn str_list(v: Option<&Value>) -> Vec<String> {
+use crate::core::layout_rules;
+use crate::core::spatial_units::{self, UnitCtx};
+
+pub(crate) const EXIT_TOPOLOGY: u8 = 1;
+
+pub(crate) fn str_list(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default()
 }
 
-fn u32_of(v: Option<&Value>) -> Option<u32> {
+pub(crate) fn u32_of(v: Option<&Value>) -> Option<u32> {
     v.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
 }
 
-fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
     let direct = cfg.get(key).filter(|v| !v.is_null());
     direct
         .or_else(|| cfg.get("config").and_then(|c| c.get(key)).filter(|v| !v.is_null()))
@@ -26,13 +31,16 @@ fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
         .or_else(|| cfg.get("snapshot").and_then(|s| s.get("config")).and_then(|c| c.get(key)).filter(|v| !v.is_null()))
 }
 
-fn topology_of(cfg: &Value) -> Option<&Value> {
+pub(crate) fn topology_of(cfg: &Value) -> Option<&Value> {
     section(cfg, "topology")
 }
 
-use plugin_abi::idl::hooks::glob_match;
+pub(crate) fn normalize_rel(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    raw.trim_start_matches("./").to_string()
+}
 
-fn diagnostic(
+pub(crate) fn diagnostic(
     rule_id: &str,
     code: &str,
     message: String,
@@ -40,17 +48,31 @@ fn diagnostic(
     file: &Path,
     domain: Option<&kernel_ir::idl::workspace::DomainId>,
 ) -> Diagnostic {
+    diagnostic_exit(rule_id, code, kernel_ir::idl::telemetry::Severity::Error, EXIT_TOPOLOGY, message, hint, file, domain, None)
+}
+
+pub(crate) fn diagnostic_exit(
+    rule_id: &str,
+    code: &str,
+    severity: kernel_ir::idl::telemetry::Severity,
+    exit_code: u8,
+    message: String,
+    hint: &str,
+    file: &Path,
+    domain: Option<&kernel_ir::idl::workspace::DomainId>,
+    unit: Option<String>,
+) -> Diagnostic {
     Diagnostic {
         rule_id: rule_id.to_string(),
-        severity: kernel_ir::idl::telemetry::Severity::Error,
+        severity,
         domain: domain.cloned(),
         file: file.to_path_buf(),
         span: None,
         message: format!("{} ({})", code, message),
         agent_fix_hint: hint.to_string(),
-        exit_code: EXIT_TOPOLOGY,
+        exit_code,
         pipeline_layer: kernel_ir::idl::telemetry::PipelineLayer::L1,
-        unit: None,
+        unit,
         phase: None,
         symbol: None,
         snippet: None,
@@ -227,40 +249,143 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
     diags
 }
 
-fn macro_root(path: &str) -> Option<&str> {
-    let first = path.split('/').next()?;
-    if first.is_empty() {
+pub(crate) fn macro_roots(topo: Option<&Value>) -> Vec<String> {
+    let mut roots: Vec<String> = topo
+        .and_then(|t| t.get("units"))
+        .and_then(|u| u.get("unit_roots"))
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.keys()
+                .map(|k| k.trim_end_matches('*').trim_end_matches('/').to_string())
+                .filter(|r| !r.is_empty() && !r.contains('*'))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if roots.is_empty() {
+        roots = ["domains", "plugins", "apps", "contracts", "platform", "frontend", "infra"]
+            .iter()
+            .map(|r| r.to_string())
+            .collect();
+    }
+    roots
+}
+
+pub(crate) fn macro_root_for(rel: &str, roots: &[String]) -> Option<String> {
+    roots
+        .iter()
+        .find(|r| rel == r.as_str() || rel.starts_with(&format!("{}/", r)))
+        .cloned()
+}
+
+pub(crate) fn codegen_paths(topo: Option<&Value>) -> Option<Vec<String>> {
+    let exemptions = topo.and_then(|t| t.get("exemptions")).and_then(|e| e.get("codegen"))?;
+    let bypass = exemptions.get("bypass_depth").and_then(Value::as_bool).unwrap_or(false);
+    if !bypass {
         return None;
     }
-    Some(first)
+    Some(str_list(exemptions.get("paths")))
+}
+
+fn depth_diagnostics(
+    batch: &[ParsedModule],
+    topo: Option<&Value>,
+    units: &[UnitCtx],
+    roots: &[String],
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    let global_max = topo.and_then(|t| u32_of(t.get("max_depth")));
+    let Some(global_max) = global_max else { return diags };
+    let codegen = codegen_paths(topo);
+    for m in batch {
+        let rel = normalize_rel(&m.path);
+        if let Some(pats) = &codegen {
+            if pats.iter().any(|p| glob_match(p, &rel)) {
+                continue;
+            }
+        }
+        if macro_root_for(&rel, roots).is_none() {
+            continue;
+        }
+        let owner = units
+            .iter()
+            .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)));
+        let allowed = owner.and_then(|u| u.kind_max_depth).unwrap_or(global_max);
+        let depth = rel.split('/').count().saturating_sub(2);
+        if depth > allowed as usize {
+            diags.push(diagnostic(
+                "rule-topology/strict-single-file-dir",
+                "MAX_DEPTH_EXCEEDED",
+                format!("module {} nests {} layers below its unit root (max {})", rel, depth, allowed),
+                "flatten the directory or split the unit",
+                &m.path,
+                m.domain.as_ref(),
+            ));
+        }
+    }
+    diags
+}
+
+fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    let pragma_max: u32 = cfg
+        .get("max_pragmas_per_unit")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(3);
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    for m in batch {
+        if m.pragmas.is_empty() {
+            continue;
+        }
+        let rel = normalize_rel(&m.path);
+        let owner = units
+            .iter()
+            .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)));
+        let (root, p4) = match owner {
+            Some(u) => (u.root.clone(), u.phase_rank == 4),
+            None => (rel.split('/').take(2).collect::<Vec<_>>().join("/"), false),
+        };
+        if !p4 {
+            continue;
+        }
+        *totals.entry(root.clone()).or_insert(0) += m.pragmas.len();
+        for p in &m.pragmas {
+            if p.approved_by.as_deref().is_none_or(|a| a.trim().is_empty()) {
+                diags.push(diagnostic_exit(
+                    "rule-topology/max-pragmas-per-unit",
+                    "INVALID_PRAGMA",
+                    kernel_ir::idl::telemetry::Severity::Error,
+                    4,
+                    format!("pragma for {} at {} survives at P4 without approved_by attribution", p.rule_id, rel),
+                    "add approved_by: to the pragma or let it expire before P4",
+                    &m.path,
+                    m.domain.as_ref(),
+                    None,
+                ));
+            }
+        }
+    }
+    for (root, count) in totals {
+        if count > pragma_max as usize {
+            diags.push(diagnostic_exit(
+                "rule-topology/max-pragmas-per-unit",
+                "MAX_PRAGMAS_PER_UNIT",
+                kernel_ir::idl::telemetry::Severity::Error,
+                EXIT_TOPOLOGY,
+                format!("unit {} carries {} pragmas (max {})", root, count, pragma_max),
+                "fix the violations instead of waiving more rules",
+                &Path::new(&root).join("manifest.yaml"),
+                None,
+                None,
+            ));
+        }
+    }
+    diags
 }
 
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let topo = topology_of(cfg);
-    // UNMAPPED_FILE_ERROR (ARCH §9.3 Exit 1): tracked files outside every unit
-    // and the root allowlist fail L1 immediately (kernel-ir §workspace: "Immediate
-    // Layer 1 failure if non-empty"). Population lives in assemble_snapshot.
-    let unmapped: Vec<String> = cfg
-        .get("unmapped_files")
-        .and_then(Value::as_array)
-        .map(|files| {
-            files
-                .iter()
-                .filter_map(|f| f.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    for rel in &unmapped {
-        diags.push(diagnostic(
-            "rule-topology/strict-single-file-dir",
-            "UNMAPPED_FILE_ERROR",
-            format!("tracked file {rel} is outside every unit root and the root allowlist"),
-            "move the file into a unit, a unit_root glob, or extend root_allowlist",
-            &std::path::PathBuf::from(rel),
-            None,
-        ));
-    }
     let root_allowlist: Vec<String> = topo
         .and_then(|t| t.get("root_allowlist"))
         .map(|v| str_list(Some(v)))
@@ -273,47 +398,18 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
         .and_then(|t| t.get("banned_patterns"))
         .map(|v| str_list(Some(v)))
         .unwrap_or_default();
-    let max_depth: Option<u32> = topo.and_then(|t| u32_of(t.get("max_depth")));
     let reject_zero_loc: bool = topo
         .and_then(|t| t.get("reject_zero_loc_files"))
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let file_limits = topo.and_then(|t| t.get("file_limits"));
-    let dir_layer_max: Option<u32> = file_limits
-        .and_then(|f| f.get("dir_layer"))
-        .and_then(|d| u32_of(d.get("max")));
-    let dir_layer_min: Option<u32> = file_limits
-        .and_then(|f| f.get("dir_layer"))
-        .and_then(|d| u32_of(d.get("min")));
-    let min_exempt_layers: Vec<String> = file_limits
-        .and_then(|f| f.get("dir_layer"))
-        .and_then(|d| d.get("min_exempt_layers"))
-        .map(|v| str_list(Some(v)))
-        .unwrap_or_default();
-    let contract_max: Option<u32> = file_limits.and_then(|f| u32_of(f.get("contract_max")));
-    let tests_max: Option<u32> = file_limits.and_then(|f| u32_of(f.get("tests_max")));
-    let barrel_policy: String = topo
-        .and_then(|t| t.get("barrel_policy"))
-        .and_then(Value::as_str)
-        .unwrap_or("domain_root_only")
-        .to_string();
-    let barrel_root_only = barrel_policy == "domain_root_only";
-    let codegen_bypass_depth: Vec<String> = topo
-        .and_then(|t| t.get("exemptions"))
-        .and_then(|e| e.get("codegen"))
-        .and_then(|c| c.get("paths"))
-        .map(|v| str_list(Some(v)))
-        .unwrap_or_default();
-    let reject_phantom_claims: bool = cfg
-        .get("namespaces")
-        .and_then(|n| n.get("locks"))
-        .and_then(|l| l.get("reject_phantom_claims"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+
+    let units = spatial_units::collect_units(cfg);
+    let roots = macro_roots(topo);
+    let limits = spatial_units::spatial_limits(topo);
+    let reject_phantom_claims = spatial_units::reject_phantom_claims(cfg);
 
     for m in batch {
-        let path_str = m.path.to_string_lossy().into_owned();
-        let rel = path_str.trim_start_matches("./").to_string();
+        let rel = normalize_rel(&m.path);
 
         if reject_zero_loc {
             let loc = m.bpe_tokens as usize
@@ -371,8 +467,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        if let Some(legacy_globs) = topo.and_then(|t| t.get("legacy_paths")).map(|v| str_list(Some(v))) {
-            let in_legacy = legacy_globs.iter().any(|g| {
+        if !limits.legacy_paths.is_empty() {
+            let in_legacy = limits.legacy_paths.iter().any(|g| {
                 let stem = g.trim_matches('*').trim_matches('/');
                 !stem.is_empty() && rel.starts_with(stem)
             });
@@ -388,55 +484,11 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        let codegen_exempt = codegen_bypass_depth
-            .iter()
-            .any(|g| glob_match(g, &rel) || glob_match(g, &path_str));
-
-        if let Some(max) = max_depth {
-            if let Some(root) = macro_root(&rel) {
-                let depth = rel.split('/').count().saturating_sub(2);
-                let allowed_extra = if root == "apps" || root == "frontend" { 2 } else { 0 };
-                if depth > (max as usize + allowed_extra) && !codegen_exempt {
-                    diags.push(diagnostic(
-                        "rule-topology/strict-single-file-dir",
-                        "MAX_DEPTH_EXCEEDED",
-                        format!("module {} nests {} layers below its unit root (max {})", rel, depth, max),
-                        "flatten the directory or split the unit",
-                        &m.path,
-                        m.domain.as_ref(),
-                    ));
-                }
-            }
-        }
-
-        if let Some(max_files) = dir_layer_max {
-            let mut parent = m.path.clone();
-            parent.pop();
-            let in_unit = batch
-                .iter()
-                .filter(|other| {
-                    let mut op = other.path.clone();
-                    op.pop();
-                    op == parent
-                })
-                .count();
-            if in_unit > max_files as usize {
-                diags.push(diagnostic(
-                    "rule-topology/strict-single-file-dir",
-                    "DIR_LAYER_FILE_LIMIT",
-                    format!("{} files in one layer directory (max {})", in_unit, max_files),
-                    "split the layer directory into units",
-                    &m.path,
-                    m.domain.as_ref(),
-                ));
-            }
-        }
-
         if !root_allowlist.is_empty() {
-            let in_unit_root = macro_root(&rel).is_some();
+            let in_unit_root = macro_root_for(&rel, &roots).is_some();
             let whitelisted = root_allowlist
                 .iter()
-                .any(|g| glob_match(g, &rel) || glob_match(g, &path_str));
+                .any(|g| glob_match(g, &rel) || glob_match(g, &m.path.to_string_lossy()));
             if !in_unit_root && !whitelisted {
                 diags.push(diagnostic(
                     "rule-topology/strict-single-file-dir",
@@ -449,65 +501,13 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        if let Some(min) = dir_layer_min {
-            let in_layer_dir = rel.split('/').count() > 3;
-            if let (true, Some(layer_seg)) = (in_layer_dir, layer_segment_of(&rel)) {
-                let exempt = min_exempt_layers.iter().any(|l| *l == layer_seg);
-                let mut parent = m.path.clone();
-                parent.pop();
-                let siblings = batch
-                    .iter()
-                    .filter(|other| {
-                        let mut op = other.path.clone();
-                        op.pop();
-                        op == parent
-                    })
-                    .count();
-                if !exempt && siblings < min as usize {
-                    diags.push(warning_diagnostic(
-                        "rule-topology/strict-single-file-dir",
-                        "TOPOLOGY_SINGLE_FILE_DIR",
-                        format!("layer directory holds {} file(s) (min {} for dir layout)", siblings, min),
-                        "flatten the layer file (naming.flat_pattern) or merge siblings",
-                        &m.path,
-                        m.domain.as_ref(),
-                    ));
-                }
-            }
-        }
-
     }
 
-    for (contract_root, count) in layer_file_counts(batch, "idl") {
-        if let Some(max) = contract_max {
-            if count > max as usize {
-                diags.push(diagnostic(
-                    "rule-topology/strict-single-file-dir",
-                    "CONTRACT_FILE_LIMIT",
-                    format!("contract idl {} holds {} files (max {})", contract_root, count, max),
-                    "split the contract surface",
-                    &Path::new(&contract_root).join("manifest.yaml"),
-                    None,
-                ));
-            }
-        }
-    }
-    for (unit, count) in layer_file_counts(batch, "tests") {
-        if let Some(max) = tests_max {
-            if count > max as usize {
-                diags.push(diagnostic(
-                    "rule-topology/strict-single-file-dir",
-                    "TESTS_FILE_LIMIT",
-                    format!("tests layer {} holds {} files (max {})", unit, count, max),
-                    "split the test suite into tiers",
-                    &Path::new(&unit).join("manifest.yaml"),
-                    None,
-                ));
-            }
-        }
-    }
+    diags.extend(depth_diagnostics(batch, topo, &units, &roots));
+    diags.extend(layout_rules::spatial_diagnostics(batch, cfg, &units, &roots));
+    diags.extend(pragma_diagnostics(batch, cfg, &units));
 
-    if barrel_root_only {
+    if limits.barrel_policy == "domain_root_only" {
         for m in batch {
             let rel = m.path.to_string_lossy().trim_start_matches("./").to_string();
             let name = rel.rsplit('/').next().unwrap_or(&rel);
@@ -527,7 +527,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 diags.push(diagnostic(
                     "rule-topology/strict-single-file-dir",
                     "BARREL_POLICY_VIOLATED",
-                    format!("re-export barrel {} outside the unit root (barrel_policy {})", rel, barrel_policy),
+                    format!("re-export barrel {} outside the unit root (barrel_policy {})", rel, limits.barrel_policy),
                     "hoist the barrel to the unit root or import the concrete module",
                     &m.path,
                     m.domain.as_ref(),
@@ -541,59 +541,9 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     }
 
     diags.extend(agent_md_rules(cfg));
-
-    let pragma_max: u32 = cfg
-        .get("max_pragmas_per_unit")
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .unwrap_or(3);
     diags.extend(rule_of_three_clones(batch, cfg));
 
-    let mut per_unit: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for m in batch {
-        for p in &m.pragmas {
-            let path_str = m.path.to_string_lossy().into_owned();
-            let unit = path_str.split('/').take(2).collect::<Vec<_>>().join("/");
-            if per_unit.insert((unit.clone(), p.rule_id.clone())) {
-                *counts.entry(unit).or_insert(0) += 1;
-            }
-        }
-    }
-    for (unit, count) in counts {
-        if count > pragma_max as usize {
-            diags.push(diagnostic(
-                "rule-topology/max-pragmas-per-unit",
-                "MAX_PRAGMAS_PER_UNIT",
-                format!("unit {} carries {} distinct waived rules (max {})", unit, count, pragma_max),
-                "fix the violations instead of waiving more rules",
-                &Path::new(&unit).join("manifest.yaml"),
-                None,
-            ));
-        }
-    }
-
     diags
-}
-
-fn layer_segment_of(rel: &str) -> Option<String> {
-    let mut segs = rel.split('/');
-    let _root = segs.next()?;
-    let _unit = segs.next()?;
-    segs.next().map(|s| s.to_string())
-}
-
-fn layer_file_counts(batch: &[ParsedModule], layer: &str) -> Vec<(String, usize)> {
-    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-    for m in batch {
-        let path_str = m.path.to_string_lossy().trim_start_matches("./").to_string();
-        if layer_segment_of(&path_str).as_deref() != Some(layer) {
-            continue;
-        }
-        let unit: String = path_str.split('/').take(2).collect::<Vec<_>>().join("/");
-        *totals.entry(unit).or_insert(0) += 1;
-    }
-    totals.into_iter().collect()
 }
 
 fn phantom_ownership_claims(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {

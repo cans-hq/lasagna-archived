@@ -20,6 +20,10 @@ pub fn evaluate_domain(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic> {
     planner::evaluate_unit_lifecycle(input)
 }
 
+pub fn evaluate_target_entry(input: &LifecycleEvalInput<'_>, target: &PhaseId) -> Vec<Diagnostic> {
+    planner::evaluate_target_phase_entry(input, target)
+}
+
 pub fn plan_promote(
     unit: &UnitState,
     target: &PhaseId,

@@ -15,6 +15,62 @@ use kernel_ir::idl::workspace::{
 fn repo_relative<'a>(root: &Path, path: &'a Path) -> &'a Path {
     path.strip_prefix(root).unwrap_or(path)
 }
+const EXTERNAL_ROOT_MAX_DEPTH: usize = 8;
+const EXTERNAL_ROOT_MAX_FILES: usize = 4096;
+pub(crate) fn resolved_external_root(snap: &WorkspaceSnapshot, root: &Path) -> PathBuf {
+    if root.is_absolute() || snap.repo_root.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        snap.repo_root.join(root)
+    }
+}
+pub(crate) fn collect_root_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > EXTERNAL_ROOT_MAX_DEPTH || out.len() >= EXTERNAL_ROOT_MAX_FILES {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .collect();
+    children.sort();
+    for child in children {
+        if out.len() >= EXTERNAL_ROOT_MAX_FILES {
+            break;
+        }
+        let name = child.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if name == ".git" {
+            continue;
+        }
+        match std::fs::symlink_metadata(&child) {
+            Ok(meta) if meta.is_dir() => collect_root_files(&child, depth + 1, out),
+            Ok(meta) if meta.is_file() => out.push(child),
+            _ => {}
+        }
+    }
+}
+pub(crate) fn external_root_files(snap: &WorkspaceSnapshot) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for root in snap.external_roots.values() {
+        collect_root_files(&resolved_external_root(snap, root), 0, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+pub(crate) fn extra_production_root_files(snap: &WorkspaceSnapshot) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for pattern in &snap.config.reachability.extra_production_roots {
+        let prefix = pattern.trim_end_matches("/**").trim_end_matches('/');
+        if prefix.is_empty() {
+            continue;
+        }
+        collect_root_files(&resolved_external_root(snap, Path::new(prefix)), 0, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
 pub(crate) fn unit_of_path<'a>(
     snap: &'a WorkspaceSnapshot,
     path: &Path,
@@ -168,6 +224,21 @@ pub fn compute_affected_units(snap: &WorkspaceSnapshot, dirty: &[String]) -> Vec
             let owned = !unit_root.as_os_str().is_empty() && file.starts_with(unit_root);
             if owned {
                 affected.insert(uid.0.clone());
+            }
+        }
+        for (alias, root) in &snap.external_roots {
+            let resolved = resolved_external_root(snap, root);
+            if resolved.as_os_str().is_empty() || !path.starts_with(&resolved) {
+                continue;
+            }
+            for contract in snap.contracts.values() {
+                if contract.external_root.as_deref() != Some(alias.as_str()) {
+                    continue;
+                }
+                let owner_id = UnitId(contract.owner_domain.0.clone());
+                if snap.units.contains_key(&owner_id) {
+                    affected.insert(owner_id.0);
+                }
             }
         }
     }
@@ -446,6 +517,25 @@ pub fn global_rule_config(
                 .collect(),
         );
         obj.insert("import_edges".to_string(), edges_value);
+        let external_files: Vec<serde_json::Value> = external_root_files(snap)
+            .iter()
+            .map(|path| serde_json::Value::String(path.to_string_lossy().into_owned()))
+            .collect();
+        obj.insert(
+            "external_root_files".to_string(),
+            serde_json::Value::Array(external_files),
+        );
+        let extra_files: Vec<serde_json::Value> = extra_production_root_files(snap)
+            .iter()
+            .map(|path| serde_json::Value::String(path.to_string_lossy().into_owned()))
+            .collect();
+        obj.insert(
+            "extra_production_root_files".to_string(),
+            serde_json::Value::Array(extra_files),
+        );
+        let reachability =
+            serde_json::to_value(&snap.config.reachability).unwrap_or(serde_json::Value::Null);
+        obj.insert("reachability".to_string(), reachability);
         let lifecycle =
             serde_json::to_value(&snap.config.lifecycle).unwrap_or(serde_json::Value::Null);
         obj.insert("lifecycle".to_string(), lifecycle);
@@ -581,6 +671,30 @@ pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
                 ),
                 "run `lasagna plugin add` or `lasagna plugin fetch --frozen`",
             ));
+        }
+    }
+    diags
+}
+pub(crate) const INVALID_PRAGMA_RULE_ID: &str = "pipeline/invalid-pragma";
+pub(crate) const STUB_UNTIL_RULE_ID: &str = "stub-until";
+pub fn build_pragma_fault_diagnostics(modules: &[ParsedModule]) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for module in modules {
+        for pragma in &module.pragmas {
+            if pragma.rule_id != INVALID_PRAGMA_RULE_ID {
+                continue;
+            }
+            let mut diag = diagnostic(
+                INVALID_PRAGMA_RULE_ID,
+                Severity::Error,
+                4,
+                PipelineLayer::L2,
+                module.path.clone(),
+                format!("INVALID_PRAGMA: {} (line {})", pragma.reason, pragma.span.start_line),
+                "complete the pragma as `// lasagna-ignore: <rule_id> (reason: <text>, until: P<n>)` or remove it",
+            );
+            diag.span = Some(pragma.span);
+            diags.push(diag);
         }
     }
     diags

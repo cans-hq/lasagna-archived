@@ -8,6 +8,13 @@ type ModuleContentKey = (Option<DomainId>, [u8; 32]);
 fn lock_poisoned(guard: &str) -> CacheError {
     CacheError::IoFault(format!("memory cache mutex poisoned: {guard}"))
 }
+fn effective_content_key(module: &ParsedModule) -> [u8; 32] {
+    if module.cache_key == [0u8; 32] {
+        module.blake3_hash
+    } else {
+        module.cache_key
+    }
+}
 #[derive(Default)]
 pub struct MemoryCacheStore {
     modules_by_key: Mutex<BTreeMap<[u8; 32], ParsedModule>>,
@@ -25,7 +32,7 @@ impl ModuleCacheStore for MemoryCacheStore {
         let mut by_content =
             self.modules_by_content.lock().map_err(|_| lock_poisoned("modules_by_content"))?;
         by_key.insert(key.0, module.clone());
-        by_content.insert((module.domain.clone(), module.blake3_hash), module.clone());
+        by_content.insert((module.domain.clone(), effective_content_key(module)), module.clone());
         Ok(())
     }
     fn get_lifecycle(&self, key: &[u8; 32]) -> Result<Option<LifecycleSchema>, CacheError> {
@@ -53,7 +60,7 @@ impl ModuleCacheHook for MemoryCacheStore {
         let mut map =
             self.modules_by_content.lock().map_err(|_| lock_poisoned("modules_by_content"))?;
         for module in modules {
-            map.insert((module.domain.clone(), module.blake3_hash), module.clone());
+            map.insert((module.domain.clone(), effective_content_key(module)), module.clone());
         }
         Ok(())
     }

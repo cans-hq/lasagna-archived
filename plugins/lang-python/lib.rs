@@ -3,7 +3,7 @@ mod flow;
 #[path = "lang-python.ports.rs"]
 mod ports;
 mod core;
-pub mod adapters;
+mod adapters;
 
 use std::path::Path;
 

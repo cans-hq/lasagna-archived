@@ -49,19 +49,30 @@ pub fn plan_sweep_targets(
     }
     SweepPlan { quarantine_targets: targets }
 }
-pub fn classify_quarantine_reason(rel_path: &Path) -> &'static str {
+pub fn classify_quarantine_reason(rel_path: &Path, legacy_paths: &[PathBuf]) -> &'static str {
     let rel_path = normalize_lexical(rel_path);
     if is_kernel_hard_lock(&rel_path) {
         return "HARD_LOCK_TAMPER";
     }
-    let legacy_root = normalize_lexical(Path::new(LEGACY_ROOT));
-    if path_starts_with_os(&rel_path, &legacy_root) {
+    if is_legacy_path(&rel_path, legacy_paths) {
         return "LEGACY_EXPANSION_FORBIDDEN";
     }
     if is_residue_stem(&rel_path) {
         return "AUTO_PURGE_STEM";
     }
     "OUT_OF_SCOPE_WRITE_FORBIDDEN"
+}
+fn is_legacy_path(rel_path: &Path, legacy_paths: &[PathBuf]) -> bool {
+    if legacy_paths.is_empty() {
+        let legacy_root = normalize_lexical(Path::new(LEGACY_ROOT));
+        return path_starts_with_os(rel_path, &legacy_root);
+    }
+    legacy_paths.iter().any(|legacy| {
+        let legacy_glob = legacy.to_string_lossy();
+        let trimmed = legacy_glob.trim_end_matches("/**").trim_end_matches("/*");
+        let prefix = normalize_lexical(Path::new(trimmed));
+        path_starts_with_os(rel_path, &prefix) || matches_glob_pattern(&legacy_glob, rel_path)
+    })
 }
 fn is_kernel_hard_lock(rel_path: &Path) -> bool {
     let first = rel_path

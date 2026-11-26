@@ -31,6 +31,11 @@ pub(crate) fn enumerate_unit_files(snap: &WorkspaceSnapshot) -> Vec<(PathBuf, Op
             }
         }
     }
+    for file in &snap.unmapped_files {
+        if seen.insert(file.clone()) {
+            out.push((file.clone(), None, None));
+        }
+    }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
@@ -101,26 +106,81 @@ pub(crate) fn stage_module(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Par
 }
 
 
-fn scan_inline_pragmas(_snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<kernel_ir::idl::module_ir::InlinePragma> {
+fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<kernel_ir::idl::module_ir::InlinePragma> {
     use kernel_ir::idl::lifecycle::PhaseId;
     use kernel_ir::idl::module_ir::{InlinePragma, LineColSpan};
     let content = String::from_utf8_lossy(&staged.bytes);
     let content = content.as_ref();
+    let fallback_horizon = snap.lifecycle_schema.initial_phase.clone();
     let mut pragmas = Vec::new();
     for (index, line) in content.lines().enumerate() {
         let trimmed = line.trim_start();
+        if !is_comment_line(trimmed) {
+            continue;
+        }
+        let span = LineColSpan {
+            start_line: (index + 1) as u32,
+            start_col: 1,
+            end_line: (index + 1) as u32,
+            end_col: line.chars().count() as u32 + 1,
+        };
+        if let Some(pos) = trimmed.find("stub-until:") {
+            let horizon = trimmed[pos + "stub-until:".len()..].trim();
+            if phase_like(horizon) {
+                pragmas.push(InlinePragma {
+                    rule_id: crate::core::stage_plan::STUB_UNTIL_RULE_ID.to_string(),
+                    reason: horizon.to_string(),
+                    until: PhaseId(horizon.to_string()),
+                    approved_by: None,
+                    span,
+                });
+            } else {
+                pragmas.push(invalid_pragma(
+                    fallback_horizon.clone(),
+                    "stub-until pragma carries a missing or malformed phase horizon",
+                    span,
+                ));
+            }
+            continue;
+        }
         let Some(pos) = trimmed.find("lasagna-ignore:") else { continue };
         let marker = trimmed[pos + "lasagna-ignore:".len()..].trim_start();
         let (head, fields_raw) = match marker.find('(') {
             Some(open) => (&marker[..open], marker[open..].trim()),
-            None => continue,
+            None => {
+                pragmas.push(invalid_pragma(
+                    fallback_horizon.clone(),
+                    "lasagna-ignore pragma is missing its (reason: <text>, until: P<n>) fields",
+                    span,
+                ));
+                continue;
+            }
         };
         let rule_id = head.trim().to_string();
         if rule_id.is_empty() || rule_id.contains(char::is_whitespace) {
+            pragmas.push(invalid_pragma(
+                fallback_horizon.clone(),
+                "lasagna-ignore pragma carries an empty or malformed rule id",
+                span,
+            ));
             continue;
         }
-        let Some(fields) = fields_raw.trim().strip_prefix('(') else { continue };
-        let Some(fields) = fields.strip_suffix(')') else { continue };
+        let Some(fields) = fields_raw.trim().strip_prefix('(') else {
+            pragmas.push(invalid_pragma(
+                fallback_horizon.clone(),
+                "lasagna-ignore pragma fields must open with '(' after the rule id",
+                span,
+            ));
+            continue;
+        };
+        let Some(fields) = fields.strip_suffix(')') else {
+            pragmas.push(invalid_pragma(
+                fallback_horizon.clone(),
+                "lasagna-ignore pragma fields must close with ')'",
+                span,
+            ));
+            continue;
+        };
         let mut reason = String::new();
         let mut until = String::new();
         let mut approved_by: Option<String> = None;
@@ -135,7 +195,20 @@ fn scan_inline_pragmas(_snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<ke
                 _ => {}
             }
         }
-        if reason.is_empty() || until.is_empty() {
+        if reason.is_empty() {
+            pragmas.push(invalid_pragma(
+                fallback_horizon.clone(),
+                "lasagna-ignore pragma is missing a non-empty reason:",
+                span,
+            ));
+            continue;
+        }
+        if until.is_empty() {
+            pragmas.push(invalid_pragma(
+                fallback_horizon.clone(),
+                "lasagna-ignore pragma is missing a phase-shaped until: (e.g. until: P4)",
+                span,
+            ));
             continue;
         }
         pragmas.push(InlinePragma {
@@ -143,15 +216,28 @@ fn scan_inline_pragmas(_snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<ke
             reason,
             until: PhaseId(until),
             approved_by,
-            span: LineColSpan {
-                start_line: (index + 1) as u32,
-                start_col: 1,
-                end_line: (index + 1) as u32,
-                end_col: line.chars().count() as u32 + 1,
-            },
+            span,
         });
     }
     pragmas
+}
+
+fn invalid_pragma(
+    horizon: kernel_ir::idl::lifecycle::PhaseId,
+    reason: &str,
+    span: kernel_ir::idl::module_ir::LineColSpan,
+) -> kernel_ir::idl::module_ir::InlinePragma {
+    kernel_ir::idl::module_ir::InlinePragma {
+        rule_id: crate::core::stage_plan::INVALID_PRAGMA_RULE_ID.to_string(),
+        reason: reason.to_string(),
+        until: horizon,
+        approved_by: None,
+        span,
+    }
+}
+
+fn is_comment_line(trimmed: &str) -> bool {
+    trimmed.starts_with("//") || trimmed.starts_with('#')
 }
 
 fn phase_like(value: &str) -> bool {

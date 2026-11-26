@@ -214,6 +214,7 @@ plugins_config:
     rule_of_three: { enabled: true, min_domains: 3, min_ast_nodes: 40 }
   rule-dag-purity:
     non_suppressible_rules: [NO_SILENT_SLOP, DAG_CYCLE_DETECTED, CROSS_DOMAIN_IMPORT, ABI_PIN_MISMATCH, CONTAINMENT_VIOLATION]
+    max_pragma_horizon_phases: 1      # Pragma until: may extend at most current + 1 phase
 
 # ==============================================================================
 # 4. TEMPORAL LIFECYCLE ENGINE (WHEN RULES ACTIVATE: PHASE SCHEDULE)

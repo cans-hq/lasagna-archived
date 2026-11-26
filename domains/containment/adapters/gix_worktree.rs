@@ -22,10 +22,6 @@ const SIGN_TIMEOUT_MS: u64 = 30_000;
 const MAX_AGENT_KEYS: usize = 8;
 const MAX_CHILD_OUTPUT_BYTES: usize = 1 << 20;
 const GIT_TIMEOUT_MS: u64 = 120_000;
-const SYNC_FENCE_BEGIN: &str = "<!-- lasagna:begin -->";
-
-const SYNC_FENCE_END: &str = "<!-- lasagna:end -->";
-
 static HELD_TRANSITION_LOCK: std::sync::Mutex<Option<(PathBuf, fs::File)>> =
     std::sync::Mutex::new(None);
 const MAX_SWEEP_TREE_DEPTH: usize = 16;
@@ -329,16 +325,21 @@ fn anchor_tree<'a>(repo: &'a gix::Repository, anchor_sha: &str) -> Result<gix::T
         .tree()
         .map_err(|err| git_fault(format!("anchor tree `{anchor_sha}`"), err))
 }
-fn inject_fence(existing: Option<&str>, fence_body: &str) -> String {
-    let fenced_block = format!("{SYNC_FENCE_BEGIN}\n{fence_body}\n{SYNC_FENCE_END}\n");
+fn inject_fence(
+    existing: Option<&str>,
+    fence_body: &str,
+    fence_begin: &str,
+    fence_end: &str,
+) -> String {
+    let fenced_block = format!("{fence_begin}\n{fence_body}\n{fence_end}\n");
     match existing {
         None => fenced_block,
-        Some(content) => match (content.find(SYNC_FENCE_BEGIN), content.find(SYNC_FENCE_END)) {
+        Some(content) => match (content.find(fence_begin), content.find(fence_end)) {
             (Some(begin), Some(end)) if end > begin => {
                 let mut merged = String::with_capacity(content.len() + fenced_block.len());
                 merged.push_str(&content[..begin]);
                 merged.push_str(&fenced_block);
-                merged.push_str(&content[end + SYNC_FENCE_END.len()..]);
+                merged.push_str(&content[end + fence_end.len()..]);
                 merged
             }
             _ => {
@@ -358,6 +359,7 @@ fn quarantine_candidate(
     root: &Path,
     rel: &Path,
     quarantine_root: &Path,
+    legacy_paths: &[PathBuf],
     entries: &mut Vec<QuarantineEntry>,
 ) -> Result<(), ContainmentFault> {
     let src = root.join(rel);
@@ -367,9 +369,9 @@ fn quarantine_candidate(
         Err(err) => return Err(io_fault("quarantine stat", &src, &err)),
     };
     if metadata.is_dir() {
-        quarantine_tree(&src, rel, quarantine_root, entries, 0)?;
+        quarantine_tree(&src, rel, quarantine_root, legacy_paths, entries, 0)?;
     } else {
-        quarantine_file(&src, rel, quarantine_root, entries)?;
+        quarantine_file(&src, rel, quarantine_root, legacy_paths, entries)?;
     }
     Ok(())
 }
@@ -377,6 +379,7 @@ fn quarantine_file(
     src: &Path,
     rel: &Path,
     quarantine_root: &Path,
+    legacy_paths: &[PathBuf],
     entries: &mut Vec<QuarantineEntry>,
 ) -> Result<(), ContainmentFault> {
     let (pre_blake3, bytes) = if src.symlink_metadata()
@@ -399,7 +402,7 @@ fn quarantine_file(
         quarantined_path: dst,
         pre_blake3,
         bytes,
-        reason: classify_quarantine_reason(rel).to_string(),
+        reason: classify_quarantine_reason(rel, legacy_paths).to_string(),
     });
     Ok(())
 }
@@ -407,6 +410,7 @@ fn quarantine_tree(
     src_dir: &Path,
     rel_dir: &Path,
     quarantine_root: &Path,
+    legacy_paths: &[PathBuf],
     entries: &mut Vec<QuarantineEntry>,
     depth: usize,
 ) -> Result<(), ContainmentFault> {
@@ -431,11 +435,88 @@ fn quarantine_tree(
             .map(|meta| meta.is_dir())
             .unwrap_or(false)
         {
-            quarantine_tree(&child, &child_rel, quarantine_root, entries, depth + 1)?;
+            quarantine_tree(&child, &child_rel, quarantine_root, legacy_paths, entries, depth + 1)?;
         } else {
-            quarantine_file(&child, &child_rel, quarantine_root, entries)?;
+            quarantine_file(&child, &child_rel, quarantine_root, legacy_paths, entries)?;
         }
     }
+    Ok(())
+}
+fn prune_index_entries(root: &Path, rels: &[PathBuf]) -> Result<(), ContainmentFault> {
+    if rels.is_empty() {
+        return Ok(());
+    }
+    let mut paths: Vec<String> = Vec::with_capacity(rels.len());
+    for rel in rels {
+        let path = rel.to_str().ok_or_else(|| {
+            ContainmentFault::GitFault(format!("non-utf8 zombie path {}", rel.display()))
+        })?;
+        paths.push(path.to_string());
+    }
+    for chunk in paths.chunks(64) {
+        let mut args: Vec<&str> = vec!["rm", "--cached", "--ignore-unmatch", "--"];
+        args.extend(chunk.iter().map(String::as_str));
+        run_git(root, &args, "prune zombie index entries")?;
+    }
+    Ok(())
+}
+fn unlink_zombie_file(root: &Path, rel: &Path, base: &Path) -> Result<(), ContainmentFault> {
+    let disk = root.join(rel);
+    if let Err(err) = fs::remove_file(&disk) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return Err(io_fault("zombie delete", &disk, &err));
+        }
+    }
+    let mut current = rel.parent();
+    while let Some(dir) = current {
+        if dir.as_os_str().is_empty() || dir == base || !path_starts_with_os(dir, base) {
+            return Ok(());
+        }
+        let disk_dir = root.join(dir);
+        match fs::read_dir(&disk_dir) {
+            Ok(mut reader) => {
+                if reader.next().is_some() {
+                    return Ok(());
+                }
+                let _ = fs::remove_dir(&disk_dir);
+            }
+            Err(_) => return Ok(()),
+        }
+        current = dir.parent();
+    }
+    Ok(())
+}
+fn purge_post_anchor_files(
+    repo: &gix::Repository,
+    root: &Path,
+    anchor_tree: &gix::Tree<'_>,
+    rel: &Path,
+) -> Result<(), ContainmentFault> {
+    let head_tree = repo
+        .head_tree()
+        .map_err(|err| git_fault("HEAD tree", err))?;
+    let changes = repo
+        .diff_tree_to_tree(Some(anchor_tree), Some(&head_tree), None)
+        .map_err(|err| git_fault("anchor to HEAD tree diff", err))?;
+    let mut zombies: Vec<PathBuf> = Vec::new();
+    for change in &changes {
+        let location = match change {
+            ChangeDetached::Addition { location, .. } => location,
+            ChangeDetached::Rewrite { location, .. } => location,
+            _ => continue,
+        };
+        if location.is_empty() {
+            continue;
+        }
+        let zombie = normalize_lexical(&bstr_to_path(location.as_bstr()));
+        if path_starts_with_os(&zombie, rel) && !zombies.contains(&zombie) {
+            zombies.push(zombie);
+        }
+    }
+    for zombie in &zombies {
+        unlink_zombie_file(root, zombie, rel)?;
+    }
+    prune_index_entries(root, &zombies)?;
     Ok(())
 }
 impl WorktreePort for GixWorktreeAdapter {
@@ -603,6 +684,7 @@ impl WorktreePort for GixWorktreeAdapter {
         root: &Path,
         paths: &[PathBuf],
         quarantine_dir: &Path,
+        legacy_paths: &[PathBuf],
     ) -> Result<QuarantineManifest, ContainmentFault> {
         let quarantine_root = resolve_writable(quarantine_dir);
         let now = SystemTime::now()
@@ -645,7 +727,7 @@ impl WorktreePort for GixWorktreeAdapter {
                     "sweep exceeded the {MAX_SWEEP_FILES}-file quarantine cap"
                 )));
             }
-            quarantine_candidate(root, &rel, &sweep_root, &mut entries)?;
+            quarantine_candidate(root, &rel, &sweep_root, legacy_paths, &mut entries)?;
         }
         let manifest = QuarantineManifest {
             quarantine_id: quarantine_id.clone(),
@@ -700,6 +782,7 @@ impl WorktreePort for GixWorktreeAdapter {
         if rel == Path::new(".") {
             return Ok(());
         }
+        purge_post_anchor_files(&repo, root, &anchor_tree, &rel)?;
         let entry = anchor_tree
             .lookup_entry_by_path(&rel)
             .map_err(|err| git_fault("anchor tree lookup", err))?;
@@ -834,7 +917,12 @@ impl WorktreePort for GixWorktreeAdapter {
     }
 
 
-    fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
+    fn sync_harnesses_batch(
+        &self,
+        updates: &[(PathBuf, String)],
+        fence_begin: &str,
+        fence_end: &str,
+    ) -> Result<(), ContainmentFault> {
         for (path, fence_body) in updates {
             let target = resolve_writable(path);
             let existing = match fs::read_to_string(&target) {
@@ -842,7 +930,7 @@ impl WorktreePort for GixWorktreeAdapter {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
                 Err(err) => return Err(io_fault("harness read", &target, &err)),
             };
-            let merged = inject_fence(existing.as_deref(), fence_body);
+            let merged = inject_fence(existing.as_deref(), fence_body, fence_begin, fence_end);
             atomic_write(&target, merged.as_bytes())
                 .map_err(|err| io_fault("harness write", &target, &err))?;
         }

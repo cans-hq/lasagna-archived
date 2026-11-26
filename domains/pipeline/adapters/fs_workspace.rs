@@ -29,6 +29,8 @@ const BASELINE_REL: &str = ".lasagna/baseline.json";
 
 const REPO_MAP_REL: &str = "REPO_MAP.md";
 
+const REPO_MAP_CACHE_REL: &str = ".lasagna/cache/REPO_MAP.md";
+
 const HARD_CONTROL_LOCKS: [&str; 3] = ["lasagna.yaml", "lasagna.lock", "AGENTS.md"];
 
 const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
@@ -565,6 +567,39 @@ impl RayonTreeSitterPool {
     }
 }
 
+fn absorb_file(hasher: &mut blake3::Hasher, label: &str, path: &Path) {
+    hasher.update(label.as_bytes());
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(&bytes);
+        }
+        Err(_) => {
+            hasher.update(&u64::MAX.to_le_bytes());
+        }
+    }
+}
+
+fn resolver_configs_hash_with_triggers(snap: &WorkspaceSnapshot) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&snap.resolver_configs_hash);
+    for trigger in &snap.config.platform.invalidation_triggers {
+        let label = trigger.to_string_lossy();
+        absorb_file(&mut hasher, &label, &resolve_repo_path(snap, trigger));
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn external_contracts_hash_with_roots(snap: &WorkspaceSnapshot) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&snap.external_contracts_hash);
+    for file in crate::core::stage_plan::external_root_files(snap) {
+        let label = file.to_string_lossy();
+        absorb_file(&mut hasher, &label, &file);
+    }
+    *hasher.finalize().as_bytes()
+}
+
 impl CstPoolPort for RayonTreeSitterPool {
     fn parse_with_grammars(
         &self,
@@ -606,6 +641,8 @@ impl CstPoolPort for RayonTreeSitterPool {
             *blake3::hash(&profile).as_bytes()
         };
         let baseline_hash: [u8; 32] = baseline_digest.unwrap_or([0u8; 32]);
+        let resolver_configs_hash: [u8; 32] = resolver_configs_hash_with_triggers(snap);
+        let external_contracts_hash: [u8; 32] = external_contracts_hash_with_roots(snap);
 
         let keys: Vec<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32])> = staged
             .par_iter()
@@ -615,12 +652,13 @@ impl CstPoolPort for RayonTreeSitterPool {
                     domain_config_hash: &domain_config_hash,
                     preset_sha256: &preset_sha256,
                     lang_profile_hash: &lang_profile_hash,
-                    resolver_configs_hash: &snap.resolver_configs_hash,
-                    external_contracts_hash: &snap.external_contracts_hash,
+                    resolver_configs_hash: &resolver_configs_hash,
+                    external_contracts_hash: &external_contracts_hash,
                     plugin_abi_hash: &plugin_abi_hash,
                     baseline_hash: &baseline_hash,
                 };
-                (file.domain.clone(), kernel_ir::idl::module_ir::compute_module_key(&inputs).0)
+                let module_key = kernel_ir::idl::module_ir::compute_module_key(&inputs).0;
+                (file.domain.clone(), module_key)
             })
             .collect();
 
@@ -836,11 +874,10 @@ fn parse_file(
 pub struct FsWorkspaceWriter;
 
 impl FsWorkspaceWriter {
-    fn repo_map_path(root: &Path, main_worktree: bool) -> PathBuf {
-        if main_worktree {
-            root.join(REPO_MAP_REL)
-        } else {
-            root.join(".lasagna/cache").join(REPO_MAP_REL)
+    fn repo_map_path(root: &Path, _main_worktree: bool) -> PathBuf {
+        match kernel_ir::current_branch(root).as_deref() {
+            Some("main") | Some("master") | Some("development") => root.join(REPO_MAP_REL),
+            _ => root.join(REPO_MAP_CACHE_REL),
         }
     }
 }
@@ -857,10 +894,15 @@ impl WorkspaceWriterPort for FsWorkspaceWriter {
             return Ok(());
         }
         if strict {
-            let existing = std::fs::read_to_string(&path)
-                .map_err(|err| WorkspaceIoError::RepoMapDrift(format!(
-                    "REPO_MAP.md unreadable for strict parity check: {err}"
-                )))?;
+            let existing = match std::fs::read_to_string(&path) {
+                Ok(existing) => existing,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound && path != root.join(REPO_MAP_REL) => return Ok(()),
+                Err(err) => {
+                    return Err(WorkspaceIoError::RepoMapDrift(format!(
+                        "REPO_MAP.md unreadable for strict parity check: {err}"
+                    )))
+                }
+            };
             if existing == content {
                 return Ok(());
             }

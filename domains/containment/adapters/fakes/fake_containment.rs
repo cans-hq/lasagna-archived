@@ -79,7 +79,8 @@ impl WorktreePort for FakeWorktreeAdapter {
         &self,
         _root: &Path,
         paths: &[PathBuf],
-        _quarantine_dir: &Path,
+        quarantine_dir: &Path,
+        legacy_paths: &[PathBuf],
     ) -> Result<QuarantineManifest, ContainmentFault> {
         let mut quarantine = self
             .quarantine
@@ -95,14 +96,12 @@ impl WorktreePort for FakeWorktreeAdapter {
                 hasher.update(&path_bytes);
                 QuarantineEntry {
                     original_path: path.clone(),
-                    quarantined_path: PathBuf::from(format!(
-                        ".lasagna/quarantine/{}/{}",
-                        quarantine_id,
-                        path.display()
-                    )),
+                    quarantined_path: quarantine_dir
+                        .join(&quarantine_id)
+                        .join(path),
                     pre_blake3: *hasher.finalize().as_bytes(),
                     bytes: path_bytes.len() as u64,
-                    reason: classify_quarantine_reason(path).to_string(),
+                    reason: classify_quarantine_reason(path, legacy_paths).to_string(),
                 }
             })
             .collect();
@@ -169,7 +168,12 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(Vec::new())
     }
 
-    fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
+    fn sync_harnesses_batch(
+        &self,
+        updates: &[(PathBuf, String)],
+        _fence_begin: &str,
+        _fence_end: &str,
+    ) -> Result<(), ContainmentFault> {
         let mut writes = self
             .harness_writes
             .lock()

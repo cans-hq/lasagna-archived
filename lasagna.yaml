@@ -21,6 +21,11 @@ topology:
     - "REPO_MAP.md"
     - "AGENTS.md"
     - "docs/**"
+    - "workorder.md"
+    - "11-20.workorder.md"
+    - "ROADMAP.md"
+    - "repomix.config.json"
+    - "patch/**"
   banned_filenames:
     - ".gitkeep"
   case_insensitive_collision_check: true
@@ -151,6 +156,7 @@ plugins_config:
     rule_of_three: { enabled: true, min_domains: 3, min_ast_nodes: 40 }
   rule-dag-purity:
     non_suppressible_rules: [NO_SILENT_SLOP, DAG_CYCLE_DETECTED, CROSS_DOMAIN_IMPORT, ABI_PIN_MISMATCH, CONTAINMENT_VIOLATION]
+    max_pragma_horizon_phases: 1
   lang-rust:
     token_multiplier: 1.4
     stub_sentinels: ["todo!()", "unimplemented!()", "Err(NotImplemented)"]

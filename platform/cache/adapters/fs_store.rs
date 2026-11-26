@@ -6,6 +6,7 @@ use kernel_ir::idl::workspace::DomainId;
 use crate::core::codec::{
     decode_lifecycle, decode_module, encode_lifecycle, encode_module, MAX_CACHE_RECORD_BYTES,
 };
+use crate::core::epoch::{epoch_from_trigger_bytes, mix_epoch, ZERO_EPOCH};
 pub trait ModuleCacheStore: Send + Sync {
     fn get_module(&self, key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError>;
     fn put_module(&self, key: &ModuleCacheKey, module: &ParsedModule) -> Result<(), CacheError>;
@@ -22,6 +23,7 @@ pub struct FsCacheStore {
     pub external_contracts_hash: [u8; 32],
     pub plugin_abi_hash: [u8; 32],
     pub baseline_hash: [u8; 32],
+    pub invalidation_epoch: [u8; 32],
 }
 impl FsCacheStore {
     pub fn new(cache_dir: PathBuf) -> Self {
@@ -34,7 +36,19 @@ impl FsCacheStore {
             external_contracts_hash: [0u8; 32],
             plugin_abi_hash: [0u8; 32],
             baseline_hash: [0u8; 32],
+            invalidation_epoch: ZERO_EPOCH,
         }
+    }
+    pub fn with_invalidation_triggers(mut self, repo_root: &Path, triggers: &[PathBuf]) -> Self {
+        let mut parts: Vec<Vec<u8>> = Vec::new();
+        for trigger in triggers {
+            if let Ok(bytes) = std::fs::read(repo_root.join(trigger)) {
+                parts.push(bytes);
+            }
+        }
+        let borrowed: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        self.invalidation_epoch = epoch_from_trigger_bytes(&borrowed);
+        self
     }
     fn module_key_dir(&self) -> PathBuf {
         self.cache_dir.join("modules")
@@ -45,9 +59,16 @@ impl FsCacheStore {
     fn lifecycle_dir(&self) -> PathBuf {
         self.cache_dir.join("lifecycles")
     }
+    fn module_record_key(&self, key: &[u8; 32]) -> [u8; 32] {
+        mix_epoch(key, &self.invalidation_epoch)
+    }
 }
 
-fn module_content_file_key(domain: &Option<DomainId>, content_hash: &[u8; 32]) -> [u8; 32] {
+fn module_content_file_key(
+    domain: &Option<DomainId>,
+    content_hash: &[u8; 32],
+    epoch: &[u8; 32],
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     match domain {
         None => {
@@ -59,6 +80,9 @@ fn module_content_file_key(domain: &Option<DomainId>, content_hash: &[u8; 32]) -
         }
     }
     hasher.update(content_hash);
+    if *epoch != ZERO_EPOCH {
+        hasher.update(epoch);
+    }
     *hasher.finalize().as_bytes()
 }
 fn record_path(dir: &Path, key: &[u8; 32]) -> PathBuf {
@@ -99,7 +123,7 @@ fn write_record(path: &Path, bytes: &[u8]) -> Result<(), CacheError> {
 }
 impl ModuleCacheStore for FsCacheStore {
     fn get_module(&self, key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError> {
-        let path = record_path(&self.module_key_dir(), &key.0);
+        let path = record_path(&self.module_key_dir(), &self.module_record_key(&key.0));
         match read_record(&path)? {
             Some(bytes) => decode_module(&bytes).map(Some),
             None => Ok(None),
@@ -107,8 +131,9 @@ impl ModuleCacheStore for FsCacheStore {
     }
     fn put_module(&self, key: &ModuleCacheKey, module: &ParsedModule) -> Result<(), CacheError> {
         let payload = encode_module(module)?;
-        write_record(&record_path(&self.module_key_dir(), &key.0), &payload)?;
-        let content_key = module_content_file_key(&module.domain, &module.blake3_hash);
+        write_record(&record_path(&self.module_key_dir(), &self.module_record_key(&key.0)), &payload)?;
+        let content_key =
+            module_content_file_key(&module.domain, &module.blake3_hash, &self.invalidation_epoch);
         write_record(&record_path(&self.module_content_dir(), &content_key), &payload)?;
         Ok(())
     }
@@ -132,7 +157,8 @@ impl ModuleCacheHook for FsCacheStore {
         let dir = self.module_content_dir();
         keys.iter()
             .map(|(domain, content_hash)| {
-                let file_key = module_content_file_key(domain, content_hash);
+                let file_key =
+                    module_content_file_key(domain, content_hash, &self.invalidation_epoch);
                 match read_record(&record_path(&dir, &file_key)) {
                     Ok(Some(bytes)) => decode_module(&bytes).ok(),
                     _ => None,
@@ -149,7 +175,8 @@ impl ModuleCacheHook for FsCacheStore {
             } else {
                 module.cache_key
             };
-            let file_key = module_content_file_key(&module.domain, &effective);
+            let file_key =
+                module_content_file_key(&module.domain, &effective, &self.invalidation_epoch);
             write_record(&record_path(&dir, &file_key), &payload)?;
         }
         Ok(())

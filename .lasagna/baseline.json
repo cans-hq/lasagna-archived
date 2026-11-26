@@ -1,515 +1,560 @@
 {
- "schema_version": 1,
- "entries": [
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "contracts/kernel-ir/idl/telemetry.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "domains/pipeline/flow/run_check.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "platform/telemetry/adapters/audit_jsonl.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "platform/telemetry/core/screens.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "platform/telemetry/tests/screen_parity.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "plugins/lang-rust/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "plugins/lifecycle-sdd/core/schema.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "ctx-bpe/token-budget",
-   "file": "plugins/rule-topology/core/whitelist.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "apps/cli/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "contracts/plugin-abi/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "domains/containment/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "domains/pipeline/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "domains/plugin-registry/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "platform/cache/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "platform/telemetry/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "plugins/ctx-bpe/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "plugins/lang-rust/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "plugins/lifecycle-sdd/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "plugins/rule-dag-purity/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lang-rust/require-behavioral-contract-pass",
-   "file": "plugins/rule-topology/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lifecycle-sdd/phase-incomplete",
-   "file": "apps/mcp-server/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lifecycle-sdd/phase-incomplete",
-   "file": "domains/sandbox/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lifecycle-sdd/phase-incomplete",
-   "file": "plugins/cmd-scaffolder/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "lifecycle-sdd/phase-incomplete",
-   "file": "plugins/codegen-idl/manifest.yaml",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-lossy-primitives",
-   "file": "domains/plugin-registry/core/uri_guard.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-lossy-primitives",
-   "file": "plugins/rule-dag-purity/core/context.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-pre-ship-compat-shims",
-   "file": "plugins/rule-dag-purity/core/purity.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "apps/cli/cli.wiring.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "contracts/kernel-ir/idl/module_ir.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "contracts/kernel-ir/tests/lifecycle_module_contract.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "contracts/kernel-ir/tests/reports_telemetry_contract.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "contracts/plugin-abi/tests/wire_contract.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/containment/adapters/fakes/fake_containment.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/containment/adapters/gix_worktree.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/containment/core/scope_guard.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/containment/flow/guard_scope.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/containment/flow/transition.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/containment/ports/git_containment.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/pipeline/adapters/file_stage.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/pipeline/adapters/fs_workspace.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/pipeline/core/precedence.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/pipeline/core/report_plan.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/pipeline/core/stage_plan.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/pipeline/flow/run_check.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/pipeline/flow/stage_dispatch.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/plugin-registry/adapters/fakes/fake_registry.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/plugin-registry/core/abi_verifier.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/plugin-registry/flow/discover.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/sandbox/adapters/stdio_sandbox.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/sandbox/flow/dispatch_cmd.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/sandbox/flow/dispatch_hook.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "domains/sandbox/flow/dispatch_rule.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "platform/cache/adapters/fs_store.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "platform/cache/adapters/memory_store.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "platform/telemetry/adapters/audit_jsonl.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "platform/telemetry/core/footer.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "platform/telemetry/core/sarif.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "platform/telemetry/core/screens.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "platform/telemetry/tests/screen_parity.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/cmd-scaffolder/cmd-scaffolder.flow.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/ctx-bpe/core/packer.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-go/adapters/fs_gomod.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-go/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-python/adapters/fs_pyproject.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-python/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-rust/adapters/fs_cargo.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-rust/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-rust/core/resolver.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-typescript/adapters/fs_tsconfig.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lang-typescript/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lifecycle-sdd/core/planner.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/lifecycle-sdd/core/schema.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/rule-dag-purity/core/dag.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/rule-dag-purity/core/purity.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/rule-topology/core/whitelist.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-proxy-hop",
-   "file": "plugins/sync-harnesses/core/fence_render.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "domains/containment/core/quarantine.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "domains/containment/core/scope_guard.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "domains/pipeline/adapters/file_stage.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "domains/pipeline/core/stage_plan.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "domains/plugin-registry/core/abi_verifier.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "platform/telemetry/adapters/audit_jsonl.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "plugins/ctx-bpe/core/counter.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "plugins/rule-dag-purity/core/context.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-silent-slop",
-   "file": "plugins/rule-dag-purity/core/dag.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/no-wire-aliases",
-   "file": "plugins/rule-dag-purity/core/purity.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/pure-only",
-   "file": "domains/pipeline/core/stage_plan.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/require-pure-value-signatures",
-   "file": "domains/pipeline/core/stage_plan.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/require-pure-value-signatures",
-   "file": "domains/plugin-registry/core/abi_verifier.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/require-pure-value-signatures",
-   "file": "plugins/ctx-bpe/core/packer.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/require-pure-value-signatures",
-   "file": "plugins/lifecycle-sdd/core/planner.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/require-pure-value-signatures",
-   "file": "plugins/rule-dag-purity/core/dag.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "domains/sandbox/core/capability_guard.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "domains/sandbox/core/wire_codec.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/lang-go/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/lang-go/core/resolver.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/lang-python/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/lang-python/core/resolver.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/lang-typescript/core/delegate.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/lang-typescript/core/resolver.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/sync-harnesses/core/fence_render.rs",
-   "normalized_ast_hash": ""
-  },
-  {
-   "rule_id": "rule-dag-purity/stub-only-impl",
-   "file": "plugins/sync-harnesses/core/targets.rs",
-   "normalized_ast_hash": ""
-  }
- ]
+  "schema_version": 1,
+  "entries": [
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "contracts/kernel-ir/idl/telemetry.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "domains/pipeline/flow/run_check.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "platform/telemetry/adapters/audit_jsonl.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "platform/telemetry/core/screens.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "platform/telemetry/tests/screen_parity.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "plugins/lang-rust/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "plugins/lifecycle-sdd/core/schema.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "ctx-bpe/token-budget",
+      "file": "plugins/rule-topology/core/whitelist.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "apps/cli/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "contracts/plugin-abi/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "domains/containment/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "domains/pipeline/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "domains/plugin-registry/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "platform/cache/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "platform/telemetry/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/ctx-bpe/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/lang-rust/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/lifecycle-sdd/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/rule-dag-purity/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lang-rust/require-behavioral-contract-pass",
+      "file": "plugins/rule-topology/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lifecycle-sdd/phase-incomplete",
+      "file": "apps/mcp-server/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lifecycle-sdd/phase-incomplete",
+      "file": "domains/sandbox/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lifecycle-sdd/phase-incomplete",
+      "file": "plugins/cmd-scaffolder/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "lifecycle-sdd/phase-incomplete",
+      "file": "plugins/codegen-idl/manifest.yaml",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-lossy-primitives",
+      "file": "domains/plugin-registry/core/uri_guard.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-lossy-primitives",
+      "file": "plugins/rule-dag-purity/core/context.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-pre-ship-compat-shims",
+      "file": "plugins/rule-dag-purity/core/purity.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "apps/cli/cli.wiring.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "contracts/kernel-ir/idl/module_ir.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "contracts/kernel-ir/tests/lifecycle_module_contract.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "contracts/kernel-ir/tests/reports_telemetry_contract.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "contracts/plugin-abi/tests/wire_contract.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/containment/adapters/fakes/fake_containment.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/containment/adapters/gix_worktree.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/containment/core/scope_guard.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/containment/flow/guard_scope.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/containment/flow/transition.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/containment/ports/git_containment.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/pipeline/adapters/file_stage.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/pipeline/adapters/fs_workspace.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/pipeline/core/precedence.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/pipeline/core/report_plan.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/pipeline/core/stage_plan.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/pipeline/flow/run_check.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/pipeline/flow/stage_dispatch.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/plugin-registry/adapters/fakes/fake_registry.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/plugin-registry/core/abi_verifier.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/plugin-registry/flow/discover.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/sandbox/adapters/stdio_sandbox.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/sandbox/flow/dispatch_cmd.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/sandbox/flow/dispatch_hook.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "domains/sandbox/flow/dispatch_rule.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "platform/cache/adapters/fs_store.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "platform/cache/adapters/memory_store.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "platform/telemetry/adapters/audit_jsonl.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "platform/telemetry/core/footer.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "platform/telemetry/core/sarif.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "platform/telemetry/core/screens.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "platform/telemetry/tests/screen_parity.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/cmd-scaffolder/cmd-scaffolder.flow.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/ctx-bpe/core/packer.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-go/adapters/fs_gomod.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-go/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-python/adapters/fs_pyproject.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-python/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-rust/adapters/fs_cargo.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-rust/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-rust/core/resolver.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-typescript/adapters/fs_tsconfig.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lang-typescript/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lifecycle-sdd/core/planner.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/lifecycle-sdd/core/schema.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/rule-dag-purity/core/dag.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/rule-dag-purity/core/purity.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/rule-topology/core/whitelist.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-proxy-hop",
+      "file": "plugins/sync-harnesses/core/fence_render.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "domains/containment/core/quarantine.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "domains/containment/core/scope_guard.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "domains/pipeline/adapters/file_stage.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "domains/pipeline/core/stage_plan.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "domains/plugin-registry/core/abi_verifier.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "platform/telemetry/adapters/audit_jsonl.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "plugins/ctx-bpe/core/counter.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "plugins/rule-dag-purity/core/context.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-silent-slop",
+      "file": "plugins/rule-dag-purity/core/dag.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/no-wire-aliases",
+      "file": "plugins/rule-dag-purity/core/purity.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/pure-only",
+      "file": "domains/pipeline/core/stage_plan.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/require-pure-value-signatures",
+      "file": "domains/pipeline/core/stage_plan.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/require-pure-value-signatures",
+      "file": "domains/plugin-registry/core/abi_verifier.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/require-pure-value-signatures",
+      "file": "plugins/ctx-bpe/core/packer.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/require-pure-value-signatures",
+      "file": "plugins/lifecycle-sdd/core/planner.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/require-pure-value-signatures",
+      "file": "plugins/rule-dag-purity/core/dag.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "domains/sandbox/core/capability_guard.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "domains/sandbox/core/wire_codec.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-go/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-go/core/resolver.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-python/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-python/core/resolver.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-typescript/core/delegate.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-typescript/core/resolver.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/sync-harnesses/core/fence_render.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/sync-harnesses/core/targets.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "domains/sandbox/adapters/stdio_sandbox.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-go/adapters/fakes/fake_gomod.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-go/adapters/fs_gomod.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-python/adapters/fakes/fake_pyproject.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-python/adapters/fs_pyproject.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-typescript/adapters/fakes/fake_tsconfig.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/lang-typescript/adapters/fs_tsconfig.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/sync-harnesses/adapters/fakes/fake_targets.rs",
+      "normalized_ast_hash": ""
+    },
+    {
+      "rule_id": "rule-dag-purity/stub-only-impl",
+      "file": "plugins/sync-harnesses/adapters/fs_targets.rs",
+      "normalized_ast_hash": ""
+    }
+  ]
 }

@@ -1887,6 +1887,7 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "serde_json",
+ "serde_yml",
 ]
 
 [[package]]
@@ -1936,6 +1937,7 @@ version = "0.1.0"
 dependencies = [
  "kernel-ir",
  "plugin-abi",
+ "serde_yml",
 ]
 
 [[package]]

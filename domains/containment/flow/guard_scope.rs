@@ -108,6 +108,8 @@ pub fn check_out_of_scope_output(
 pub fn verify_l0_hard_locks(
     root: &Path,
     hard_locks: &[String],
+    fence_begin: &str,
+    fence_end: &str,
     ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
     let mut state = ports.worktree.dirty_state(root)?;
@@ -117,7 +119,7 @@ pub fn verify_l0_hard_locks(
             let head = ports.worktree.read_head_blob(root, agents);
             let work = std::fs::read(root.join(agents));
             if let (Ok(head), Ok(work)) = (head, work) {
-                if crate::core::scope_guard::fence_update_only(&head, &work) {
+                if crate::core::scope_guard::fence_update_only(&head, &work, fence_begin, fence_end) {
                     state.dirty.retain(|p| p != agents);
                 }
             }
@@ -158,9 +160,11 @@ pub fn read_head_sha(root: &Path, ports: &ContainmentPorts<'_>) -> Result<String
 }
 pub fn sync_harness_files(
     updates: &[(PathBuf, String)],
+    fence_begin: &str,
+    fence_end: &str,
     ports: &ContainmentPorts<'_>,
 ) -> Result<(), ContainmentError> {
-    Ok(ports.worktree.sync_harnesses_batch(updates)?)
+    Ok(ports.worktree.sync_harnesses_batch(updates, fence_begin, fence_end)?)
 }
 pub fn run_sweep_batch(
     root: &Path,
@@ -178,10 +182,10 @@ pub fn run_sweep_batch(
         ports.worktree.dirty_state(root).and_then(|state| {
             let t = plan_sweep_targets(&state.dirty, scope, auto_purge_patterns, legacy_paths, hard_control_locks)
                 .quarantine_targets;
-            ports.worktree.move_to_quarantine(root, &t, quarantine_dir)
+            ports.worktree.move_to_quarantine(root, &t, quarantine_dir, legacy_paths)
         })
     } else {
-        ports.worktree.move_to_quarantine(root, candidates, quarantine_dir)
+        ports.worktree.move_to_quarantine(root, candidates, quarantine_dir, legacy_paths)
     };
     let lock_res = ports.worktree.release_lock(lock_path);
     let manifest = res?;

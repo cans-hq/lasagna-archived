@@ -373,7 +373,39 @@ impl<'a> RuleCtx<'a> {
                 return Some(unit.clone());
             }
         }
-        synthesize_unit(path_str)
+        self.contract_unit_of(path_str).or_else(|| synthesize_unit(path_str))
+    }
+
+    fn contract_unit_of(&self, path_str: &str) -> Option<UnitInfo> {
+        let contracts = cfg_section(self.raw, "contracts")?.as_object()?;
+        for (cid, cv) in contracts {
+            let Some(leaf) = cid.strip_prefix("contracts.") else { continue };
+            if leaf.is_empty() || cv.get("owner_domain").is_none() {
+                continue;
+            }
+            let root = format!("contracts/{}", leaf);
+            let prefix = format!("{}/", root);
+            if path_str != root && !path_str.starts_with(prefix.as_str()) {
+                continue;
+            }
+            let owner = cv.get("owner_domain").and_then(Value::as_str).unwrap_or(leaf).to_string();
+            return Some(UnitInfo {
+                id: owner,
+                kind: "contract".to_string(),
+                root,
+                phase: cv.get("phase").and_then(Value::as_str).map(str::to_string),
+                allowed_layers: Vec::new(),
+                layers: BTreeMap::new(),
+                owns_tables: Vec::new(),
+                reads_tables: Vec::new(),
+                owns_events: Vec::new(),
+                owns_routes: Vec::new(),
+                owns_env: Vec::new(),
+                entrypoint: None,
+                rules: Vec::new(),
+            });
+        }
+        None
     }
 
     pub(crate) fn phase_fallback_rank(&self) -> Option<u8> {
@@ -408,7 +440,7 @@ impl<'a> RuleCtx<'a> {
                     Some(p) => p,
                     None => return None,
                 };
-                for (rule_phase, rules) in phases {
+                for (rule_phase, rules) in phases.iter().rev() {
                     if *rule_phase > phase {
                         continue;
                     }
@@ -430,8 +462,46 @@ impl<'a> RuleCtx<'a> {
         }
     }
 
+    fn scheduled_active(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> Option<ActiveRule> {
+        let entry = self.scheduled_entry(def, unit)?;
+        let target = match entry.target {
+            Some(t) => t,
+            None => def.target.to_string(),
+        };
+        Some(ActiveRule {
+            target,
+            exclude: entry.exclude,
+            params: entry.params,
+        })
+    }
+
+    fn non_inheritable_declined(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> bool {
+        let phase = match unit
+            .and_then(|u| u.phase_rank())
+            .or_else(|| self.phase_fallback_rank())
+        {
+            Some(p) => p,
+            None => return false,
+        };
+        match &self.schedule {
+            Schedule::Phases(phases) => phases.iter().any(|(rule_phase, rules)| {
+                *rule_phase < phase
+                    && rules
+                        .iter()
+                        .any(|r| rule_id_matches(&r.rule_id, def) && r.non_inheritable)
+            }),
+            _ => false,
+        }
+    }
+
     pub(crate) fn active_for(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> Option<ActiveRule> {
         if def.hard {
+            if let Some(active) = self.scheduled_active(def, unit) {
+                return Some(active);
+            }
+            if self.non_inheritable_declined(def, unit) {
+                return None;
+            }
             return Some(ActiveRule {
                 target: def.target.to_string(),
                 exclude: None,
@@ -441,16 +511,8 @@ impl<'a> RuleCtx<'a> {
         let rank = unit
             .and_then(|u| u.phase_rank())
             .or_else(|| self.phase_fallback_rank());
-        if let Some(entry) = self.scheduled_entry(def, unit) {
-            let target = match entry.target {
-                Some(t) => t,
-                None => def.target.to_string(),
-            };
-            return Some(ActiveRule {
-                target,
-                exclude: entry.exclude,
-                params: entry.params,
-            });
+        if let Some(active) = self.scheduled_active(def, unit) {
+            return Some(active);
         }
         match &self.schedule {
             Schedule::Bare => {
@@ -478,11 +540,7 @@ impl<'a> RuleCtx<'a> {
     }
 
     pub(crate) fn is_suppressed(&self, m: &ParsedModule, def: &RuleDef, unit: Option<&UnitInfo>) -> bool {
-        if def.non_suppressible
-            || self.non_suppressible.iter().any(|c| {
-                c.eq_ignore_ascii_case(&def.code) || c.eq_ignore_ascii_case(&rule_name_form(def))
-            })
-        {
+        if self.non_suppressible_target(def) {
             return false;
         }
         let cur = unit
@@ -492,12 +550,93 @@ impl<'a> RuleCtx<'a> {
             if !rule_id_matches(&p.rule_id, def) {
                 return false;
             }
+            if p.reason.trim().is_empty() {
+                return false;
+            }
             let until = phase_rank_of(p.until.0.as_str());
             match (cur, until) {
-                (Some(c), Some(u)) => c < u,
+                (Some(c), Some(u)) => c < u && u <= c.saturating_add(self.pragma_horizon()),
+                (Some(_), None) => false,
                 _ => true,
             }
         })
+    }
+
+    pub(crate) fn pragma_violations(
+        &self,
+        m: &ParsedModule,
+        def: &RuleDef,
+        unit: Option<&UnitInfo>,
+    ) -> Vec<Diagnostic> {
+        if m.pragmas.is_empty() {
+            return Vec::new();
+        }
+        let cur = unit
+            .and_then(|u| u.phase_rank())
+            .or_else(|| self.phase_fallback_rank());
+        let mut out = Vec::new();
+        for p in &m.pragmas {
+            if !rule_id_matches(&p.rule_id, def) {
+                continue;
+            }
+            if let Some(detail) = self.pragma_violation(p, def, cur) {
+                out.push(pragma_emit(
+                    def,
+                    detail,
+                    &m.path,
+                    Some(p.span.clone()),
+                    m.domain.as_ref(),
+                    unit,
+                ));
+            }
+        }
+        out
+    }
+
+    fn pragma_violation(&self, p: &InlinePragma, def: &RuleDef, cur: Option<u8>) -> Option<String> {
+        if p.reason.trim().is_empty() {
+            return Some(format!("missing non-empty `reason:` for rule `{}`", def.kebab));
+        }
+        if self.non_suppressible_target(def) {
+            return Some(format!("pragma targets non-suppressible rule `{}`", def.code));
+        }
+        let until = phase_rank_of(p.until.0.as_str());
+        match (cur, until) {
+            (Some(c), Some(u)) if c >= u => Some(format!(
+                "pragma for `{}` expired: current phase rank {} >= until rank {}",
+                def.kebab,
+                c,
+                u
+            )),
+            (Some(c), Some(u)) if u > c.saturating_add(self.pragma_horizon()) => Some(format!(
+                "pragma for `{}` exceeds max_pragma_horizon_phases: until rank {} > current {} + {}",
+                def.kebab,
+                u,
+                c,
+                self.pragma_horizon()
+            )),
+            (Some(_), None) => Some(format!(
+                "pragma for `{}` carries unparseable `until: {}`",
+                def.kebab,
+                p.until.0
+            )),
+            _ => None,
+        }
+    }
+
+    fn non_suppressible_target(&self, def: &RuleDef) -> bool {
+        def.non_suppressible
+            || self.non_suppressible.iter().any(|c| {
+                c.eq_ignore_ascii_case(&def.code) || c.eq_ignore_ascii_case(&rule_name_form(def))
+            })
+    }
+
+    fn pragma_horizon(&self) -> u8 {
+        self.plugin_cfg
+            .and_then(|p| p.get("max_pragma_horizon_phases"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .clamp(1, u8::MAX as u64) as u8
     }
 
     pub(crate) fn param_u32(&self, active: &ActiveRule, key: &str, default: u32) -> u32 {
@@ -776,3 +915,31 @@ pub(crate) fn raw_emit(
     }
 }
 
+
+pub(crate) fn pragma_emit(
+    def: &RuleDef,
+    detail: String,
+    file: &Path,
+    span: Option<LineColSpan>,
+    domain: Option<&DomainId>,
+    unit: Option<&UnitInfo>,
+) -> Diagnostic {
+    Diagnostic {
+        rule_id: def.kebab.to_string(),
+        severity: Severity::Error,
+        domain: domain.cloned(),
+        file: file.to_path_buf(),
+        span,
+        message: format!("INVALID_PRAGMA ({})", detail),
+        agent_fix_hint: "delete the pragma or re-scope until: within current + 1 phase".to_string(),
+        exit_code: 4,
+        pipeline_layer: PLUGIN_LAYER,
+        unit: unit.map(|u| u.id.clone()),
+        phase: unit
+            .and_then(|u| u.phase.clone())
+            .map(kernel_ir::idl::lifecycle::PhaseId),
+        symbol: None,
+        snippet: None,
+        actions: Vec::new(),
+    }
+}

@@ -23,6 +23,12 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
     let layer = module.layer.map(super::context::layer_str);
     let phase = unit.as_ref().and_then(|u| u.phase.clone());
 
+    if !module.pragmas.is_empty() {
+        for def in super::context::rule_defs() {
+            diags.extend(ctx.pragma_violations(module, def, unit.as_ref()));
+        }
+    }
+
     for def in super::context::rule_defs() {
         if !def.per_module {
             continue;
@@ -206,11 +212,6 @@ fn stub_rules(
             }
         }
         "rule-dag-purity/stub-only-impl" => {
-            // Smuggling guard: at P2 a core/ file with real bodies must be
-            // stub-only. A single todo!() used to hide unlimited real bodies
-            // (stub_count == 0 check only fired with zero stubs); now any file
-            // with impl bodies AND at least one non-stub body violates, and a
-            // mixed file (stubs + real bodies) is flagged per real body count.
             let export_hits = qid_hits(m, &["exports"]);
             let real_bodies = export_hits
                 .iter()
@@ -226,17 +227,17 @@ fn stub_rules(
                 })
                 .count();
             if is_stubbed_layer
-                && layer == Some("core")
                 && (m.has_impl_bodies && stub_count == 0 && real_bodies > 0
                     || real_bodies > 0 && bodies_without_stub > 0 && stub_count > 0)
             {
+                let layer_name = layer.unwrap_or("core");
                 let detail = if stub_count > 0 {
                     format!(
-                        "{} real implementation bodies coexist with {} stub(s) in core/ during P2",
-                        bodies_without_stub, stub_count
+                        "{} real implementation bodies coexist with {} stub(s) in {}/ during P2",
+                        bodies_without_stub, stub_count, layer_name
                     )
                 } else {
-                    "real implementation bodies in core/ during P2".to_string()
+                    format!("real implementation bodies in {}/ during P2", layer_name)
                 };
                 diags.push(emit_with_code(
                     def,

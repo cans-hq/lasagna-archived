@@ -2,8 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::core::report_plan::blake3_hex;
-
 use kernel_ir::idl::audit::{ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext, TraceSpan};
 use kernel_ir::idl::module_ir::{DomainGraph, ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::reports::CheckReport;
@@ -16,11 +14,13 @@ use plugin_abi::idl::hooks::{
 };
 
 use crate::core::report_plan::{
-    apply_baseline_ratchet, build_check_report, build_repo_map_markdown, prune_resolved_baseline,
+    apply_baseline_ratchet, build_baseline_debt_diagnostics, build_check_report,
+    build_repo_map_markdown, normalized_ast_hash, prune_resolved_baseline,
 };
 use crate::core::stage_plan::{
-    build_token_budget_diagnostics, compute_affected_units, filter_diagnostics_by_scope,
-    lifecycle_describe_config, scoped_unit_ids, validate_frozen_snapshot,
+    build_pragma_fault_diagnostics, build_token_budget_diagnostics, compute_affected_units,
+    filter_diagnostics_by_scope, lifecycle_describe_config, scoped_unit_ids,
+    validate_frozen_snapshot,
 };
 use crate::flow::stage_dispatch::{
     collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_static,
@@ -132,7 +132,7 @@ fn ratchet_has_errors(
 fn module_hashes_of(modules: &[ParsedModule]) -> BTreeMap<PathBuf, String> {
     modules
         .iter()
-        .map(|module| (module.path.clone(), blake3_hex(&module.blake3_hash)))
+        .map(|module| (module.path.clone(), normalized_ast_hash(module)))
         .collect()
 }
 
@@ -262,13 +262,15 @@ fn run_l1_l2_stages(
     all_diags: &mut Vec<Diagnostic>,
 ) -> Option<PipelineLayer> {
     let hashes = module_hashes_of(light);
-    let l1_diags = run_l1_static(hooks, light, snap);
+    let mut l1_diags = run_l1_static(hooks, light, snap);
+    l1_diags.extend(build_baseline_debt_diagnostics(snap, baseline));
     health[1] = layer_status_from(&l1_diags);
     all_diags.extend(l1_diags);
     if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
         return Some(PipelineLayer::L1);
     }
     let mut l2_diags = run_l2_static(hooks, light, snap);
+    l2_diags.extend(build_pragma_fault_diagnostics(light));
     if opts.tokens {
         l2_diags.extend(build_token_budget_diagnostics(snap, light));
     }

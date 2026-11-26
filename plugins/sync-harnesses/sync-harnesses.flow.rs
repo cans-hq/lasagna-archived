@@ -6,7 +6,8 @@ use crate::core::{fence_render, targets};
 use crate::ports::HarnessTargetPort;
 
 pub fn target_files(root: &Path, port: &dyn HarnessTargetPort) -> Vec<PathBuf> {
-    let candidates = targets::default_targets(root);
+    let sync = port.read_sync_config(root);
+    let candidates = targets::resolve_targets(root, sync.as_ref());
     port.probe_existing_targets(root, &candidates)
 }
 

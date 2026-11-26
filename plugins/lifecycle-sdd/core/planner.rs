@@ -7,7 +7,7 @@ use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::reports::{CascadeImpactRow, CommitLedgerEntry, GateCheckItem, MutabilityShift};
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{
-    DomainId, DomainManifest, UnitKind, UnitState, WorkspaceSnapshot,
+    ContractMode, DomainId, DomainManifest, UnitKind, UnitState, WorkspaceSnapshot,
 };
 use plugin_abi::idl::hooks::{
     DemoteBlocked, DemoteMode, DemoteOpts, DemotionPlan, LifecycleEvalInput, PluginErr,
@@ -124,7 +124,8 @@ fn pin_blockers(unit: &UnitState, snap: &WorkspaceSnapshot, floor: Option<&Phase
             continue;
         };
         let pinned = pin.pinned_abi_hash.trim();
-        if !pinned.is_empty() && pinned.to_lowercase() != hex32(&contract.abi_hash) {
+        let pre_ship = contract.published_anchor.is_none();
+        if !pre_ship && !pinned.is_empty() && pinned.to_lowercase() != hex32(&contract.abi_hash) {
             blockers.push(lifecycle_diag(
                 "lifecycle-sdd/abi-pin-mismatch",
                 Severity::Error,
@@ -173,6 +174,67 @@ fn pin_blockers(unit: &UnitState, snap: &WorkspaceSnapshot, floor: Option<&Phase
     }
     blockers
 }
+fn implements_blockers(
+    unit: &UnitState,
+    snap: &WorkspaceSnapshot,
+    spec: &PhaseSpec,
+) -> Vec<Diagnostic> {
+    let mut blockers = Vec::new();
+    if unit.manifest.contract_mode != ContractMode::Consumer {
+        return blockers;
+    }
+    let phase = &unit.manifest.phase;
+    let Some(implements) = &unit.manifest.implements else {
+        return blockers;
+    };
+    let Some(contract) = snap.contracts.get(implements) else {
+        blockers.push(lifecycle_diag(
+            "lifecycle-sdd/implements-unknown-contract",
+            Severity::Error,
+            unit,
+            phase,
+            format!("implements references unknown contract {}", implements.0),
+            "publish the implemented contract or drop the implements declaration",
+        ));
+        return blockers;
+    };
+    let pinned = unit
+        .manifest
+        .depends_on
+        .iter()
+        .any(|pin| pin.contract_id == *implements);
+    if !pinned {
+        blockers.push(lifecycle_diag(
+            "lifecycle-sdd/implements-parity",
+            Severity::Error,
+            unit,
+            phase,
+            format!(
+                "consumer unit implements {} without a depends_on pin",
+                implements.0
+            ),
+            "pin the implemented contract so its abi epoch governs the binding",
+        ));
+    }
+    if let Some(floor) = &spec.quarantine.min_upstream_phase {
+        if phase_rank(&contract.phase) < phase_rank(floor) {
+            blockers.push(lifecycle_diag(
+                "lifecycle-sdd/implements-floor",
+                Severity::Error,
+                unit,
+                phase,
+                format!(
+                    "implemented contract {} at {} is below floor {}",
+                    implements.0,
+                    contract.phase.0,
+                    floor.0
+                ),
+                "promote the implemented contract to the floor phase first",
+            ));
+        }
+    }
+    blockers
+}
 pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let snap = input.snapshot;
@@ -190,6 +252,7 @@ pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic
     };
     let rank = spec.rank;
     diags.extend(pin_blockers(unit, snap, spec.quarantine.min_upstream_phase.as_ref()));
+    diags.extend(implements_blockers(unit, snap, spec));
     if !spec.quarantine.allow_fake_fallback && !unit.manifest.quarantined_fakes.is_empty() {
         diags.push(lifecycle_diag(
             "lifecycle-sdd/fake-fallback-forbidden",
@@ -363,7 +426,7 @@ pub fn plan_promote_unit(
             format!("target phase {} is not above current phase {}", target.0, current.0),
             "promote moves strictly upward; use demote to go down",
         ));
-    } else if !sequential && opts.wave.is_none() {
+    } else if !sequential {
         blockers.push(lifecycle_diag(
             "lifecycle-sdd/non-sequential-phase",
             Severity::Error,
@@ -373,12 +436,12 @@ pub fn plan_promote_unit(
                 "promotion {} -> {} skips the declared phase ladder",
                 current.0, target.0
             ),
-            "promote one phase at a time or use a wave promotion",
+            "promote one phase at a time through the allowed_next ladder",
         ));
     }
     gates.push(gate(
         "sequential-phase-entry",
-        upward && (sequential || opts.wave.is_some()),
+        upward && sequential,
         format!(
             "rank {} -> {} | wave: {}",
             current_rank,
@@ -421,6 +484,12 @@ pub fn plan_promote_unit(
             target_spec.quarantine.allow_fake_fallback
         ),
     ));
+    let (target_gates, target_blockers) = target_phase_entry_gates(unit, current, target, target_spec);
+    gates.extend(target_gates);
+    blockers.extend(target_blockers);
+    let (mount_gates, mount_blockers) = app_mount_gates(unit, target, target_spec, snap);
+    gates.extend(mount_gates);
+    blockers.extend(mount_blockers);
     let mut plan = base_plan(unit, target, target_spec);
     plan.gate_checks = gates;
     if blockers.is_empty() {
@@ -428,6 +497,267 @@ pub fn plan_promote_unit(
     } else {
         Err(PromoteBlocked { plan, blockers, exit_code: EXIT_LIFECYCLE })
     }
+}
+fn canonical_target_rules(rank: u32) -> Vec<&'static str> {
+    match rank {
+        1 => vec!["rule-dag-purity/no-function-bodies"],
+        2 => vec!["rule-dag-purity/zero-stubs", "rule-dag-purity/stub-only-impl"],
+        3 => vec!["rule-dag-purity/pure-only"],
+        4 => vec![
+            "rule-dag-purity/zero-dead-exports",
+            "rule-dag-purity/require-reachability-bfs",
+            "rule-topology/rule-of-three-clones",
+        ],
+        _ => Vec::new(),
+    }
+}
+fn target_phase_entry_gates(
+    unit: &UnitState,
+    current: &PhaseId,
+    target: &PhaseId,
+    target_spec: &PhaseSpec,
+) -> (Vec<GateCheckItem>, Vec<Diagnostic>) {
+    let mut gates = Vec::new();
+    let mut blockers = Vec::new();
+    let required = canonical_target_rules(target_spec.rank);
+    let missing: Vec<&str> = required
+        .iter()
+        .copied()
+        .filter(|rule_id| {
+            !target_spec
+                .rules
+                .iter()
+                .any(|configured| configured.rule_id.0 == *rule_id)
+        })
+        .collect();
+    if !missing.is_empty() {
+        blockers.push(lifecycle_diag(
+            "lifecycle-sdd/target-phase-rules",
+            Severity::Error,
+            unit,
+            current,
+            format!(
+                "target phase {} does not schedule canonical gate rules: {}",
+                target.0,
+                missing.join(", ")
+            ),
+            "keep the canonical sdd-5 rule set for the target phase in the lifecycle schema",
+        ));
+    }
+    gates.push(gate(
+        "target-phase-rules",
+        missing.is_empty(),
+        format!("{} canonical rules scheduled at {}", required.len(), target.0),
+    ));
+    let families = [".unit.", ".prop.", ".integration."];
+    let test_names: Vec<String> = unit
+        .layers
+        .get(&kernel_ir::idl::workspace::LayerKind::Tests)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if target_spec.rank >= 4 {
+        let missing_families: Vec<String> = families
+            .iter()
+            .filter(|family| !test_names.iter().any(|name| name.contains(*family)))
+            .map(|family| format!("*{family}*"))
+            .collect();
+        if !missing_families.is_empty() {
+            blockers.push(lifecycle_diag(
+                "lifecycle-sdd/target-test-globs",
+                Severity::Error,
+                unit,
+                current,
+                format!(
+                    "target phase {} requires authored test families: {}",
+                    target.0,
+                    missing_families.join(", ")
+                ),
+                "author the missing *.unit.* / *.prop.* / *.integration.* suites in tests/ before promoting to P4",
+            ));
+        }
+        gates.push(gate(
+            "target-test-globs",
+            missing_families.is_empty(),
+            format!("{} test file(s) in tests/ layer", test_names.len()),
+        ));
+    }
+    (gates, blockers)
+}
+fn app_mount_gates(
+    unit: &UnitState,
+    phase: &PhaseId,
+    spec: &PhaseSpec,
+    snap: &WorkspaceSnapshot,
+) -> (Vec<GateCheckItem>, Vec<Diagnostic>) {
+    let mut gates = Vec::new();
+    let mut diags = Vec::new();
+    if !matches!(unit_kind(unit), UnitKind::App | UnitKind::Frontend) {
+        return (gates, diags);
+    }
+    let policy = spec.ci_plan.app_mount_policy;
+    let mounts = &unit.manifest.depends_on;
+    let flagged = unit
+        .manifest
+        .owns_env
+        .iter()
+        .any(|env| {
+            let upper = env.to_uppercase();
+            upper.contains("FLAG") || upper.contains("FEATURE")
+        });
+    match policy {
+        MountPolicy::Forbidden => {
+            if !mounts.is_empty() {
+                diags.push(lifecycle_diag(
+                    "lifecycle-sdd/app-mount-forbidden",
+                    Severity::Error,
+                    unit,
+                    phase,
+                    format!(
+                        "apps/** mounts are forbidden at {} but {} pin(s) are declared",
+                        phase.0,
+                        mounts.len()
+                    ),
+                    "drop the app depends_on mounts or target a phase that permits mounts",
+                ));
+            }
+        }
+        MountPolicy::DevFlagged => {
+            if !mounts.is_empty() && !flagged {
+                diags.push(lifecycle_diag(
+                    "lifecycle-sdd/app-mount-dev-unflagged",
+                    Severity::Error,
+                    unit,
+                    phase,
+                    format!(
+                        "{} mount(s) at {} lack feature-flag gating (dev_flagged)",
+                        mounts.len(),
+                        phase.0
+                    ),
+                    "declare a feature-flag env in owns_env gating the dev mounts",
+                ));
+            }
+        }
+        MountPolicy::Staging | MountPolicy::Production => {
+            let floor = spec.quarantine.min_upstream_phase.as_ref();
+            for pin in mounts {
+                let Some(contract) = snap.contracts.get(&pin.contract_id) else {
+                    continue;
+                };
+                let Some(floor) = floor else {
+                    continue;
+                };
+                if phase_rank(&contract.phase) < phase_rank(floor) {
+                    diags.push(lifecycle_diag(
+                        "lifecycle-sdd/app-mount-floor",
+                        Severity::Error,
+                        unit,
+                        phase,
+                        format!(
+                            "mount {} at {} is below the {} upstream floor {}",
+                            pin.contract_id.0,
+                            contract.phase.0,
+                            mount_label(policy),
+                            floor.0
+                        ),
+                        "promote the mounted contract to the floor phase first",
+                    ));
+                }
+            }
+        }
+    }
+    gates.push(gate(
+        "app-mount-policy",
+        !diags.iter().any(|d| d.severity == Severity::Error),
+        format!(
+            "{} | {} mount(s) at {}",
+            mount_label(policy),
+            mounts.len(),
+            phase.0
+        ),
+    ));
+    (gates, diags)
+}
+pub fn evaluate_target_phase_entry(input: &LifecycleEvalInput<'_>, target: &PhaseId) -> Vec<Diagnostic> {
+    let unit = input.unit;
+    let snap = input.snapshot;
+    let current = &unit.manifest.phase;
+    let mut diags = Vec::new();
+    let Some(spec) = phase_spec(snap, target) else {
+        return vec![lifecycle_diag(
+            "lifecycle-sdd/unknown-target-phase",
+            Severity::Error,
+            unit,
+            current,
+            format!("target phase {} is not defined by the lifecycle schema", target.0),
+            "promote to a phase declared by the lifecycle preset",
+        )];
+    };
+    let rank = spec.rank;
+    diags.extend(pin_blockers(unit, snap, spec.quarantine.min_upstream_phase.as_ref()));
+    if !spec.quarantine.allow_fake_fallback && !unit.manifest.quarantined_fakes.is_empty() {
+        diags.push(lifecycle_diag(
+            "lifecycle-sdd/stubs-remaining",
+            Severity::Error,
+            unit,
+            target,
+            format!(
+                "quarantined fakes remain while {} forbids fake fallback",
+                target.0
+            ),
+            "implement the real adapters before promoting to a phase that forbids fake fallback",
+        ));
+    }
+    for module in input.modules {
+        if !module_in_unit(module, unit) {
+            continue;
+        }
+        let stub_hits = module.captures.get("stubs").map(|hits| hits.len()).unwrap_or(0);
+        if stub_hits > 0 {
+            let severity = match (module.layer, rank) {
+                (Some(kernel_ir::idl::workspace::LayerKind::Flow), r) if r >= 2 => Severity::Error,
+                (_, r) if r >= 3 => Severity::Error,
+                (_, 2) => Severity::Warning,
+                _ => Severity::Info,
+            };
+            diags.push(lifecycle_diag(
+                "lifecycle-sdd/target-phase-incomplete",
+                severity,
+                unit,
+                target,
+                format!(
+                    "{} stub sentinel(s) would remain in {} at target phase {}",
+                    stub_hits,
+                    module.path.display(),
+                    target.0
+                ),
+                "implement the sentinels before entering the target phase",
+            ));
+        }
+        for pragma in &module.pragmas {
+            if phase_rank(&pragma.until) <= rank {
+                diags.push(lifecycle_diag(
+                    "lifecycle-sdd/expired-pragma-target",
+                    Severity::Error,
+                    unit,
+                    target,
+                    format!(
+                        "pragma for rule {} expires at or before target phase {} but is still present in {}",
+                        pragma.rule_id,
+                        pragma.until.0,
+                        module.path.display()
+                    ),
+                    "remove the expired lasagna-ignore pragma before promoting",
+                ));
+            }
+        }
+    }
+    diags
 }
 fn blocked_plan(
     unit: &UnitState,
@@ -541,6 +871,10 @@ pub fn plan_demote_unit(
                 "restore needs a stamped phase_anchors entry for the target phase",
             ));
         }
+    }
+    if let Some(spec) = target_spec {
+        let (_, mount_blockers) = app_mount_gates(unit, target, spec, snap);
+        blockers.extend(mount_blockers);
     }
     let consumers = cascade_consumers(snap, &unit.manifest.id);
     let mut cascaded_domains: Vec<DomainId> = Vec::new();
@@ -660,10 +994,19 @@ pub fn build_manifest_updates(
 ) -> Vec<(PathBuf, DomainManifest)> {
     let mut updates = Vec::new();
     let stamped = |mut manifest: DomainManifest| {
+        let from_phase = manifest.phase.clone();
         manifest.phase = target.clone();
-        manifest
-            .phase_anchors
-            .insert(target.clone(), anchor_sha.to_string());
+        if phase_rank(target) < phase_rank(&from_phase) {
+            manifest.phase_anchors.insert(from_phase, anchor_sha.to_string());
+            manifest
+                .phase_anchors
+                .entry(target.clone())
+                .or_insert_with(|| anchor_sha.to_string());
+        } else {
+            manifest
+                .phase_anchors
+                .insert(target.clone(), anchor_sha.to_string());
+        }
         manifest
     };
     updates.push((

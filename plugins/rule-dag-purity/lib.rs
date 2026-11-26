@@ -3,7 +3,7 @@ mod flow;
 #[path = "rule-dag-purity.ports.rs"]
 mod ports;
 mod core;
-pub mod adapters;
+mod adapters;
 
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::reports::ContractDiffReport;

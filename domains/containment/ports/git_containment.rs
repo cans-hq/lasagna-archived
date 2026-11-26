@@ -45,6 +45,7 @@ pub trait WorktreePort: Send + Sync {
         root: &Path,
         paths: &[PathBuf],
         quarantine_dir: &Path,
+        legacy_paths: &[PathBuf],
     ) -> Result<QuarantineManifest, ContainmentFault>;
     fn restore_from_quarantine(
         &self,
@@ -61,7 +62,12 @@ pub trait WorktreePort: Send + Sync {
     fn read_head_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault>;
     fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault>;
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault>;
-    fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault>;
+    fn sync_harnesses_batch(
+        &self,
+        updates: &[(PathBuf, String)],
+        fence_begin: &str,
+        fence_end: &str,
+    ) -> Result<(), ContainmentFault>;
     fn write_repo_map_atomic(&self, path: &Path, content: &str) -> Result<(), ContainmentFault>;
 }
 pub trait SignerVerifyPort: Send + Sync {

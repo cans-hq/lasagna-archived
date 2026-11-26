@@ -5,6 +5,7 @@ pub mod flow;
 
 use std::path::{Path, PathBuf};
 
+use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use plugin_abi::idl::hooks::{PluginErr, ScopeVerifyHook};
 
@@ -13,14 +14,32 @@ use flow::guard_scope::{
     read_dirty_paths, read_head_sha, verify_l0_hard_locks, verify_l6_scope_and_locks_batch,
     ContainmentPorts,
 };
+use core::scope_guard::{SYNC_FENCE_BEGIN, SYNC_FENCE_END};
+
+fn fence_markers(root: &Path) -> (String, String) {
+    let defaults = (SYNC_FENCE_BEGIN.to_string(), SYNC_FENCE_END.to_string());
+    let raw = match std::fs::read_to_string(root.join("lasagna.yaml")) {
+        Ok(raw) => raw,
+        Err(_) => return defaults,
+    };
+    match serde_yml::from_str::<ResolvedGlobalConfig>(&raw) {
+        Ok(cfg) => (cfg.containment.sync.fence_begin, cfg.containment.sync.fence_end),
+        Err(_) => defaults,
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct ContainmentScopeHook;
 
 impl ScopeVerifyHook for ContainmentScopeHook {
     fn verify_l0_hard_locks(&self, root: &Path, hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr> {
+        let (fence_begin, fence_end) = if hard_locks.iter().any(|lock| lock == "AGENTS.md") {
+            fence_markers(root)
+        } else {
+            (SYNC_FENCE_BEGIN.to_string(), SYNC_FENCE_END.to_string())
+        };
         let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
-        verify_l0_hard_locks(root, hard_locks, &ports)
+        verify_l0_hard_locks(root, hard_locks, &fence_begin, &fence_end, &ports)
             .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })
     }
 

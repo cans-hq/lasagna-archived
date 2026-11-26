@@ -7,7 +7,7 @@ use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use serde_json::Value;
-use super::context::{raw_emit, RuleCtx};
+use super::context::{glob_match, raw_emit, RuleCtx};
 pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
     let index_of: BTreeMap<&str, usize> = graph
         .nodes
@@ -40,16 +40,16 @@ fn batch_cross_edges<'a>(
     ctx: &RuleCtx<'_>,
 ) -> Vec<(String, String, &'a ParsedModule, String)> {
     let edges = import_edges_from_cfg(cfg);
-    let mut by_path: BTreeMap<&Path, &ParsedModule> =
+    let by_path: BTreeMap<&Path, &ParsedModule> =
         batch.iter().map(|m| (m.path.as_path(), m)).collect();
     let mut out = Vec::new();
     for edge in &edges {
         let Some(dst_unit) = edge.dst_domain.as_ref().map(|d| d.0.clone()) else { continue };
         let Some((src_unit, src_kind)) = owning_unit_kind(ctx, &edge.src_file) else { continue };
-        if !matches!(src_kind, "domain" | "plugin") {
+        if src_kind == "app" {
             continue;
         }
-        if ctx.units.get(&dst_unit).map(|u| u.kind.as_str()) == Some("contract") {
+        if dst_boundary_open(ctx, &dst_unit, &edge.dst_file, src_kind) {
             continue;
         }
         if dst_unit == src_unit {
@@ -61,6 +61,18 @@ fn batch_cross_edges<'a>(
     out.sort_by(|a, b| (&a.0, &a.1, &a.2.path).cmp(&(&b.0, &b.1, &b.2.path)));
     out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1 && a.2.path == b.2.path);
     out
+}
+fn dst_boundary_open(ctx: &RuleCtx<'_>, dst_unit: &str, dst_file: &Path, src_kind: &str) -> bool {
+    let dst_kind = ctx
+        .units
+        .get(dst_unit)
+        .map(|u| u.kind.clone())
+        .or_else(|| ctx.unit_of(dst_file).map(|u| u.kind));
+    match dst_kind.as_deref() {
+        Some("contract") => src_kind != "package",
+        Some("package") => true,
+        _ => false,
+    }
 }
 fn owning_unit_kind(ctx: &RuleCtx<'_>, path: &Path) -> Option<(String, &'static str)> {
     let unit = ctx.unit_of(path)?;
@@ -177,7 +189,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             "CROSS_DOMAIN_IMPORT",
             def.exit,
             format!("unit `{src}` imports unit `{dst}` via `{via}`"),
-            "domains/plugins may only import contracts/kernel-ir + contracts/plugin-abi",
+            "inter-unit edges must target contracts/<id> or packages/* (apps/* composition root exempt)",
             kernel_ir::idl::telemetry::Severity::Error,
             &m.path,
             m.domain.as_ref(),
@@ -206,30 +218,50 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
         let legacy_globs: Vec<String> = legacy.iter().filter_map(Value::as_str).map(str::to_string).collect();
         if !legacy_globs.is_empty() {
             if let Some(def) = super::context::find_def("rule-dag-purity/no-legacy-imports") {
+                let by_path: BTreeMap<&Path, &ParsedModule> =
+                    batch.iter().map(|m| (m.path.as_path(), m)).collect();
+                let mut legacy_hits: BTreeSet<(std::path::PathBuf, String, String)> = BTreeSet::new();
                 for m in batch {
                     if !matches!(m.layer, Some(kernel_ir::idl::workspace::LayerKind::Flow) | Some(kernel_ir::idl::workspace::LayerKind::Core)) {
                         continue;
                     }
                     for imp in &m.raw_imports {
-                        let spec = imp.specifier.as_str();
-                        if !spec.is_empty() && legacy_globs.iter().any(|g| spec.contains(g.trim_matches('*').trim_matches('/'))) {
-                            let hit = legacy_globs
-                                .iter()
-                                .find(|g| spec.contains(g.trim_matches('*').trim_matches('/')))
-                                .cloned()
-                                .unwrap_or_default();
-                            diags.push(raw_emit(
-                                &def.kebab,
-                                "LEGACY_IMPORT_CONTAGION",
-                                def.exit,
-                                format!("import `{}` touches legacy path `{}`", spec, hit),
-                                "migrate imports off legacy paths",
-                                kernel_ir::idl::telemetry::Severity::Error,
-                                &m.path,
-                                m.domain.as_ref(),
-                            ));
+                        let spec = imp.specifier.as_str().replace('\\', "/");
+                        if spec.is_empty() {
+                            continue;
+                        }
+                        let rel = spec.trim_start_matches("./").to_string();
+                        for g in &legacy_globs {
+                            if glob_match(g, &spec) || glob_match(g, &rel) {
+                                legacy_hits.insert((m.path.clone(), spec.clone(), g.clone()));
+                            }
                         }
                     }
+                }
+                for edge in import_edges_from_cfg(cfg) {
+                    let Some(m) = by_path.get(edge.src_file.as_path()) else { continue };
+                    if !matches!(m.layer, Some(kernel_ir::idl::workspace::LayerKind::Flow) | Some(kernel_ir::idl::workspace::LayerKind::Core)) {
+                        continue;
+                    }
+                    let dst = edge.dst_file.display().to_string().replace('\\', "/");
+                    for g in &legacy_globs {
+                        if glob_match(g, &dst) {
+                            legacy_hits.insert((m.path.clone(), dst.clone(), g.clone()));
+                        }
+                    }
+                }
+                for (path, what, hit) in legacy_hits {
+                    let domain = by_path.get(path.as_path()).and_then(|m| m.domain.as_ref());
+                    diags.push(raw_emit(
+                        &def.kebab,
+                        "LEGACY_IMPORT_CONTAGION",
+                        def.exit,
+                        format!("import `{}` touches legacy path `{}`", what, hit),
+                        "migrate imports off legacy paths",
+                        kernel_ir::idl::telemetry::Severity::Error,
+                        &path,
+                        domain,
+                    ));
                 }
             }
         }

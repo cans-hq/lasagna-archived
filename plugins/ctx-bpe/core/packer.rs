@@ -15,6 +15,10 @@ use crate::core::counter::count_bpe_tokens;
 const EXIT_OVERFLOW: u8 = 4;
 const INITIAL_PHASE: &str = "P0";
 
+const UNIT_ROOT_PRIORITY: [&str; 9] = [
+    "domains", "apps", "frontend", "plugins", "crates", "packages", "platform", "infra", "contracts",
+];
+
 #[derive(Clone)]
 struct Entry {
     rank: u8,
@@ -174,6 +178,54 @@ fn scope_of(slice: &ContextSlice) -> ExecutionScope {
 }
 
 fn unit_root_of(slice: &ContextSlice) -> Option<String> {
+    if let Some(target) = slice.target_domain.as_ref() {
+        let candidates = unit_root_candidates(slice, &target.0);
+        if let Some(root) = candidates.first() {
+            return Some(root.clone());
+        }
+    }
+    module_prefix_of(slice)
+}
+
+fn unit_root_candidates(slice: &ContextSlice, target: &str) -> Vec<String> {
+    let configured: Vec<String> = slice
+        .config
+        .topology
+        .units
+        .unit_roots
+        .keys()
+        .map(|key| key.trim_end_matches("/*").to_string())
+        .filter(|root| !root.is_empty())
+        .collect();
+    let mut candidates: Vec<String> = Vec::new();
+    for module in &slice.modules {
+        let parts: Vec<String> = module
+            .path
+            .components()
+            .filter_map(|component| component.as_os_str().to_str().map(str::to_string))
+            .collect();
+        if parts.len() < 2 || parts[1] != target {
+            continue;
+        }
+        if !configured.contains(&parts[0]) {
+            continue;
+        }
+        let root = format!("{}/{}", parts[0], parts[1]);
+        if !candidates.contains(&root) {
+            candidates.push(root);
+        }
+    }
+    candidates.sort_by_key(|root| {
+        let macro_root = root.split('/').next().unwrap_or_default();
+        UNIT_ROOT_PRIORITY
+            .iter()
+            .position(|prefix| macro_root == *prefix)
+            .unwrap_or(usize::MAX)
+    });
+    candidates
+}
+
+fn module_prefix_of(slice: &ContextSlice) -> Option<String> {
     let mut prefix: Option<Vec<String>> = None;
     for module in &slice.modules {
         if !in_focus(module, slice) {

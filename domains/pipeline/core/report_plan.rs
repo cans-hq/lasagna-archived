@@ -94,6 +94,81 @@ fn canonical_rule_id(rule_id: &str) -> String {
 pub(crate) fn blake3_hex(hash: &[u8; 32]) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+pub(crate) fn normalized_ast_hash(module: &kernel_ir::idl::module_ir::ParsedModule) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for export in &module.exports {
+        hasher.update(export.name.as_bytes());
+        hasher.update(&export.normalized_sig_hash.to_le_bytes());
+        hasher.update(&export.transitive_type_hash.to_le_bytes());
+    }
+    for import in &module.raw_imports {
+        hasher.update(import.specifier.as_bytes());
+    }
+    for pragma in &module.pragmas {
+        hasher.update(pragma.rule_id.as_bytes());
+        hasher.update(pragma.until.0.as_bytes());
+    }
+    blake3_hex(hasher.finalize().as_bytes())
+}
+const ZERO_BASELINED_DEBT_RULE_ID: &str = "rule-topology/zero-baselined-debt";
+pub fn build_baseline_debt_diagnostics(
+    snap: &WorkspaceSnapshot,
+    baseline: &BaselineFile,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for (uid, unit) in &snap.units {
+        let rule_active = effective_phase_spec(snap, &unit.manifest.phase)
+            .map(|spec| {
+                spec.rules
+                    .iter()
+                    .any(|rule| rule.rule_id.0 == ZERO_BASELINED_DEBT_RULE_ID)
+            })
+            .unwrap_or(false);
+        if !rule_active {
+            continue;
+        }
+        let entries: Vec<&BaselineEntry> = baseline
+            .entries
+            .iter()
+            .filter(|entry| {
+                unit_of_path(snap, &entry.file)
+                    .map(|(owner, _)| owner == uid)
+                    .unwrap_or(false)
+            })
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let first_file = entries
+            .first()
+            .map(|entry| entry.file.clone())
+            .unwrap_or_else(|| unit.root_dir.clone());
+        let diag = Diagnostic {
+            rule_id: ZERO_BASELINED_DEBT_RULE_ID.to_string(),
+            severity: Severity::Error,
+            domain: None,
+            file: first_file,
+            span: None,
+            message: format!(
+                "ZERO_BASELINED_DEBT: unit `{}` at {} carries {} open baseline debt entr{}",
+                uid.0,
+                unit.manifest.phase.0,
+                entries.len(),
+                if entries.len() == 1 { "y" } else { "ies" }
+            ),
+            agent_fix_hint: "burn down the baselined debt (ratchet the entries away) before the unit can hold this phase".to_string(),
+            exit_code: 2,
+            pipeline_layer: PipelineLayer::L1,
+            unit: Some(uid.0.clone()),
+            phase: Some(unit.manifest.phase.clone()),
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        };
+        diags.push(diag);
+    }
+    diags
+}
 fn ast_hash_matches(
     entry: &BaselineEntry,
     diag_file: &Path,
@@ -126,7 +201,6 @@ pub fn apply_baseline_ratchet(
     module_hashes: &BTreeMap<PathBuf, String>,
 ) -> (Vec<Diagnostic>, u32, bool) {
     let mut debt: u32 = 0;
-    let mut net_new_files: Vec<PathBuf> = Vec::new();
     let mut remaining: Vec<Diagnostic> = Vec::new();
     for diag in diags {
         let matched = baseline.entries.iter().any(|entry| {
@@ -137,17 +211,32 @@ pub fn apply_baseline_ratchet(
         if matched {
             debt = debt.saturating_add(1);
         } else {
-            net_new_files.push(diag.file.clone());
             remaining.push(diag);
         }
     }
-    let frozen = baseline.entries.iter().any(|entry| {
-        unit_of_path(snap, &entry.file)
-            .map(|(_, unit)| phase_rank(&unit.manifest.phase).unwrap_or(0) >= 3)
-            .unwrap_or(false)
-    });
-    if frozen && !net_new_files.is_empty() {
-        let first = net_new_files.first().cloned().unwrap_or_default();
+    let frozen_units: BTreeSet<String> = baseline
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let (owner, unit) = unit_of_path(snap, &entry.file)?;
+            let frozen_unit = phase_rank(&unit.manifest.phase).unwrap_or(0) >= 3;
+            frozen_unit.then(|| owner.0.clone())
+        })
+        .collect();
+    let frozen = !frozen_units.is_empty();
+    let frozen_net_new: Vec<&Diagnostic> = remaining
+        .iter()
+        .filter(|diag| {
+            unit_of_path(snap, &diag.file)
+                .map(|(owner, _)| frozen_units.contains(&owner.0))
+                .unwrap_or(false)
+        })
+        .collect();
+    if !frozen_net_new.is_empty() {
+        let first = frozen_net_new
+            .first()
+            .map(|diag| diag.file.clone())
+            .unwrap_or_default();
         remaining.push(Diagnostic {
             rule_id: "rule-topology/freeze-baseline".to_string(),
             severity: Severity::Error,
@@ -155,8 +244,8 @@ pub fn apply_baseline_ratchet(
             file: first,
             span: None,
             message: format!(
-                "BASELINE_FROZEN_ERROR: {} net-new violation(s) under a frozen baseline",
-                net_new_files.len()
+                "BASELINE_FROZEN_ERROR: {} net-new violation(s) inside frozen (P3+) baselined units",
+                frozen_net_new.len()
             ),
             agent_fix_hint: "resolve the violations or prune the baseline with a signed approval"
                 .to_string(),

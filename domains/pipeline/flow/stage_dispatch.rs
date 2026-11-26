@@ -11,7 +11,7 @@ use plugin_abi::idl::hooks::{
 
 use crate::core::stage_plan::{
     build_domain_graph, extract_published_contracts, global_rule_config,
-    resolve_max_workers, unit_scope_specs, unit_stage_enabled, unit_test_globs,
+    resolve_max_workers, unit_of_path, unit_scope_specs, unit_stage_enabled, unit_test_globs,
 };
 use crate::flow::run_check::{PipelineError, PipelinePorts};
 
@@ -53,6 +53,7 @@ fn eval_lifecycle(
     let Some(lc) = hooks.lifecycle else { return Vec::new() };
     snap.units
         .values()
+        .filter(|unit| unit_stage_enabled(snap, unit, 3))
         .flat_map(|unit| lc.evaluate_domain(&LifecycleEvalInput { unit, modules, graph, snapshot: snap }))
         .collect()
 }
@@ -100,16 +101,28 @@ pub fn run_l2_static(
     eval_rules_for_layer(hooks, modules, &empty_graph, snap, &[], PipelineLayer::L2)
 }
 
+fn unit_modules_enabled_for_l3(snap: &WorkspaceSnapshot, modules: &[ParsedModule]) -> Vec<ParsedModule> {
+    modules
+        .iter()
+        .filter(|module| match unit_of_path(snap, &module.path) {
+            Some((_, unit)) => unit_stage_enabled(snap, unit, 3),
+            None => true,
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn run_l3_static(
     root: &Path,
     hooks: &HookBundle<'_>,
     modules: &[ParsedModule],
     snap: &WorkspaceSnapshot,
 ) -> Result<(Vec<Diagnostic>, DomainGraph), PipelineError> {
-    let edges = resolve_all_imports(hooks, root, modules);
+    let active = unit_modules_enabled_for_l3(snap, modules);
+    let edges = resolve_all_imports(hooks, root, &active);
     let graph = build_domain_graph(snap, &edges);
-    let mut diags = eval_rules_for_layer(hooks, modules, &graph, snap, &edges, PipelineLayer::L3);
-    diags.extend(eval_lifecycle(hooks, modules, &graph, snap));
+    let mut diags = eval_rules_for_layer(hooks, &active, &graph, snap, &edges, PipelineLayer::L3);
+    diags.extend(eval_lifecycle(hooks, &active, &graph, snap));
     Ok((diags, graph))
 }
 
