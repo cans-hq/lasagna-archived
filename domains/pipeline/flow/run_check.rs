@@ -97,6 +97,7 @@ fn finish_report(
     scoped_units: &BTreeSet<UnitId>,
     baseline: Option<&BaselineFile>,
     module_hashes: &BTreeMap<PathBuf, String>,
+    modules: &[ParsedModule],
     health: [LayerStatus; 7],
     diags: Vec<Diagnostic>,
     git_ref: Option<String>,
@@ -114,8 +115,8 @@ fn finish_report(
     };
     let ms = started.elapsed().as_millis() as u64;
     build_check_report(
-        opts.trace_id, opts, snap, health, &final_diags, git_ref, git_sha, ms, cache_hit_pct,
-        debt, frozen, stopped_at,
+        opts.trace_id, opts, snap, health, &final_diags, modules, git_ref, git_sha, ms,
+        cache_hit_pct, debt, frozen, stopped_at,
     )
 }
 
@@ -173,6 +174,7 @@ fn persist_pass_artifacts(
     all_diags: &[Diagnostic],
     hooks: &HookBundle<'_>,
     writer: Option<&dyn WorkspaceWriterPort>,
+    git_ref: Option<&str>,
     git_sha: Option<&str>,
 ) -> Result<(), PipelineError> {
     if ratchet_has_errors(all_diags, baseline, snap, &module_hashes_of(modules)) { return Ok(()); }
@@ -197,7 +199,10 @@ fn persist_pass_artifacts(
             w.write_harnesses(&updates)?;
         }
     }
-    Ok(w.write_repo_map(root, &build_repo_map_markdown(snap), opts.strict)?)
+    let main_worktree = git_ref
+        .map(|branch| matches!(branch, "main" | "master" | "development"))
+        .unwrap_or(true);
+    Ok(w.write_repo_map(root, &build_repo_map_markdown(snap), opts.strict, main_worktree)?)
 }
 
 fn emit_prune_audit(
@@ -355,7 +360,7 @@ pub fn execute_check_full(
     let empty_scope = BTreeSet::new();
     health[0] = layer_status_from(&all_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        let report = finish_report(started, opts, None, &empty_scope, None, &BTreeMap::new(), health, all_diags, None, None, None, Some(PipelineLayer::L0));
+        let report = finish_report(started, opts, None, &empty_scope, None, &BTreeMap::new(), &Vec::new(), health, all_diags, None, None, None, Some(PipelineLayer::L0));
         emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
         return Ok(report);
     }
@@ -374,7 +379,7 @@ pub fn execute_check_full(
         all_diags.extend(validate_frozen_snapshot(&snap));
         health[0] = layer_status_from(&all_diags);
         if opts.fail_fast && has_errors(&all_diags) {
-            let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &BTreeMap::new(), health, all_diags, git_ref, git_sha, None, Some(PipelineLayer::L0));
+            let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &BTreeMap::new(), &Vec::new(), health, all_diags, git_ref, git_sha, None, Some(PipelineLayer::L0));
             emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
             return Ok(report);
         }
@@ -389,10 +394,10 @@ pub fn execute_check_full(
         )?;
     }
     if stop_layer.is_none() {
-        persist_pass_artifacts(root, opts, &snap, &baseline, &modules, &all_diags, hooks, ports.writer, git_sha.as_deref())?;
+        persist_pass_artifacts(root, opts, &snap, &baseline, &modules, &all_diags, hooks, ports.writer, git_ref.as_deref(), git_sha.as_deref())?;
     }
     let module_hashes = module_hashes_of(&modules);
-    let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &module_hashes, health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);
+    let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &module_hashes, &modules, health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);
     emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
     Ok(report)
 }

@@ -50,6 +50,7 @@ pub trait WorkspaceWriterPort: Send + Sync {
         root: &Path,
         content: &str,
         strict: bool,
+        main_worktree: bool,
     ) -> Result<(), WorkspaceIoError>;
     fn write_baseline(&self, root: &Path, baseline: &BaselineFile) -> Result<(), WorkspaceIoError>;
     fn write_harnesses(&self, updates: &[(PathBuf, String)]) -> Result<(), WorkspaceIoError>;

@@ -339,22 +339,97 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     if let Some(def) = super::context::find_def("rule-dag-purity/require-reachability-bfs") {
         let edges = import_edges_from_cfg(cfg);
         if !edges.is_empty() {
-            let mut entrypoints: BTreeSet<std::path::PathBuf> = BTreeSet::new();
+            let production_kinds: Vec<String> = ctx
+                .topology()
+                .and_then(|t| t.get("reachability"))
+                .and_then(|r| r.get("production_unit_kinds"))
+                .and_then(Value::as_array)
+                .map(|kinds| {
+                    kinds
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let test_roots: Vec<String> = ctx
+                .topology()
+                .and_then(|t| t.get("reachability"))
+                .and_then(|r| r.get("test_roots"))
+                .and_then(Value::as_array)
+                .map(|roots| {
+                    roots
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_else(|| vec!["*/tests/**".to_string()]);
+            let extra_production_roots: Vec<String> = ctx
+                .topology()
+                .and_then(|t| t.get("reachability"))
+                .and_then(|r| r.get("extra_production_roots"))
+                .and_then(Value::as_array)
+                .map(|roots| {
+                    roots
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_test_root = |path: &std::path::Path| -> bool {
+                let text = path.to_string_lossy();
+                test_roots.iter().any(|root| {
+                    let stem = root.trim_start_matches("*/");
+                    !stem.is_empty() && text.contains(stem)
+                })
+            };
+            let mut entrypoints: std::collections::BTreeSet<std::path::PathBuf> = std::collections::BTreeSet::new();
             for unit in ctx.units.values() {
-                if let Some(ep) = &unit.entrypoint {
-                    entrypoints.insert(std::path::PathBuf::from(ep.clone()));
+                let production = production_kinds.is_empty()
+                    || production_kinds.iter().any(|kind| unit.kind == *kind);
+                if production {
+                    if let Some(ep) = &unit.entrypoint {
+                        entrypoints.insert(std::path::PathBuf::from(ep.clone()));
+                    }
                 }
             }
-            let mut reachable: BTreeSet<std::path::PathBuf> = entrypoints.clone();
+            for m in batch {
+                if is_test_root(&m.path) {
+                    continue;
+                }
+                if let Some(unit) = ctx.unit_of(&m.path) {
+                    let production = production_kinds.is_empty()
+                        || production_kinds.iter().any(|kind| unit.kind == *kind);
+                    if production {
+                        entrypoints.insert(m.path.clone());
+                    }
+                }
+                let text = m.path.to_string_lossy();
+                if extra_production_roots.iter().any(|root| {
+                    let stem = root.trim_end_matches("/**");
+                    !stem.is_empty() && text.starts_with(stem)
+                }) {
+                    entrypoints.insert(m.path.clone());
+                }
+            }
+            let mut reachable: std::collections::BTreeSet<std::path::PathBuf> = entrypoints.clone();
             let mut frontier: Vec<std::path::PathBuf> = reachable.iter().cloned().collect();
             while let Some(src) = frontier.pop() {
                 for e in &edges {
-                    if e.src_file == src && reachable.insert(e.dst_file.clone()) {
+                    if e.src_file == src
+                        && !is_test_root(&e.src_file)
+                        && reachable.insert(e.dst_file.clone())
+                    {
                         frontier.push(e.dst_file.clone());
                     }
                 }
             }
             for m in batch {
+                if is_test_root(&m.path) {
+                    continue;
+                }
                 let unit = ctx.unit_of(&m.path);
                 let phase = unit.as_ref().and_then(|u| u.phase_rank());
                 if phase.is_none_or(|r| r < 4) {
@@ -368,12 +443,121 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                         &def.kebab,
                         "RESIDUAL_ZOMBIE_FILE",
                         def.exit,
-                        format!("module {} is unreachable from any declared entrypoint", m.path.display()),
+                        format!("module {} is unreachable from any production entrypoint", m.path.display()),
                         "delete the file or register a reachability entrypoint",
                         kernel_ir::idl::telemetry::Severity::Warning,
                         &m.path,
                         m.domain.as_ref(),
                     ));
+                }
+            }
+        }
+    }
+    if let Some(def) = super::context::find_def("rule-dag-purity/contract-blast-radius") {
+        let workspace_rank = ctx
+            .units
+            .values()
+            .filter_map(|unit| unit.phase_rank())
+            .max();
+        let gate_open = super::context::gate_allows(def.gate, workspace_rank);
+        if gate_open {
+        if let Some(contracts) = cfg.get("contracts").and_then(Value::as_object) {
+            for (contract_id, state) in contracts {
+                let mode = state
+                    .get("topology_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("domain_federated");
+                if mode.eq_ignore_ascii_case("hub_and_spoke") {
+                    continue;
+                }
+                let max = state
+                    .get("max_dependents")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(8);
+                let mut dependents: Vec<&String> = Vec::new();
+                if let Some(units) = cfg.get("units").and_then(Value::as_object) {
+                    for (unit_id, unit) in units {
+                        let pinned = unit
+                            .get("manifest")
+                            .and_then(|m| m.get("depends_on"))
+                            .and_then(Value::as_array)
+                            .map(|pins| {
+                                pins.iter().any(|pin| {
+                                    pin.get("contract_id")
+                                        .and_then(Value::as_str)
+                                        .map(|cid| cid == contract_id)
+                                        .unwrap_or(false)
+                                })
+                            })
+                            .unwrap_or(false);
+                        if pinned {
+                            dependents.push(unit_id);
+                        }
+                    }
+                }
+                if !dependents.is_empty() && dependents.len() as u64 > max {
+                    diags.push(raw_emit(
+                        &def.kebab,
+                        "CONTRACT_BLAST_RADIUS_EXCEEDED",
+                        def.exit,
+                        format!(
+                            "contract {contract_id} has {} dependents (max {max}, mode {mode})",
+                            dependents.len()
+                        ),
+                        "split the contract, move shared types to kernel-ir, or reclassify as hub_and_spoke",
+                        kernel_ir::idl::telemetry::Severity::Error,
+                        &std::path::PathBuf::from("lasagna.yaml"),
+                        None,
+                    ));
+                }
+            }
+        }
+        }
+    }
+    if let Some(def) = super::context::find_def("rule-dag-purity/enforce-consumer-parity") {
+        if cfg
+            .get("contracts")
+            .and_then(|c| c.get("enforce_consumer_parity"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
+            if let Some(units) = cfg.get("units").and_then(Value::as_object) {
+                let mut per_contract: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
+                    std::collections::BTreeMap::new();
+                for unit in units.values() {
+                    let Some(pins) = unit
+                        .get("manifest")
+                        .and_then(|m| m.get("depends_on"))
+                        .and_then(Value::as_array)
+                    else {
+                        continue;
+                    };
+                    for pin in pins {
+                        let (Some(cid), Some(pin_hash)) = (
+                            pin.get("contract_id").and_then(Value::as_str),
+                            pin.get("pinned_abi_hash").and_then(Value::as_str),
+                        ) else {
+                            continue;
+                        };
+                        per_contract.entry(cid).or_default().insert(pin_hash);
+                    }
+                }
+                for (cid, hashes) in per_contract {
+                    if hashes.len() > 1 {
+                        diags.push(raw_emit(
+                            &def.kebab,
+                            "DIAMOND_CONFLICT",
+                            def.exit,
+                            format!(
+                                "consumers of {cid} pin {} divergent ABI hashes; diamond consumers must agree",
+                                hashes.len()
+                            ),
+                            "re-pin every consumer of the contract to the same ABI epoch",
+                            kernel_ir::idl::telemetry::Severity::Error,
+                            &std::path::PathBuf::from("lasagna.lock"),
+                            None,
+                        ));
+                    }
                 }
             }
         }
@@ -435,7 +619,12 @@ pub fn compute_contract_diff(
     report.old_abi_hash = hex(&old_hash_bytes);
     report.new_abi_hash = hex(&new_hash_bytes);
     let changed = old_hash_bytes != new_hash_bytes;
-    if changed && !allow_contract_change {
+    let pre_ship = snap
+        .contracts
+        .get(&target_id)
+        .map(|contract| contract.published_anchor.is_none())
+        .unwrap_or(true);
+    if changed && !allow_contract_change && !pre_ship {
         report.violations.push(raw_emit(
             "rule-dag-purity/contract-diff",
             "BREAKING_CONTRACT_DRIFT",
@@ -446,6 +635,21 @@ pub fn compute_contract_diff(
             &std::path::PathBuf::from(format!("{}/manifest.yaml", contract_unit.map(|u| u.root_dir.display().to_string()).unwrap_or_default())),
             None,
         ));
+    }
+    if changed && pre_ship {
+        report.diffs.push(kernel_ir::idl::reports::ContractDiffEntry {
+            status_tag: "PRE_SHIP_MUTABLE".into(),
+            file: std::path::PathBuf::from(format!(
+                "{}/manifest.yaml",
+                contract_unit.map(|u| u.root_dir.display().to_string()).unwrap_or_default()
+            )),
+            line: 1,
+            col: 1,
+            target_label: "contracts".into(),
+            summary: format!("pre-ship contract {} changed vs {} (mutable until published_anchor)", target_id.0, base_ref),
+            diff_lines: Vec::new(),
+            note: "ARCH §5.4: contracts without published_anchor are branch-mutable".into(),
+        });
     }
     for (path, blob) in &blobs {
         let live = live_map.get(path);

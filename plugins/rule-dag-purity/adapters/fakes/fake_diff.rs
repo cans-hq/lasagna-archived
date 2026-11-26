@@ -6,7 +6,7 @@ use crate::ports::ContractDiffGitPort;
 pub struct FakeContractDiffAdapter;
 
 impl ContractDiffGitPort for FakeContractDiffAdapter {
-    fn read_base_blobs(&self, _base_ref: &str, _paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    fn read_base_blobs(&self, _root: &std::path::Path, _base_ref: &str, _paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
         Ok(Vec::new())
     }
 

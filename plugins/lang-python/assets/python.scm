@@ -18,6 +18,7 @@
 ; @lasagna-query tests
 (function_definition name: (identifier) @tests_fn (#match? @tests_fn "^(test_|Test)")) @tests
 (decorated_definition (decorator (identifier) @tests_dec (#match? @tests_dec "^pytest"))) @tests
+(decorated_definition (decorator (attribute) @tests_dec (#match? @tests_dec "(?i)skip"))) @tests
 (decorated_definition (decorator (call function: (identifier) @tests_dec (#match? @tests_dec "^pytest")))) @tests
 
 ; @lasagna-query purity
@@ -29,7 +30,9 @@
       value: (_) @wire_alias))) @purity
 
 ; @lasagna-query flow_math
-(binary_operator) @flow_math
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (binary_expression) @flow_math))
 
 ; @lasagna-query loop_io
 (for_statement body: (block (expression_statement (call function: (attribute object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))

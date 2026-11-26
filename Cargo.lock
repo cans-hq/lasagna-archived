@@ -404,9 +404,11 @@ dependencies = [
  "gix",
  "globset",
  "kernel-ir",
+ "libc",
  "plugin-abi",
  "serde_json",
  "serde_yml",
+ "which",
 ]
 
 [[package]]
@@ -415,9 +417,11 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "kernel-ir",
+ "platform-telemetry",
  "plugin-abi",
  "rayon",
  "serde_json",
+ "tiktoken-rs",
  "tree-sitter",
  "tree-sitter-go",
  "tree-sitter-language",

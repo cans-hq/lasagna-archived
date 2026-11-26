@@ -109,7 +109,7 @@ impl ScopeVerifyHook for FakeScopeVerify {
 #[derive(Default)]
 pub struct FakeWorkspaceWriter;
 impl WorkspaceWriterPort for FakeWorkspaceWriter {
-    fn write_repo_map(&self, _root: &Path, _content: &str, _strict: bool) -> Result<(), WorkspaceIoError> {
+    fn write_repo_map(&self, _root: &Path, _content: &str, _strict: bool, _main_worktree: bool) -> Result<(), WorkspaceIoError> {
         Ok(())
     }
     fn write_baseline(&self, _root: &Path, _baseline: &BaselineFile) -> Result<(), WorkspaceIoError> {

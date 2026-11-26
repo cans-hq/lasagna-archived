@@ -16,8 +16,8 @@ pub fn diff_contracts(
         .filter(|u| u.manifest.kind == Some(kernel_ir::idl::workspace::UnitKind::Contract))
         .flat_map(|u| u.layers.values().flatten().cloned())
         .collect();
-    let blobs = port.read_base_blobs(base_ref, &paths);
-    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let root = snap.repo_root.clone();
+    let blobs = port.read_base_blobs(&root, base_ref, &paths);
     let live = port.read_live_blobs(&root, &paths);
     dag::compute_contract_diff(base_ref, target, allow_contract_change, snap, blobs, live)
 }

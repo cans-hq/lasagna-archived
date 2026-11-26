@@ -10,6 +10,14 @@ use kernel_ir::idl::workspace::{
 
 use super::abi_verifier::{decode_hex, hex_encode};
 
+fn inside_codegen_lane(pattern: &str) -> bool {
+    let segs: Vec<&str> = pattern.split('/').collect();
+    segs.first() == Some(&"contracts")
+        && segs.len() >= 4
+        && matches!(segs.get(2), Some(&"idl") | Some(&"gen"))
+        && segs[1] != "*tests*"
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegistryFault {
     NotImplemented,
@@ -52,8 +60,6 @@ pub(crate) fn parse_immutable_uri(raw: &str) -> Result<SourceUri, RegistryFault>
 
 fn split_git_pin(spec: &str) -> Option<(&str, &str)> {
     if let Some(idx) = spec.find('#') {
-        Some((&spec[..idx], &spec[idx + 1..]))
-    } else if let Some(idx) = spec.rfind('@') {
         Some((&spec[..idx], &spec[idx + 1..]))
     } else {
         None
@@ -281,9 +287,9 @@ pub(crate) fn validate_entry_capabilities(
         }
         if matches!(hook, PluginHookKind::CodegenPlugin) {
             for pattern in caps.fs_read.iter().chain(caps.fs_write.iter()) {
-                if !pattern.starts_with("contracts/") {
+                if !inside_codegen_lane(pattern) {
                     return denied(format!(
-                        "codegen plugins may only touch `contracts/**`, got `{pattern}`"
+                        "codegen plugins may only touch `contracts/*/idl/**` and `contracts/*/gen/**`, got `{pattern}`"
                     ));
                 }
             }

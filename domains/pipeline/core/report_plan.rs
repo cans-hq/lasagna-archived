@@ -12,9 +12,7 @@ use kernel_ir::idl::telemetry::{
 use kernel_ir::idl::workspace::{
     BaselineEntry, BaselineFile, LayerKind, UnitId, UnitKind, WorkspaceSnapshot,
 };
-use super::precedence::{
-    footer_status_for_exit, highest_exit_code, precedence_contenders,
-};
+use super::precedence::{highest_exit_code, precedence_contenders};
 use super::stage_plan::{
     effective_phase_spec, layer_of_file_in_unit, layer_segment, path_segments, phase_rank,
     unit_of_path,
@@ -243,6 +241,7 @@ pub fn build_check_report(
     snap: Option<&WorkspaceSnapshot>,
     layer_health: [LayerStatus; 7],
     diags: &[Diagnostic],
+    modules: &[kernel_ir::idl::module_ir::ParsedModule],
     git_ref: Option<String>,
     git_sha: Option<String>,
     elapsed_ms: u64,
@@ -252,7 +251,7 @@ pub fn build_check_report(
     fail_fast_stopped_at: Option<PipelineLayer>,
 ) -> CheckReport {
     let exit_code = highest_exit_code(diags);
-    let footer_status: FooterStatus = footer_status_for_exit(exit_code);
+    let footer_status: FooterStatus = platform_telemetry::core::footer::status_for_exit_code(exit_code);
     let (cfg_default, cfg_max) = snap
         .map(|snapshot| {
             (
@@ -293,12 +292,54 @@ pub fn build_check_report(
         status_label: None,
     };
     footer.token_count = footer_token_estimate(&footer);
+    let token_warn_files: Vec<kernel_ir::idl::telemetry::TokenWarnEntry> = modules
+        .iter()
+        .filter_map(|module| {
+            let cap = snap
+                .map(|snapshot| {
+                    let owner = unit_of_path(snapshot, &module.path);
+                    owner
+                        .and_then(|(_, unit_state)| unit_state.manifest.token_budget.as_ref())
+                        .and_then(|budget| budget.per_file)
+                        .filter(|cap| *cap != 0)
+                        .unwrap_or(snapshot.config.token_budget.caps.per_file)
+                })
+                .unwrap_or(0);
+            if cap == 0 || module.bpe_tokens <= cap {
+                return None;
+            }
+            Some(kernel_ir::idl::telemetry::TokenWarnEntry {
+                file: module.path.clone(),
+                tokens: module.bpe_tokens,
+                cap,
+            })
+        })
+        .collect();
+    let active_pragmas: Vec<kernel_ir::idl::telemetry::PragmaStatus> = modules
+        .iter()
+        .flat_map(|module| {
+            module.pragmas.iter().map(|pragma| {
+                kernel_ir::idl::telemetry::PragmaStatus {
+                    rule_id: pragma.rule_id.clone(),
+                    file: module.path.clone(),
+                    line: pragma.span.start_line,
+                    until: pragma.until.clone(),
+                }
+            })
+        })
+        .collect();
+    let dirty_files_count = diags
+        .iter()
+        .filter(|diag| diag.pipeline_layer == kernel_ir::idl::telemetry::PipelineLayer::L6)
+        .map(|diag| diag.file.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len() as u32;
     let hygiene = HygieneReport {
-        token_warn_files: Vec::new(),
-        active_pragmas: Vec::new(),
+        token_warn_files,
+        active_pragmas,
         baseline_debt_count,
         is_baseline_frozen,
-        dirty_files_count: 0,
+        dirty_files_count,
         hard_lock_violations: count_rule_family(diags, &["HARD_LOCK", "LOCK_TAMPER", "LOCKFILE"]),
         zero_loc_violations: count_rule_family(diags, &["ZERO_LOC"]),
         scope_violations: count_scope_violations(diags),
@@ -367,8 +408,13 @@ pub fn build_check_report(
     }
 }
 fn footer_token_estimate(footer: &kernel_ir::idl::telemetry::CheckStateFooter) -> u32 {
-    let bytes = serde_json::to_vec(footer).map(|vec| vec.len()).unwrap_or(0);
-    (bytes as u64 / 4).min(u64::from(u32::MAX)) as u32
+    static BPE: std::sync::OnceLock<Option<tiktoken_rs::CoreBPE>> = std::sync::OnceLock::new();
+    let body = serde_json::to_string(footer).unwrap_or_default();
+    let encoder = BPE.get_or_init(|| tiktoken_rs::cl100k_base().ok());
+    match encoder {
+        Some(bpe) => bpe.encode_with_special_tokens(&body).len() as u32,
+        None => (body.len() as u64 / 4).min(u64::from(u32::MAX)) as u32,
+    }
 }
 fn diag_owner_id(snap: &WorkspaceSnapshot, diag: &Diagnostic) -> Option<String> {
     if let Some(unit) = diag.unit.as_deref() {

@@ -97,7 +97,7 @@ pub(crate) fn layer_str(layer: LayerKind) -> &'static str {
 }
 
 
-fn gate_allows(gate: Gate, rank: Option<u8>) -> bool {
+pub(crate) fn gate_allows(gate: Gate, rank: Option<u8>) -> bool {
     let r = match rank {
         Some(r) => r,
         None => return matches!(gate, Gate::Always),

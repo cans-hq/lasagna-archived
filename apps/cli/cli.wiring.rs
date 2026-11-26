@@ -49,12 +49,29 @@ use plugin_rule_dag_purity::{RuleDagPurityCstPlugin, RuleDagPurityPlugin};
 use plugin_rule_topology::RuleTopologyPlugin;
 use platform_cache::adapters::fs_store::FsCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
-const MACRO_ROOTS: [&str; 7] = ["domains", "plugins", "apps", "contracts", "platform", "frontend", "infra"];
+const MACRO_ROOT_FALLBACK: [&str; 7] = ["domains", "plugins", "apps", "contracts", "platform", "frontend", "infra"];
+fn macro_roots_of(cfg: &ResolvedGlobalConfig) -> Vec<String> {
+    let mut roots: Vec<String> = cfg
+        .topology
+        .units
+        .unit_roots
+        .keys()
+        .map(|glob| glob.trim_end_matches("/*").trim_end_matches('/').to_string())
+        .filter(|root| !root.is_empty())
+        .collect();
+    if roots.is_empty() {
+        roots = MACRO_ROOT_FALLBACK.iter().map(|root| (*root).to_string()).collect();
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
 const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
 const EXIT_USAGE: u8 = 1;
 const EXIT_LIFECYCLE: u8 = 2;
 const EXIT_TOPOLOGY: u8 = 1;
 const EXIT_FAULT: u8 = 7;
+const KERNEL_ABI_VERSION: &str = "1.0.0";
 pub(crate) fn die(code: u8, message: &str) -> ExitCode {
     eprintln!("lasagna: {message}");
     eprintln!("{}", state_footer_line(code));
@@ -247,8 +264,8 @@ fn hash_bytes(parts: &[&[u8]]) -> [u8; 32] {
 fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<WorkspaceSnapshot, String> {
     let mut units: BTreeMap<UnitId, UnitState> = BTreeMap::new();
     let mut contracts: BTreeMap<ContractId, ContractState> = BTreeMap::new();
-    for macro_root in MACRO_ROOTS {
-        let base = root.join(macro_root);
+    for macro_root in macro_roots_of(cfg) {
+        let base = root.join(&macro_root);
         if !base.is_dir() {
             continue;
         }
@@ -411,6 +428,24 @@ fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String>
 pub(crate) struct PrepFault(pub u8, pub String);
 
 fn prepare(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), PrepFault> {
+    let (cfg, snap, l0_fault) = prepare_inner(root)?;
+    match l0_fault {
+        Some(fault) => Err(fault),
+        None => Ok((cfg, snap)),
+    }
+}
+fn prepare_for_check(root: &Path, fail_fast: bool) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), PrepFault> {
+    let (cfg, snap, l0_fault) = prepare_inner(root)?;
+    match l0_fault {
+        Some(fault) if !fail_fast => {
+            eprintln!("lasagna: WARN {} (L0; --no-fail-fast continues through L1-L6 per ARCH \u{00a7}9.3)", fault.1);
+            Ok((cfg, snap))
+        }
+        Some(fault) => Err(fault),
+        None => Ok((cfg, snap)),
+    }
+}
+fn prepare_inner(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot, Option<PrepFault>), PrepFault> {
     let cfg = load_config(root).map_err(|err| PrepFault(EXIT_USAGE, err))?;
     let scope_hook = ContainmentScopeHook;
     let l0 = scope_hook
@@ -423,18 +458,20 @@ fn prepare(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), Pre
     let has_error = |diags: &[kernel_ir::idl::telemetry::Diagnostic]| {
         diags.iter().any(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error)
     };
-    if has_error(&l0) || has_error(&l0_files) {
+    let l0_fault = if has_error(&l0) || has_error(&l0_files) {
         let first = l0
             .iter()
             .chain(l0_files.iter())
             .find(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error);
         let code = first.map(|d| d.exit_code).unwrap_or(EXIT_FAULT);
         let msg = first.map(|d| d.message.clone()).unwrap_or_else(|| "L0 integrity fault".into());
-        return Err(PrepFault(code, msg));
-    }
+        Some(PrepFault(code, msg))
+    } else {
+        None
+    };
     let snap = assemble_snapshot(root, &cfg).map_err(|err| PrepFault(EXIT_USAGE, err))?;
     persist_snapshot(root, &snap).map_err(|err| PrepFault(EXIT_FAULT, err))?;
-    Ok((cfg, snap))
+    Ok((cfg, snap, l0_fault))
 }
 
 fn prep_die(err: PrepFault) -> ExitCode {
@@ -647,7 +684,7 @@ pub fn run_check_command(
     all: bool, units_page: u32, cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool, page: u32, limit: Option<u32>,
 ) -> ExitCode {
-    let (cfg, snap) = match prepare(root) {
+    let (cfg, snap) = match prepare_for_check(root, fail_fast) {
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
@@ -768,17 +805,44 @@ pub fn run_ctx_command(
     budget: bool, cursor: Option<&str>, cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
-    let target = dom.or(app);
-    let Some(target) = target else {
-        return die(EXIT_USAGE, "ctx requires a positional <dom> (or --app <id> / --contracts-all) target (ARCH §4)");
+    let target = match (dom, app) {
+        (Some(_), Some(_)) => {
+            return die(EXIT_USAGE, "ctx accepts either a positional <dom> or --app <id>, not both (ARCH §4)")
+        }
+        (Some(dom), None) => Some(dom.to_string()),
+        (None, Some(app)) => Some(app.to_string()),
+        (None, None) if contracts_all => None,
+        (None, None) => {
+            return die(EXIT_USAGE, "ctx requires a positional <dom> (or --app <id> / --contracts-all) target (ARCH §4)")
+        }
     };
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
     let reader = FsWorkspaceReader;
-    let modules = match reader.collect_modules(&snap) {
-        Ok(modules) => modules,
+    let runner = OsDelegateRunner;
+    let cst_pool = RayonTreeSitterPool;
+    let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
+        [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
+    let hooks = HookBundle {
+        languages: &languages,
+        rules: &[],
+        lifecycle: None,
+        telemetry: None,
+        sync: None,
+        contract_diff: None,
+    };
+    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), None, Some(snap.clone()));
+    let baseline = match reader.load_baseline(root) {
+        Ok(baseline) => baseline,
+        Err(err) => return die(EXIT_USAGE, &format!("baseline read fault: {err:?}")),
+    };
+    let baseline_digest = *blake3::hash(&serde_json::to_vec(&baseline).unwrap_or_default()).as_bytes();
+    let modules = match domain_pipeline::flow::stage_dispatch::collect_cst_modules(
+        &ports, &hooks, &snap, None, Some(baseline_digest),
+    ) {
+        Ok((modules, _)) => modules,
         Err(err) => return die(EXIT_USAGE, &format!("module staging fault: {err:?}")),
     };
     let tier = match tier {
@@ -795,7 +859,7 @@ pub fn run_ctx_command(
     };
     let slice = ContextSlice {
         trace_id: JsonlTelemetrySink::new_trace_id(),
-        target_domain: Some(DomainId(target.to_string())),
+        target_domain: target.clone().map(|target| DomainId(target)),
         layer: layer_kind,
         tier,
         budget_only: budget,
@@ -818,7 +882,7 @@ pub fn run_ctx_command(
                 &cfg,
                 cli_format,
                 "ctx",
-                target,
+                target.as_deref().unwrap_or("contracts"),
                 &hex_trace(trace),
                 &rendered,
                 output_path,
@@ -994,9 +1058,10 @@ pub fn run_promote_command(
             Vec::new(),
             0,
             started,
+            dry_run,
         ),
         Ok(Transition::Blocked(plan, blockers, exit_code)) => {
-            promote_report(&plan, None, blockers, exit_code, started)
+            promote_report(&plan, None, blockers, exit_code, started, dry_run)
         }
         Ok(Transition::SignatureDenied(plan, reason)) => {
             promote_signature_denied(&plan, &reason, started)
@@ -1006,7 +1071,7 @@ pub fn run_promote_command(
                 plan,
                 blockers,
                 exit_code,
-            } => promote_report(&plan, None, blockers, exit_code, started),
+            } => promote_report(&plan, None, blockers, exit_code, started, dry_run),
             domain_containment::flow::guard_scope::ContainmentError::PromoteSignatureDenied {
                 plan,
                 reason,
@@ -1061,6 +1126,7 @@ fn promote_report(
     blockers: Vec<Diagnostic>,
     exit_code: u8,
     started: Instant,
+    dry_run: bool,
 ) -> kernel_ir::idl::reports::PromoteReport {
     let healthy = blockers.is_empty() && exit_code == 0;
     let mut next_actions = Vec::new();
@@ -1079,7 +1145,7 @@ fn promote_report(
         unit: plan.unit.clone(),
         from_phase: plan.from_phase.clone(),
         to_phase: plan.to_phase.clone(),
-        dry_run: false,
+        dry_run,
         strict: false,
         approval: plan.approval,
         signer: signer.map(str::to_string),
@@ -1131,7 +1197,7 @@ fn promote_signature_denied(
         snippet: None,
         actions: Vec::new(),
     };
-    let mut report = promote_report(plan, None, vec![blocker], 2, started);
+    let mut report = promote_report(plan, None, vec![blocker], 2, started, false);
     report.next_actions = vec![next_action(
         "promote",
         &[
@@ -1547,7 +1613,7 @@ pub fn run_plugin_command(
             match doctor_locked_plugins(
                 &lockfile_path,
                 &download_dir,
-                "1",
+                KERNEL_ABI_VERSION,
                 cfg.plugins.sandbox.stdio_process_timeout_ms,
                 cfg.containment.isolation.env_scrub.len() as u32,
                 "pin plugin sources and re-run lasagna plugin doctor",
@@ -1601,7 +1667,10 @@ pub fn run_plugin_command(
                 &uris,
                 &ports,
             ) {
-                Ok(_) => die(EXIT_FAULT, "plugin fetch completed; re-run lasagna plugin doctor"),
+                Ok(_) => {
+                    eprintln!("lasagna: plugin fetch completed; re-run lasagna plugin doctor");
+                    ExitCode::SUCCESS
+                }
                 Err(domain_plugin_registry::flow::discover::RegistryError::OfflineNetworkForbidden) => {
                     die(EXIT_FAULT, "plugin fetch requires network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)")
                 }
@@ -1654,7 +1723,12 @@ pub fn run_external_command(
                     &format!("command `{verb}` does not opt into --scope (supports_scope: false)"),
                 );
             }
-            let binary = root.join(&cfg.plugins.remote.download_dir).join(verb);
+            let entry = lock.plugins.get(&spec.plugin_id);
+            let binary = domain_plugin_registry::flow::discover::plugin_binary_path_from_entry(
+                &root.join(&cfg.plugins.remote.download_dir),
+                &spec.plugin_id,
+                entry,
+            );
             if !binary.exists() {
                 return die(
                     EXIT_FAULT,
@@ -1666,14 +1740,12 @@ pub fn run_external_command(
             let sandbox_ports =
                 domain_sandbox::flow::dispatch_cmd::SandboxPorts::new(&sandbox, Some(&telemetry));
             let init = plugin_abi::idl::wire::InitRequest {
-                abi_version: "1.0.0".to_string(),
+                abi_version: KERNEL_ABI_VERSION.to_string(),
                 repo_root: root.to_path_buf(),
                 plugin_config: serde_json::Value::Null,
                 active_domains: Vec::new(),
             };
-            let granted = lock
-                .plugins
-                .get(&spec.plugin_id)
+            let granted = entry
                 .map(|entry| entry.capabilities.clone())
                 .unwrap_or(kernel_ir::idl::lifecycle::CapabilitySpec {
                     fs_read: Vec::new(),

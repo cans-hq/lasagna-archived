@@ -123,6 +123,15 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             "rule-dag-purity/no-proxy-hop" => {
                 diags.extend(proxy_hop(module, def, unit.as_ref(), phase.as_deref()));
             }
+            "rule-dag-purity/flow-purity-leak" => {
+                diags.extend(flow_purity_leak(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
+            }
+            "rule-dag-purity/no-transparent-alias" => {
+                diags.extend(transparent_alias(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/require-deterministic-tests" => {
+                diags.extend(deterministic_tests(module, def, unit.as_ref(), phase.as_deref()));
+            }
             _ => {}
         }
     }
@@ -263,10 +272,28 @@ fn silent_slop(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["slop"]) {
         let text = hit_text(h);
-        if text.trim().is_empty() {
+        let trimmed = text.trim();
+        if h.metadata.contains_key("args") {
             continue;
         }
-        if h.metadata.contains_key("args") {
+        if trimmed == "{}" {
+            diags.push(emit_with_code(
+                def,
+                "SILENT_SLOP_DETECTED".into(),
+                "empty catch block swallows the error".into(),
+                "handle the error, propagate it, or re-throw deliberately",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                Some(h.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                h.symbol.clone(),
+                Some("catch {}".to_string()),
+            ));
+            continue;
+        }
+        if trimmed.is_empty() {
             continue;
         }
         {
@@ -469,22 +496,35 @@ fn cognitive_complexity(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let per_fn = _ctx.param_u32(active, "max", 8);
-    let hits = qid_hits(m, &["flow_math"]).len() as u32;
-    if hits > per_fn {
-        diags.push(emit_with_code(
-            def,
-            "COGNITIVE_COMPLEXITY_EXCEEDED".into(),
-            format!("{} branch/math operators in one module (max {})", hits, per_fn),
-            "extract helpers or table-drive the branching",
-            kernel_ir::idl::telemetry::Severity::Warning,
-            &m.path,
-            None,
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
+    let mut per_function: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for h in qid_hits(m, &["flow_math"]) {
+        let owner = h
+            .metadata
+            .get("flow_fn")
+            .cloned()
+            .unwrap_or_else(|| "<module>".to_string());
+        *per_function.entry(owner).or_insert(0) += 1;
+    }
+    for (owner, count) in per_function {
+        if owner == "<module>" {
+            continue;
+        }
+        if count > per_fn {
+            diags.push(emit_with_code(
+                def,
+                "COGNITIVE_COMPLEXITY_EXCEEDED".into(),
+                format!("fn `{owner}` performs {count} arithmetic operations (max {per_fn})"),
+                "move business math into core/ and pass results through flow/",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                qid_hits(m, &["flow_math"]).first().map(|h| h.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                Some(owner.clone()),
+                None,
+            ));
+        }
     }
     diags
 }
@@ -592,7 +632,13 @@ fn lossy_primitives(
     layer: Option<&'static str>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    if layer != Some("core") {
+    let in_contracts = m
+        .path
+        .components()
+        .next()
+        .and_then(|c| c.as_os_str().to_str())
+        .is_some_and(|seg| seg == "contracts");
+    if !matches!(layer, Some("core") | Some("ports")) && !in_contracts {
         return diags;
     }
     for h in qid_hits(m, &["primitives"]) {
@@ -636,27 +682,42 @@ fn test_state_guards(
     phase: Option<&str>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    if m.layer != Some(kernel_ir::idl::workspace::LayerKind::Tests) {
+    let in_contracts = m
+        .path
+        .components()
+        .next()
+        .and_then(|c| c.as_os_str().to_str())
+        .is_some_and(|seg| seg == "contracts");
+    let tests_layer = m.layer == Some(kernel_ir::idl::workspace::LayerKind::Tests);
+    if !tests_layer && !in_contracts {
         return diags;
     }
     for h in qid_hits(m, &["purity", "stems"]) {
         let text = hit_text(h);
-        if text.contains("static mut") || text.contains("lazy_static") || text.contains("OnceLock") || text.contains("Mutex::new") {
-            diags.push(emit_with_code(
-                def,
-                "SHARED_MUTABLE_TEST_STATE".into(),
-                format!("shared mutable state in tests: {}", snippet_of(text)),
-                "isolate state per test case (TempDir per case)",
-                kernel_ir::idl::telemetry::Severity::Error,
-                &m.path,
-                Some(h.span),
-                m.domain.as_ref(),
-                unit.map(|u| u.id.as_str()),
-                phase,
-                h.symbol.clone(),
-                Some(snippet_of(text)),
-            ));
+        let shared_mut = text.contains("static mut")
+            || text.contains("lazy_static")
+            || text.contains("OnceLock")
+            || text.contains("Mutex::new");
+        if !shared_mut {
+            continue;
         }
+        if !tests_layer && !text.contains("static mut") {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "SHARED_MUTABLE_TEST_STATE".into(),
+            format!("shared mutable state: {}", snippet_of(text)),
+            "isolate state per test case (TempDir per case) or move the static into an adapter",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            h.symbol.clone(),
+            Some(snippet_of(text)),
+        ));
     }
     diags
 }
@@ -854,25 +915,53 @@ fn proxy_hop(
         if !h.metadata.contains_key("args") {
             continue;
         }
-        {
-            let text = hit_text(h);
-            diags.push(emit_with_code(
-                def,
-                "PROXY_HOP_SLOP".into(),
-                format!("delegation-only hop: {}", snippet_of(text)),
-                "call the target directly or merge the layer",
-                kernel_ir::idl::telemetry::Severity::Warning,
-                &m.path,
-                Some(h.span),
-                m.domain.as_ref(),
-                unit.map(|u| u.id.as_str()),
-                phase,
-                h.symbol.clone(),
-                Some(snippet_of(text)),
-            ));
+        let text = hit_text(h);
+        let params = h.metadata.get("params").map(String::as_str).unwrap_or("");
+        let args = h.metadata.get("args").map(String::as_str).unwrap_or("");
+        if !forwards_parameters_verbatim(params, args) {
+            continue;
         }
+        diags.push(emit_with_code(
+            def,
+            "PROXY_HOP_SLOP".into(),
+            format!("delegation-only hop: {}", snippet_of(text)),
+            "call the target directly or merge the layer",
+            kernel_ir::idl::telemetry::Severity::Warning,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            h.symbol.clone(),
+            Some(snippet_of(text)),
+        ));
     }
     diags
+}
+
+fn forwarded_names(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(|item| {
+            item.trim()
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches("mut ")
+                .trim()
+                .to_string()
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn forwards_parameters_verbatim(params: &str, args: &str) -> bool {
+    let param_names = forwarded_names(params);
+    let arg_names = forwarded_names(args);
+    !params.trim().is_empty()
+        && !param_names.is_empty()
+        && !arg_names.is_empty()
+        && param_names == arg_names
 }
 
 
@@ -1009,12 +1098,74 @@ fn in_memory_ports(
     diags
 }
 
-fn sql_verb_table(text: &str) -> Option<(String, Option<String>)> {
+fn sql_verb_table(text: &str) -> Option<(String, Vec<String>)> {
     let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut words = cleaned.split(' ');
-    let verb = words.next()?.to_ascii_lowercase();
-    let table = words.next().map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() || c == '_').to_ascii_lowercase());
-    Some((verb, table))
+    let words: Vec<&str> = cleaned.split(' ').collect();
+    let verb = words.first()?.to_ascii_lowercase();
+    let mut tables: Vec<String> = Vec::new();
+    let mut push_table = |word: &str| {
+        let table = word
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .trim_end_matches(',')
+            .to_ascii_lowercase();
+        if table.is_empty()
+            || matches!(
+                table.as_str(),
+                "select" | "insert" | "update" | "delete" | "create" | "drop" | "alter"
+                    | "into" | "from" | "where" | "set" | "values" | "table" | "index"
+                    | "if" | "not" | "exists" | "on" | "as" | "join" | "and" | "or"
+            )
+        {
+            return;
+        }
+        if !tables.contains(&table) {
+            tables.push(table);
+        }
+    };
+    match verb.as_str() {
+        "select" => {
+            for (idx, word) in words.iter().enumerate() {
+                let lowered = word.to_ascii_lowercase();
+                if lowered == "from" || lowered == "join" {
+                    if let Some(next) = words.get(idx + 1) {
+                        push_table(next);
+                    }
+                }
+            }
+        }
+        "insert" => {
+            if let Some(into) = words.iter().position(|w| w.eq_ignore_ascii_case("into")) {
+                if let Some(next) = words.get(into + 1) {
+                    push_table(next);
+                }
+            }
+        }
+        "delete" => {
+            if let Some(from) = words.iter().position(|w| w.eq_ignore_ascii_case("from")) {
+                if let Some(next) = words.get(from + 1) {
+                    push_table(next);
+                }
+            }
+        }
+        "update" => {
+            if let Some(next) = words.get(1) {
+                push_table(next);
+            }
+        }
+        "create" | "drop" | "alter" => {
+            let mut idx = 1;
+            if words.get(1).map(|w| w.eq_ignore_ascii_case("table")).unwrap_or(false) {
+                idx = 2;
+            }
+            if let Some(next) = words.get(idx) {
+                if !next.eq_ignore_ascii_case("if") {
+                    push_table(next);
+                }
+            }
+        }
+        _ => {}
+    }
+    Some((verb, tables))
 }
 
 fn sql_statements(m: &ParsedModule) -> Vec<(String, Option<kernel_ir::idl::module_ir::LineColSpan>)> {
@@ -1041,35 +1192,41 @@ fn namespace_ownership(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for (sql, span) in sql_statements(m) {
-        let Some((verb, table)) = sql_verb_table(&sql) else { continue };
-        let Some(table) = table else { continue };
-        let owned = unit.map(|u| u.owns_tables.iter().any(|t| t.to_ascii_lowercase() == table)).unwrap_or(false);
-        let readable = owned
-            || unit
-                .map(|u| u.reads_tables.iter().any(|t| t.to_ascii_lowercase() == table))
-                .unwrap_or(false);
-        let violation = match verb.as_str() {
-            "insert" | "update" | "delete" | "drop" | "alter" => !owned,
-            "select" => !readable,
-            _ => continue,
-        };
-        if !violation {
+        let Some((verb, tables)) = sql_verb_table(&sql) else { continue };
+        if tables.is_empty() {
             continue;
         }
-        diags.push(emit_with_code(
-            def,
-            "CROSS_DOMAIN_TABLE_ACCESS".into(),
-            format!("{} on table `{}` not declared in owns_tables/reads_tables", verb, table),
-            "declare the table in manifest.owns_tables (mutations) or reads_tables (reads), or move the sink to the owning unit",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            span,
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
+        for table in &tables {
+            let owned = unit
+                .map(|u| u.owns_tables.iter().any(|t| t.to_ascii_lowercase() == *table))
+                .unwrap_or(false);
+            let readable = owned
+                || unit
+                    .map(|u| u.reads_tables.iter().any(|t| t.to_ascii_lowercase() == *table))
+                    .unwrap_or(false);
+            let violation = match verb.as_str() {
+                "insert" | "update" | "delete" | "drop" | "alter" => !owned,
+                "select" => !readable,
+                _ => continue,
+            };
+            if !violation {
+                continue;
+            }
+            diags.push(emit_with_code(
+                def,
+                "CROSS_DOMAIN_TABLE_ACCESS".into(),
+                format!("{} on table `{}` not declared in owns_tables/reads_tables", verb, table),
+                "declare the table in manifest.owns_tables (mutations) or reads_tables (reads), or move the sink to the owning unit",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                span,
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                None,
+                None,
+            ));
+        }
     }
     diags
 }
@@ -1306,6 +1463,199 @@ fn insecure_dev_shortcuts(
             None,
             None,
         ));
+    }
+    diags
+}
+
+fn is_numeric_literal(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == '_')
+        && trimmed.chars().any(|c| c.is_ascii_digit())
+}
+
+fn operand_is_non_literal(operand: &str) -> bool {
+    let trimmed = operand.trim();
+    let is_literal = is_numeric_literal(trimmed)
+        || (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() > 1)
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() > 1);
+    !is_literal && trimmed.chars().any(|c| c.is_ascii_alphabetic() || c == '_')
+}
+
+fn arithmetic_on_non_literals(expression: &str) -> bool {
+    let mut leaks: Vec<&str> = Vec::new();
+    for operator in ['+', '-', '*', '/', '%'] {
+        if !expression.contains(operator) {
+            continue;
+        }
+        let parts: Vec<&str> = if operator == '-' && expression.trim_start().starts_with('-') {
+            expression[1..].split(operator).collect()
+        } else {
+            expression.split(operator).collect()
+        };
+        if parts.len() < 2 {
+            continue;
+        }
+        leaks.extend(parts.iter().filter(|part| operand_is_non_literal(part)).copied());
+    }
+    !leaks.is_empty()
+}
+
+fn flow_purity_leak(
+    _ctx: &RuleCtx<'_>,
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+    layer: Option<&'static str>,
+) -> Vec<Diagnostic> {
+    if layer != Some("flow") {
+        return Vec::new();
+    }
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["flow_math"]) {
+        let owner = h
+            .metadata
+            .get("flow_fn")
+            .cloned()
+            .unwrap_or_else(|| "<fn>".to_string());
+        let expression = hit_text(h);
+        if !arithmetic_on_non_literals(&expression) {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "FLOW_PURITY_LEAK".into(),
+            format!("flow fn `{owner}` computes on non-literals: {}", snippet_of(&expression)),
+            "business math and validation belong in core/; flow/ only orchestrates",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            Some(owner),
+            Some(snippet_of(&expression)),
+        ));
+    }
+    for h in qid_hits(m, &["purity"]) {
+        let text = hit_text(h);
+        if text.contains("Regex::new") || text.contains("regex::Regex::new") {
+            diags.push(emit_with_code(
+                def,
+                "FLOW_PURITY_LEAK".into(),
+                format!("regex construction in flow/: {}", snippet_of(&text)),
+                "compile Regex once in core/ or adapters/ and pass it through ports",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                Some(h.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                h.symbol.clone(),
+                Some(snippet_of(&text)),
+            ));
+        }
+    }
+    diags
+}
+
+const TRANSPARENT_ALIAS_RHS: [&str; 18] = [
+    "string", "str", "String", "number", "int", "integer", "float", "double",
+    "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+];
+
+fn transparent_alias(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["exports"]) {
+        let Some(decl) = h.metadata.get("decl") else { continue };
+        let trimmed = decl.trim();
+        if !trimmed.starts_with("type ") && !trimmed.starts_with("pub type ") {
+            continue;
+        }
+        let Some((_, rhs)) = trimmed.split_once('=') else { continue };
+        let rhs = rhs.trim().trim_end_matches(';').trim();
+        if TRANSPARENT_ALIAS_RHS.iter().any(|p| rhs.eq_ignore_ascii_case(p)) {
+            let name = trimmed
+                .split_whitespace()
+                .nth(if trimmed.starts_with("pub ") { 2 } else { 1 })
+                .unwrap_or("?");
+            diags.push(emit_with_code(
+                def,
+                "TRANSPARENT_PRIMITIVE_ALIAS".into(),
+                format!("type alias `{name}` is a bare primitive (`{rhs}`)"),
+                "wrap the primitive in a newtype (Rust) or branded type (TS)",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                Some(h.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                Some(name.to_string()),
+                Some(snippet_of(decl)),
+            ));
+        }
+    }
+    diags
+}
+
+fn deterministic_tests(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let path_str = m.path.to_string_lossy();
+    let integration = path_str.contains(".integration.")
+        || path_str.starts_with("contracts/") && path_str.contains("/tests/");
+    if !integration {
+        return Vec::new();
+    }
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["tests"]) {
+        let text = hit_text(h);
+        if text.contains("ignore") || text.contains("skip") || text.contains("Skip") {
+            diags.push(emit_with_code(
+                def,
+                "NONDETERMINISTIC_TEST".into(),
+                format!("skip directive in deterministic suite: {}", snippet_of(&text)),
+                "integration and contract suites must run unskipped; delete the skip",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                Some(h.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                h.symbol.clone(),
+                Some(snippet_of(&text)),
+            ));
+        }
+    }
+    for import in &m.raw_imports {
+        let spec = &import.specifier;
+        if spec.contains("adapters/fakes") || spec.contains("/fakes/") {
+            diags.push(emit_with_code(
+                def,
+                "NONDETERMINISTIC_TEST".into(),
+                format!("fake adapter import in deterministic suite: {spec}"),
+                "integration and contract suites must execute real adapters (ARCH §10.1)",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                Some(import.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                None,
+                Some(spec.clone()),
+            ));
+        }
     }
     diags
 }

@@ -20,16 +20,6 @@ pub fn highest_exit_code(diags: &[Diagnostic]) -> u8 {
         .map(|diag| diag.exit_code)
         .fold(0u8, pick_higher_exit)
 }
-pub fn footer_status_for_exit(code: u8) -> FooterStatus {
-    match code {
-        0 => FooterStatus::Pass,
-        1 | 2 | 3 => FooterStatus::GateBlocked,
-        4 => FooterStatus::TokenCapBreached,
-        5 => FooterStatus::CompilerFault,
-        6 => FooterStatus::ContainmentFault,
-        _ => FooterStatus::InternalFault,
-    }
-}
 pub fn precedence_contenders(diags: &[Diagnostic]) -> Vec<u8> {
     let mut codes: Vec<u8> = diags
         .iter()

@@ -94,15 +94,11 @@ fn module_signature_text(module: &ParsedModule) -> String {
     let mut lines: Vec<String> = Vec::new();
     for hit in module.captures.get("exports").into_iter().flatten() {
         let Some(decl) = hit.metadata.get("decl") else { continue };
-        let trimmed = decl.trim_start();
-        let is_fn = trimmed.starts_with("fn ")
-            || trimmed.starts_with("pub fn ")
-            || trimmed.starts_with("async fn ")
-            || trimmed.starts_with("pub async fn ");
-        let head = if is_fn {
-            decl.split('{').next().unwrap_or(decl).trim_end()
-        } else {
-            decl.trim_end()
+        let head = match hit.metadata.get("body") {
+            Some(body) if decl.ends_with(body.as_str()) => {
+                decl[..decl.len() - body.len()].trim_end()
+            }
+            _ => decl.trim_end(),
         };
         if !head.is_empty() {
             lines.push(head.to_string());

@@ -19,6 +19,12 @@ use crate::ports::workspace_io::{
 
 const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
 
+const PLUGIN_ABI_CONTRACT_ID: &str = "contracts.plugin-abi";
+
+fn lifecycle_preset_id(preset_uri: &str) -> &str {
+    preset_uri.rsplit('/').next().unwrap_or(preset_uri)
+}
+
 const BASELINE_REL: &str = ".lasagna/baseline.json";
 
 const REPO_MAP_REL: &str = "REPO_MAP.md";
@@ -431,6 +437,93 @@ fn import_specifier_of(statement: &str) -> String {
     stripped.trim().trim_end_matches(';').to_string()
 }
 
+fn imported_symbols_of(specifier: &str) -> Vec<String> {
+    let trimmed = specifier.trim().trim_end_matches(';').trim();
+    let symbols_part = match trimmed.split_once(" from ") {
+        Some((names, _)) => names.trim(),
+        None => trimmed,
+    };
+    let mut symbols: Vec<String> = Vec::new();
+    collect_import_leaves(symbols_part, &mut symbols);
+    symbols.retain(|symbol| !symbol.is_empty());
+    symbols.dedup();
+    symbols
+}
+
+fn collect_import_leaves(item: &str, out: &mut Vec<String>) {
+    let item = item.trim();
+    if let Some(open) = item.find('{') {
+        let prefix = item[..open].trim().trim_end_matches("::");
+        if let Some(close) = matching_brace(item, open) {
+            for inner in split_top_level_commas(&item[open + 1..close]) {
+                if prefix.is_empty() {
+                    collect_import_leaves(&inner, out);
+                } else {
+                    collect_import_leaves(&format!("{prefix}::{inner}"), out);
+                }
+            }
+        }
+        return;
+    }
+    expand_use_leaf(item, out);
+}
+
+fn matching_brace(item: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, ch) in item[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_top_level_commas(body: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut current = String::new();
+    for ch in body.chars() {
+        match ch {
+            '{' => {
+                depth += 1;
+                current.push(ch);
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if depth == 0 => {
+                parts.push(current.clone());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+fn expand_use_leaf(leaf: &str, out: &mut Vec<String>) {
+    let leaf = leaf.trim().trim_end_matches(';').trim();
+    let Some(last) = leaf.rsplit("::").next() else { return };
+    let last = last.trim();
+    if last.is_empty() || last == "self" || last == "*" {
+        return;
+    }
+    if let Some((_, alias)) = last.split_once(" as ") {
+        out.push(alias.trim().to_string());
+    } else {
+        out.push(last.to_string());
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct RayonTreeSitterPool;
 
@@ -492,13 +585,13 @@ impl CstPoolPort for RayonTreeSitterPool {
         };
         let preset_sha256: [u8; 32] = snap
             .locked_presets
-            .get("sdd-5")
+            .get(lifecycle_preset_id(&snap.config.lifecycle.preset))
             .map(|p| p.sha256)
             .unwrap_or([0u8; 32]);
         let plugin_abi_hash: [u8; 32] = snap
             .contracts
             .iter()
-            .find(|(k, _)| k.0 == "contracts.plugin-abi")
+            .find(|(k, _)| k.0 == PLUGIN_ABI_CONTRACT_ID)
             .map(|(_, c)| c.abi_hash)
             .unwrap_or([0u8; 32]);
         let lang_profile_hash: [u8; 32] = {
@@ -718,10 +811,11 @@ fn parse_file(
                         });
                     }
                     "imports" => {
+                        let specifier = import_specifier_of(text);
                         module.raw_imports.push(RawImport {
-                            specifier: import_specifier_of(text),
-                            imported_symbols: Vec::new(),
+                            imported_symbols: imported_symbols_of(&specifier),
                             span: line_col_span(node),
+                            specifier,
                         });
                     }
                     _ => {}
@@ -742,14 +836,26 @@ fn parse_file(
 pub struct FsWorkspaceWriter;
 
 impl FsWorkspaceWriter {
-    fn repo_map_path(root: &Path) -> PathBuf {
-        root.join(REPO_MAP_REL)
+    fn repo_map_path(root: &Path, main_worktree: bool) -> PathBuf {
+        if main_worktree {
+            root.join(REPO_MAP_REL)
+        } else {
+            root.join(".lasagna/cache").join(REPO_MAP_REL)
+        }
     }
 }
 
 impl WorkspaceWriterPort for FsWorkspaceWriter {
-    fn write_repo_map(&self, root: &Path, content: &str, strict: bool) -> Result<(), WorkspaceIoError> {
-        let path = Self::repo_map_path(root);
+    fn write_repo_map(&self, root: &Path, content: &str, strict: bool, main_worktree: bool) -> Result<(), WorkspaceIoError> {
+        let path = Self::repo_map_path(root, main_worktree);
+        if !main_worktree {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            atomic_write(&path, content.as_bytes())
+                .map_err(|err| WorkspaceIoError::SnapshotFault(format!("REPO_MAP.md write failed: {err}")))?;
+            return Ok(());
+        }
         if strict {
             let existing = std::fs::read_to_string(&path)
                 .map_err(|err| WorkspaceIoError::RepoMapDrift(format!(

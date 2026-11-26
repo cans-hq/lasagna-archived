@@ -77,14 +77,26 @@ impl JsonlTelemetrySink {
                 cut -= 1;
             }
             let original_bytes = rendered.len();
-            rendered.truncate(cut);
-            truncated = true;
             let trimmed = rendered.trim_start();
-            if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                rendered = format!(
-                    "{{\"truncated\": true, \"format\": \"json\", \"written_bytes\": {cut}, \"original_bytes\": {original_bytes}}}"
-                );
+            let is_json = trimmed.starts_with('{') || trimmed.starts_with('[');
+            if is_json {
+                let mut payload = String::new();
+                payload.push_str("{\"truncated\": true, \"format\": \"json\", \"written_bytes\": ");
+                payload.push_str(&cut.to_string());
+                payload.push_str(", \"original_bytes\": ");
+                payload.push_str(&original_bytes.to_string());
+                payload.push_str(", \"payload\": ");
+                match serde_json::to_string(&rendered[..cut]) {
+                    Ok(escaped) => payload.push_str(&escaped),
+                    Err(_) => payload.push_str("\"\""),
+                }
+                payload.push('}');
+                rendered = payload;
+            } else {
+                rendered.truncate(cut);
+                rendered.push_str("\n-- lasagna: report truncated at max_bytes --\n");
             }
+            truncated = true;
         }
         if create_parents {
             if let Some(parent) = path.parent() {

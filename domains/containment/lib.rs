@@ -55,6 +55,10 @@ impl ScopeVerifyHook for ContainmentScopeHook {
         let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
         let sha = read_head_sha(root, &ports)
             .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })?;
-        Ok((String::new(), sha))
+        let branch = ports
+            .worktree
+            .head_branch(root)
+            .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })?;
+        Ok((branch, sha))
     }
 }

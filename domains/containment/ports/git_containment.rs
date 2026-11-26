@@ -28,6 +28,7 @@ pub trait WorktreePort: Send + Sync {
     fn acquire_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault>;
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault>;
     fn head_sha(&self, root: &Path) -> Result<String, ContainmentFault>;
+    fn head_branch(&self, root: &Path) -> Result<String, ContainmentFault>;
     fn dirty_state(&self, root: &Path) -> Result<DirtyState, ContainmentFault>;
     fn dirty_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
         let state = self.dirty_state(root)?;

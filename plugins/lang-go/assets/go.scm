@@ -16,16 +16,27 @@
 
 ; @lasagna-query tests
 (function_declaration name: (identifier) @tests_fn (#match? @tests_fn "^(Test|Benchmark)")) @tests
+(call_expression function: (selector_expression field: (field_identifier) @tests_prop (#eq? @tests_prop "Skip"))) @tests
 
 ; @lasagna-query purity
 ((call_expression) @purity) @purity_call
 
 ; @lasagna-query flow_math
-(binary_expression operator: "+" @flow_math)
-(binary_expression operator: "-" @flow_math)
-(binary_expression operator: "*" @flow_math)
-(binary_expression operator: "/" @flow_math)
-(binary_expression operator: "%" @flow_math)
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "+") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "-") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "*") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "/") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "%") @flow_math))
 
 ; @lasagna-query loop_io
 (for_statement body: (block (expression_statement (call_expression function: (selector_expression operand: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))

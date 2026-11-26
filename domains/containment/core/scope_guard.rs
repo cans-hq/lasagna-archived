@@ -184,7 +184,15 @@ fn phase_write_access(phase: &PhaseSpec, rel_path: &Path) -> Option<WriteAccess>
 
 pub(crate) fn scope_allowed_roots(scope: &ExecutionScope, units: &[UnitScopeSpec]) -> Vec<PathBuf> {
     let target = match scope {
-        ExecutionScope::Global | ExecutionScope::Wave { .. } => return Vec::new(),
+        ExecutionScope::Global => return Vec::new(),
+        ExecutionScope::Wave { target } => {
+            let wave_roots: Vec<PathBuf> = units
+                .iter()
+                .filter(|unit| unit.phase.id.0 == *target)
+                .map(|unit| normalize_lexical(&unit.root_dir))
+                .collect();
+            return wave_roots;
+        }
         ExecutionScope::Domain { target } | ExecutionScope::App { target } => target,
     };
     let unit_roots: Vec<PathBuf> = units

@@ -104,7 +104,16 @@ impl LockfileStorePort for FsRegistryStore {
                 })?;
             }
         }
-        let tmp = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or(0);
+        let tmp = PathBuf::from(format!(
+            "{}.{}-{}.tmp",
+            path.display(),
+            std::process::id(),
+            nanos
+        ));
         let write = || -> std::io::Result<()> {
             let mut file = File::create(&tmp)?;
             file.write_all(body.as_bytes())?;

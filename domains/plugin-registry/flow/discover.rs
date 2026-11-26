@@ -176,7 +176,7 @@ pub fn verify_locked_plugins(
         let uri = parse_immutable_uri(&entry.source)?;
         validate_source_uri(&uri)?;
         let expected_sha = resolve_expected_sha256(entry);
-        batch.push((id.clone(), plugin_binary_path(download_dir, id), expected_sha));
+        batch.push((id.clone(), plugin_binary_path_from_entry(download_dir, id, Some(entry)), expected_sha));
     }
     for (id, ok, _) in ports.store.verify_artifacts_batch(&batch)? {
         if !ok {
@@ -236,7 +236,7 @@ pub fn doctor_locked_plugins(
     let batch: Vec<_> = manifest
         .plugins
         .iter()
-        .map(|(id, e)| (id.clone(), plugin_binary_path(download_dir, id), resolve_expected_sha256(e)))
+        .map(|(id, e)| (id.clone(), plugin_binary_path_from_entry(download_dir, id, Some(e)), resolve_expected_sha256(e)))
         .collect();
     let verified: BTreeMap<String, (bool, String)> = ports.store.verify_artifacts_batch(&batch)?
         .into_iter()

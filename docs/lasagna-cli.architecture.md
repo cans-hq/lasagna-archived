@@ -99,7 +99,7 @@ Autonomous agents routinely attempt accidental or heuristic bypasses during erro
 lasagna-cli/
 ├── Cargo.toml                   # Workspace root & shared dependency versions
 ├── lasagna.yaml                 # Budgets, unit_roots ("domains/*": from_manifest), extensions: plugins
-├── docs/examples/test-plan/     # Declarative scenario catalogue, JSON schema & deslopify harness (root_allowlist)
+├── docs/test-plan/     # Declarative scenario catalogue, JSON schema & deslopify harness (root_allowlist)
 ├── infra/                       # Workspace container & deployment specs
 ├── REPO_MAP.md                  # Auto-generated workspace index
 ├── AGENTS.md                    # Root agent instructions
@@ -1323,7 +1323,7 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 
 ### 10.1 Test Pyramid
 * **Spatial & Temporal Test Stratification:**
-  * `docs/examples/test-plan/`: `root_allowlist` (`docs/**`) ledger legal from `P0`; uses `test-plan/` and `scenarios.*.json` (zero `tests/` or `*.test.*` path segments) to avoid premature-test rejections.
+  * `docs/test-plan/`: `root_allowlist` (`docs/**`) ledger legal from `P0`; uses `test-plan/` and `scenarios.*.json` (zero `tests/` or `*.test.*` path segments) to avoid premature-test rejections.
   * `contracts/*/tests/**` & `apps/*/tests/*.smoke.*`: Unlocked at `P3+`; zero `adapters/fakes/*` or mock doubles.
   * `plugins/*/tests/**`: Pure unit, `proptest`, and `insta` suites (`allowed_layers: [core, assets, tests]`).
   * `domains/*/tests/**`: `*.unit.*`, `*.prop.*`, `*.integration.*` authored strictly at `P4` (`PREMATURE_DOMAIN_TESTS` in `P0–P3`).
@@ -1336,7 +1336,7 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 * **Idempotency & Differential Oracle Verification:**
   * **Idempotent Execution:** Repeated runs of `check` (warm vs cold cache), `sweep`, `ctx`, `sync-harnesses`, and `REPO_MAP.md` generation on unchanged trees MUST emit byte-identical outputs (excluding `trace_id`/`timestamp_utc_ns`) and preserve `.lasagna/` lock/atomic-rename integrity.
   * **Differential Git Oracle:** Integration tests cross-check in-process `gix` tree/diff/case-collision inspection against system `git status --porcelain` and `git diff --name-only`.
-* **Programmatic Fixtures & E2E Catalogue (`apps/cli/tests/catalogue.smoke.rs`):** Static broken fixture repos are prohibited. `WorkspaceBuilder` synthesizes isolated `tempfile` Git repositories at runtime from `docs/examples/test-plan/scenarios.*.json` (validated against `catalogue.schema.json` with `additionalProperties: false`) and executes compiled `lasagna` / `lasagna-mcp` binaries across:
+* **Programmatic Fixtures & E2E Catalogue (`apps/cli/tests/catalogue.smoke.rs`):** Static broken fixture repos are prohibited. `WorkspaceBuilder` synthesizes isolated `tempfile` Git repositories at runtime from `docs/test-plan/scenarios.*.json` (validated against `catalogue.schema.json` with `additionalProperties: false`) and executes compiled `lasagna` / `lasagna-mcp` binaries across:
   * L0–L6 verification, exit precedence (`7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`), and sink/pagination routing (`§4.0`, `§9.3`).
   * `check --strict` parity, `external_roots`, `preset list|validate`, `promote`, `demote --cascade|--restore`, `contract diff|pin`, `sweep --restore`, `.lasagna/allowed_signers`, and OS sandbox timeouts (`SIGKILL` / `TerminateJobObject`).
 * **Confusion Matrix Mandate:** Every enforced `RuleId`, CLI sink invariant, and `§0.3` threat vector requires explicit scenarios across all four quadrants and all built-in languages (`rust`, `typescript`, `go`, `python`):
@@ -1344,7 +1344,7 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
   * `TN`: Canonical valid/exempt constructs pass (`Exit 0`, e.g., `.chunks(N)` loop batching, `P2` `core/` `todo!()`).
   * `FP_guard`: Lexically suspicious but structurally valid code passes (comments, pure non-capturing `.iter().map(...)` in `core/`).
   * `FN_evasion`: Adversarial bypasses (`async .map()`, `export { A as B }`, `struct Manager`, `utils_v2`, bash escapes, case collisions, lock tampering) fail deterministically.
-* **Deslopify & Mutant Kill-Switch Harness (`docs/examples/test-plan/deslopify-harness.json`):**
+* **Deslopify & Mutant Kill-Switch Harness (`docs/test-plan/harness.json`):**
   * **Completeness Gate:** Fails if any `RuleId`, `ExitCode` (`0–7`), or `§0.3` threat vector lacks `TP + TN + FN_evasion` scenarios across L1–L3 polyglot stacks.
   * **Test-Slop Ban:** Rejects skip directives (`#[ignore]`, `test.skip`, `t.Skip`, `@pytest.mark.skip`), tautology assertions (`assert!(true)`), empty test bodies, sleep-polling outside timeout specs, and `adapters/fakes/*` or mock libraries in integration/contract/E2E suites.
   * **Detector Kill-Switches:** Runs `catalogue.smoke` under `--features deslopify-mutants` with each rule detector toggled to no-op; any surviving green mutant fails CI.
@@ -1358,9 +1358,9 @@ Automated `criterion` benchmarks run against synthetic `10k`, `50k`, and `100k` 
 * **Stage-0 Working-Tree Guard:** While kernel or rule crates are dirty/uncompilable, pre-build verification MUST run `just dag-guard` (`cargo tree` zero cross-domain/plugin edges), `just bootstrap-verify` (`cargo check --workspace` + structural path checks), and a pinned prior-tag `lasagna-prev check` binary before compiling the candidate binary.
 
 Every commit MUST pass the full self-hosting CI gate:
-1. Run `just bootstrap-verify` (validating `docs/examples/test-plan/scenarios.*.json` against `catalogue.schema.json` + completeness/test-slop gates) and `just dag-guard` (confirming zero cross-domain/plugin `Cargo.toml` edges).
+1. Run `just bootstrap-verify` (validating `docs/test-plan/scenarios.*.json` against `catalogue.schema.json` + completeness/test-slop gates) and `just dag-guard` (confirming zero cross-domain/plugin `Cargo.toml` edges).
 2. Build and test workspace under `LASAGNA_RES=min` across `ubuntu-latest`, `macos-latest`, and `windows-latest`, plus release verification for `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`.
-3. Execute `cargo test -p cli --features deslopify-mutants --test catalogue.smoke` confirming every `deslopify-harness.json` detector kill-switch fails as expected.
+3. Execute `cargo test -p cli --features deslopify-mutants --test catalogue.smoke` confirming every `harness.json` detector kill-switch fails as expected.
 4. Execute `./target/release/lasagna check --strict` against `lasagna-cli`'s own repository tree (`§2`).
 5. Verify `cargo tree` across `apps/cli`, `domains/*`, and `plugins/*` confirms zero cross-domain and zero cross-plugin crate dependencies (`§2.2`).
 

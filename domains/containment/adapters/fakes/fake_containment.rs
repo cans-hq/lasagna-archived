@@ -47,6 +47,10 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(self.head_sha.clone())
     }
 
+    fn head_branch(&self, _root: &Path) -> Result<String, ContainmentFault> {
+        Ok(String::new())
+    }
+
     fn dirty_state(&self, _root: &Path) -> Result<DirtyState, ContainmentFault> {
         Ok(DirtyState { dirty: self.dirty.clone(), added: Vec::new() })
     }

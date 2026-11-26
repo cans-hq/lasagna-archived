@@ -21,7 +21,11 @@ const SIGN_TIMEOUT_MS: u64 = 30_000;
 const MAX_AGENT_KEYS: usize = 8;
 const MAX_CHILD_OUTPUT_BYTES: usize = 1 << 20;
 const SYNC_FENCE_BEGIN: &str = "<!-- lasagna:begin -->";
+
 const SYNC_FENCE_END: &str = "<!-- lasagna:end -->";
+
+static HELD_TRANSITION_LOCK: std::sync::Mutex<Option<(PathBuf, fs::File)>> =
+    std::sync::Mutex::new(None);
 const MAX_SWEEP_TREE_DEPTH: usize = 16;
 const MAX_SWEEP_FILES: usize = 10_000;
 #[derive(Debug, Default)]
@@ -386,6 +390,73 @@ fn index_mode_of(mode: &gix::object::tree::EntryMode) -> gix::index::entry::Mode
         gix::index::entry::Mode::FILE
     }
 }
+fn anchor_tree_paths(
+    repo: &gix::Repository,
+    tree: &gix::Tree<'_>,
+    rel_dir: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: usize,
+) -> Result<(), ContainmentFault> {
+    if depth > MAX_SWEEP_TREE_DEPTH {
+        return Err(ContainmentFault::GitFault(format!(
+            "anchor tree deeper than {MAX_SWEEP_TREE_DEPTH} levels at {}",
+            rel_dir.display()
+        )));
+    }
+    let tree_ref = tree
+        .decode()
+        .map_err(|err| git_fault("tree decode", err))?;
+    for entry in tree_ref.entries {
+        let name = bstr_to_path(entry.filename);
+        let child_rel = rel_dir.join(&name);
+        if entry.mode.is_tree() {
+            let subtree = repo
+                .find_tree(entry.oid.to_owned())
+                .map_err(|err| git_fault("anchor subtree read", err))?;
+            anchor_tree_paths(repo, &subtree, &child_rel, out, depth + 1)?;
+        } else if entry.mode.is_commit() {
+        } else {
+            out.push(child_rel);
+        }
+    }
+    Ok(())
+}
+fn prune_post_anchor_leftovers(
+    disk_dir: &Path,
+    anchor_paths: &[PathBuf],
+    rel_dir: &Path,
+    removed: &mut Vec<PathBuf>,
+    depth: usize,
+) -> Result<(), ContainmentFault> {
+    if depth > MAX_SWEEP_TREE_DEPTH {
+        return Err(ContainmentFault::GitFault(format!(
+            "post-anchor sweep deeper than {MAX_SWEEP_TREE_DEPTH} levels at {}",
+            disk_dir.display()
+        )));
+    }
+    let entries = match fs::read_dir(disk_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(io_fault("post-anchor readdir", disk_dir, &err)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|err| io_fault("post-anchor entry", disk_dir, &err))?;
+        let name = entry.file_name();
+        let child = disk_dir.join(&name);
+        let child_rel = rel_dir.join(&name);
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        if meta.is_dir() {
+            prune_post_anchor_leftovers(&child, anchor_paths, &child_rel, removed, depth + 1)?;
+        } else if !anchor_paths.contains(&child_rel) {
+            fs::remove_file(&child).map_err(|err| io_fault("post-anchor remove", &child, &err))?;
+            removed.push(child_rel);
+        }
+    }
+    Ok(())
+}
 fn write_tree_to_worktree(
     repo: &gix::Repository,
     tree: &gix::Tree<'_>,
@@ -465,6 +536,31 @@ fn sync_index_to_worktree(
         }
     }
     index.sort_entries();
+    index
+        .write(gix::index::write::Options {
+            extensions: gix::index::write::Extensions::None,
+            skip_hash: false,
+        })
+        .map_err(|err| git_fault("index write", err))?;
+    Ok(())
+}
+fn sync_index_removals(
+    repo: &gix::Repository,
+    gone: &[PathBuf],
+) -> Result<(), ContainmentFault> {
+    let snapshot = repo
+        .index_or_empty()
+        .map_err(|err| git_fault("index open", err))?;
+    let mut index: gix::index::File = (**snapshot).clone();
+    let gone_bstrs: Vec<gix::bstr::BString> = gone
+        .iter()
+        .map(|rel| {
+            gix::bstr::BString::from(rel.as_os_str().as_encoded_bytes().to_vec())
+        })
+        .collect();
+    index.remove_entries(|_position, path, _entry| {
+        gone_bstrs.iter().any(|gone| gone.as_bstr() == path)
+    });
     index
         .write(gix::index::write::Options {
             extensions: gix::index::write::Extensions::None,
@@ -611,26 +707,70 @@ impl WorktreePort for GixWorktreeAdapter {
                     .map_err(|err| io_fault("lock mkdir", parent, &err))?;
             }
         }
-        match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
-            Ok(mut file) => {
-                let pid = std::process::id().to_string();
-                file.write_all(pid.as_bytes())
-                    .and_then(|()| file.sync_all())
-                    .map_err(|err| io_fault("lock stamp", &target, &err))?;
-                Ok(())
+        let mut held = HELD_TRANSITION_LOCK
+            .lock()
+            .map_err(|_| ContainmentFault::LockBusy)?;
+        if let Some((held_path, file)) = held.as_ref() {
+            if held_path == &target {
+                let _ = file;
+                return Ok(());
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(ContainmentFault::LockBusy)
+        }
+        #[cfg(unix)]
+        {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&target)
+                .map_err(|err| io_fault("lock open", &target, &err))?;
+            use std::os::fd::AsRawFd;
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                return Err(ContainmentFault::LockBusy);
             }
-            Err(err) => Err(io_fault("lock create", &target, &err)),
+            let _ = file.set_len(0);
+            let _ = (&file).write_all(std::process::id().to_string().as_bytes());
+            *held = Some((target, file));
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+                Ok(mut file) => {
+                    let pid = std::process::id().to_string();
+                    file.write_all(pid.as_bytes())
+                        .and_then(|()| file.sync_all())
+                        .map_err(|err| io_fault("lock stamp", &target, &err))?;
+                    *held = Some((target, file));
+                    Ok(())
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(ContainmentFault::LockBusy)
+                }
+                Err(err) => Err(io_fault("lock create", &target, &err)),
+            }
         }
     }
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
         let target = resolve_writable(lock_path);
-        match fs::remove_file(&target) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(io_fault("lock release", &target, &err)),
+        let mut held = HELD_TRANSITION_LOCK
+            .lock()
+            .map_err(|_| ContainmentFault::LockBusy)?;
+        match held.take() {
+            Some((held_path, file)) => {
+                let _ = file.set_len(0);
+                drop(file);
+                if held_path == target {
+                    let _ = fs::remove_file(&target);
+                }
+                Ok(())
+            }
+            None => match fs::remove_file(&target) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(io_fault("lock release", &target, &err)),
+            },
         }
     }
     fn head_sha(&self, root: &Path) -> Result<String, ContainmentFault> {
@@ -639,6 +779,17 @@ impl WorktreePort for GixWorktreeAdapter {
             .head_commit()
             .map_err(|err| git_fault("HEAD resolve", err))?;
         Ok(commit.id().to_hex().to_string())
+    }
+    fn head_branch(&self, root: &Path) -> Result<String, ContainmentFault> {
+        let repo = open_repo(root)?;
+        let head = repo
+            .head_ref()
+            .map_err(|err| git_fault("HEAD ref resolve", err))?;
+        let Some(head) = head else {
+            return Ok(String::new());
+        };
+        let name = head.name().shorten().to_string();
+        Ok(name)
     }
     fn dirty_state(&self, root: &Path) -> Result<DirtyState, ContainmentFault> {
         let repo = open_repo(root)?;
@@ -827,6 +978,13 @@ impl WorktreePort for GixWorktreeAdapter {
                 .map_err(|err| git_fault("anchor entry not a tree", err))?;
             fs::create_dir_all(&disk).map_err(|err| io_fault("checkout mkdir", &disk, &err))?;
             write_tree_to_worktree(&repo, &subtree, &disk, &rel, &mut restored, 0)?;
+            let mut anchor_paths: Vec<PathBuf> = Vec::new();
+            anchor_tree_paths(&repo, &subtree, &rel, &mut anchor_paths, 0)?;
+            let mut post_anchor: Vec<PathBuf> = Vec::new();
+            prune_post_anchor_leftovers(&disk, &anchor_paths, &rel, &mut post_anchor, 0)?;
+            if !post_anchor.is_empty() {
+                sync_index_removals(&repo, &post_anchor)?;
+            }
         } else if entry.mode().is_link() {
             write_symlink(&repo, entry.oid(), &disk)?;
             restored.push(RestoredEntry { rel: rel.clone(), oid: entry.oid().to_owned(), mode: index_mode_of(&entry.mode()) });
@@ -946,12 +1104,30 @@ fn parse_allowed_principals(signers: &str) -> Vec<String> {
     }
     principals
 }
-fn ssh_keygen_program() -> &'static str {
-    const WINDOWS_SYSTEM_SSH: &str = "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
-    if cfg!(windows) && Path::new(WINDOWS_SYSTEM_SSH).is_file() {
-        return WINDOWS_SYSTEM_SSH;
+fn ssh_keygen_program() -> PathBuf {
+    resolve_ssh_program("ssh-keygen", "ssh-keygen.exe")
+}
+fn ssh_add_program() -> PathBuf {
+    resolve_ssh_program("ssh-add", "ssh-add.exe")
+}
+fn resolve_ssh_program(unix_name: &str, windows_name: &str) -> PathBuf {
+    const WINDOWS_SYSTEM_SSH: &str = "C:\\Windows\\System32\\OpenSSH";
+    if cfg!(windows) {
+        let system = Path::new(WINDOWS_SYSTEM_SSH).join(windows_name);
+        if system.is_file() {
+            return system;
+        }
     }
-    "ssh-keygen"
+    if let Ok(found) = which::which(unix_name) {
+        return found;
+    }
+    for prefix in ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"] {
+        let candidate = Path::new(prefix).join(unix_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(unix_name)
 }
 fn verify_detached(
     signers_path: &Path,
@@ -990,7 +1166,7 @@ fn sign_via_agent_then_verify(
     payload: &[u8],
     principals: &[String],
 ) -> Result<String, ContainmentFault> {
-    let mut list = Command::new("ssh-add");
+    let mut list = Command::new(ssh_add_program());
     list.arg("-L");
     let listing = match run_bounded(&mut list, None, VERIFY_TIMEOUT_MS) {
         Ok(outcome) => outcome,
@@ -1017,8 +1193,8 @@ fn sign_via_agent_then_verify(
         ));
     }
     let scratch = std::env::temp_dir().join(format!("lasagna-sign-{}", unique_suffix()));
+    let staging = StagingFile::new(scratch.clone())?;
     for key in keys {
-        let _cleanup = StagingFile::new(scratch.clone());
         let key_path = scratch.join("agent.pub");
         let payload_path = scratch.join("payload");
         let mut key_line = String::from(key);
@@ -1028,7 +1204,7 @@ fn sign_via_agent_then_verify(
         {
             return Err(fault);
         }
-        let mut command = Command::new("ssh-keygen");
+        let mut command = Command::new(ssh_keygen_program());
         command
             .arg("-Y")
             .arg("sign")
@@ -1036,12 +1212,14 @@ fn sign_via_agent_then_verify(
             .arg(SIGN_NAMESPACE)
             .arg("-f")
             .arg(&key_path)
+            .arg("-U")
             .arg(&payload_path);
         let signed = run_bounded(&mut command, None, SIGN_TIMEOUT_MS);
         if let Ok(outcome) = signed {
             if outcome.success {
                 let sig_path = scratch.join("payload.sig");
                 if let Ok(principal) = verify_detached(signers_path, &sig_path, payload, principals) {
+                    drop(staging);
                     return Ok(principal);
                 }
             }
@@ -1060,9 +1238,18 @@ fn write_staging(path: &Path, bytes: &[u8]) -> Result<(), ContainmentFault> {
 struct StagingFile(PathBuf);
 
 impl StagingFile {
-    fn new(path: PathBuf) -> Self {
-        let _ = fs::create_dir_all(&path);
-        Self(path)
+    fn new(path: PathBuf) -> Result<Self, ContainmentFault> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&path)
+            .map_err(|err| io_fault("sign scratch mkdir", &path, &err))?;
+        Ok(Self(path))
     }
 }
 

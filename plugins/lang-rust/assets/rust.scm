@@ -27,6 +27,7 @@
   (attribute
     (identifier) @tests_attr (#eq? @tests_attr "cfg")
     (token_tree) @tests_cfg (#match? @tests_cfg "test"))) @tests
+(attribute_item (attribute (identifier) @tests_attr (#eq? @tests_attr "ignore"))) @tests
 (mod_item name: (identifier) @tests_mod (#eq? @tests_mod "tests")) @tests
 
 ; @lasagna-query purity
@@ -40,11 +41,21 @@
 (macro_invocation macro: (identifier) @purity_macro (#match? @purity_macro "^debug_assert")) @purity
 
 ; @lasagna-query flow_math
-(binary_expression operator: "+" @flow_math)
-(binary_expression operator: "-" @flow_math)
-(binary_expression operator: "*" @flow_math)
-(binary_expression operator: "/" @flow_math)
-(binary_expression operator: "%" @flow_math)
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "+") @flow_math))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "-") @flow_math))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "*") @flow_math))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "/") @flow_math))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (binary_expression operator: "%") @flow_math))
 
 ; @lasagna-query loop_io
 (for_expression body: (block (expression_statement (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))

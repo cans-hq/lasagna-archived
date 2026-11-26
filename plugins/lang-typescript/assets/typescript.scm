@@ -21,7 +21,11 @@
 ((template_string) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
 
 ; @lasagna-query tests
-(call_expression function: (identifier) @tests_fn (#match? @tests_fn "^(describe|it|test)$")) @tests
+(call_expression function: (identifier) @tests_fn (#match? @tests_fn "^(describe|it|test|xdescribe|xit)$")) @tests
+(call_expression
+  function: (member_expression
+    object: (identifier) @tests_obj (#eq? @tests_obj "test")
+    property: (property_identifier) @tests_prop (#eq? @tests_prop "skip"))) @tests
 (call_expression function: (member_expression object: (identifier) @tests_obj (#eq? @tests_obj "describe") property: (property_identifier) @tests_prop (#eq? @tests_prop "only"))) @tests
 (method_definition name: (property_identifier) @tests_fn (#eq? @tests_fn "test")) @tests
 
@@ -33,11 +37,21 @@
     arguments: (arguments) @wire_alias)) @purity
 
 ; @lasagna-query flow_math
-(binary_expression operator: "+" @flow_math)
-(binary_expression operator: "-" @flow_math)
-(binary_expression operator: "*" @flow_math)
-(binary_expression operator: "/" @flow_math)
-(binary_expression operator: "%" @flow_math)
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (binary_expression operator: "+") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (binary_expression operator: "-") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (binary_expression operator: "*") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (binary_expression operator: "/") @flow_math))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (binary_expression operator: "%") @flow_math))
 
 ; @lasagna-query loop_io
 (for_statement body: (statement_block (expression_statement (call_expression function: (member_expression object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
@@ -58,6 +72,7 @@
 
 ; @lasagna-query slop
 (return_statement value: [(true) (false) (number) (string) (template_string)]) @slop
+(catch_clause body: (statement_block) @slop (#eq? @slop "{}"))
 (function_declaration name: (identifier) @fn parameters: (formal_parameters) @params body: (statement_block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
 
 

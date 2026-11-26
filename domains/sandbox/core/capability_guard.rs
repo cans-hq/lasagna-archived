@@ -16,18 +16,18 @@ pub fn validate_hook_capabilities(
 ) -> Result<(), SandboxFault> {
     for hook in hooks {
         let denied = match hook {
-            PluginHookKind::CommandPlugin => caps.exec.is_empty(),
-            PluginHookKind::CodegenPlugin => caps.fs_write.is_empty(),
             PluginHookKind::RulePlugin
             | PluginHookKind::LanguagePlugin
-            | PluginHookKind::ContextPlugin
-            | PluginHookKind::LifecyclePlugin
-            | PluginHookKind::SyncPlugin => false,
+            | PluginHookKind::ContextPlugin => {
+                !caps.fs_write.is_empty() || !caps.exec.is_empty() || caps.net
+            }
+            PluginHookKind::LifecyclePlugin | PluginHookKind::SyncPlugin => !caps.exec.is_empty() || caps.net,
+            PluginHookKind::CommandPlugin | PluginHookKind::CodegenPlugin => false,
         };
         if denied {
             return Err(SandboxFault::CapabilityDenied {
                 hook: hook.clone(),
-                detail: format!("granted caps deny {hook:?}: exec/fs_write empty"),
+                detail: format!("granted caps overreach {hook:?}: write/exec/net must stay empty"),
             });
         }
     }

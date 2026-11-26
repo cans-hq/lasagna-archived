@@ -24,7 +24,6 @@ pub fn status_for_exit_code(exit_code: u8) -> FooterStatus {
         4 => FooterStatus::TokenCapBreached,
         5 => FooterStatus::CompilerFault,
         6 => FooterStatus::ContainmentFault,
-        7 => FooterStatus::InternalFault,
         _ => FooterStatus::InternalFault,
     }
 }

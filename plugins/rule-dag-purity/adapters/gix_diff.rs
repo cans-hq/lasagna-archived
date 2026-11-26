@@ -8,8 +8,12 @@ const MAX_LIVE_BLOB_BYTES: u64 = 16 * 1024 * 1024;
 pub struct GixContractDiffAdapter;
 
 impl ContractDiffGitPort for GixContractDiffAdapter {
-    fn read_base_blobs(&self, base_ref: &str, paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
-        let repo = gix::open(".").map_err(|e| format!("open repo at cwd: {}", e))?;
+    fn read_base_blobs(&self, root: &Path, base_ref: &str, paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+        let discovered = gix::discover(root).map_err(|e| format!("open repo at {}: {}", root.display(), e))?;
+        let repo = match discovered.work_dir() {
+            Some(work_dir) => gix::open(work_dir).map_err(|e| format!("open repo at {}: {}", work_dir.display(), e))?,
+            None => discovered,
+        };
         let mut out = Vec::new();
         for path in paths {
             let rel = path
