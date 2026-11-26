@@ -1,129 +1,139 @@
-# Workorder — P3 Remediation: FINISHED
+Snapshot audited against `docs/lasagna-cli.architecture.md`. We are **P3 in name only** on several fronts—multiple P3-critical paths still drop into P2 stubs, L0/L2/L3 stages are miswired, and key security/topology invariants only exist in `justfile` shell scripts, not the binary.
 
-Status: **COMPLETE**. Every premise was audited against the tree before any
-edit; every row of the remediation table below is implemented, compiled, and
-verified by the workspace test suite (`cargo test --workspace`, which includes
-the `lasagna check` self-host dogfood run). Branch history carries one commit
-per remediation row.
+---
 
-## 0. Premise verification (run first — several audit claims were stale)
+### 1. Unfinished / Stubbed / Empty
+* **0-LOC file in tree:** `plugins/codegen-idl/core/registry.rs` is empty (passes `bootstrap-verify` only if non-zero bytes or skipped, fails the 0-LOC invariant).
+* **Hard `P2` refusals (`Exit 7`):** `apps/mcp-server` (`mcp-server.routes.rs`, `mcp-server.wiring.rs`) and `plugins/cmd-scaffolder` (`core/repo_map.rs`, `core/templates.rs`, `fs_scaffolder.rs`, `fake_scaffolder.rs`) are pure `todo!()`. `lasagna init|scaffold|domain|preset|mcp` all bail with `p2_refusal()`.
+* **`codegen-idl` (P2):** `core/compiler.rs`, `os_idl_compiler.rs`, `fake_idl_compiler.rs` are `todo!()`.
+* **`lasagna contract` & `lasagna plugin` incomplete (`cli.wiring.rs`):**
+  * `contract` only runs `diff`; `add`, `extract`, `codegen` don't exist; `pin` bails unconditionally.
+  * `plugin add|update|remove` bail unconditionally; `plugin fetch` **returns `Exit 7` even on `Ok(_)`** (`"plugin fetch completed; re-run lasagna plugin doctor"`).
+* **`domains/sandbox` (P2):** `fake_sandbox.rs` is `todo!()`. Zero OS-level sandboxing (`landlock`, `seccomp-bpf`, `sandbox-exec`, Win32 Job Objects + Restricted Tokens) anywhere in `stdio_sandbox.rs` (`ARCH §0.4`, `§7.3`, `§7.4`).
 
-| # | Audited premise | Verdict | Evidence |
-|---|---|---|---|
-| 1 | CLI flags drift from ARCH §4.1 (`--allow-out-of-scope`, `--base-ref`, `--forced`, `--prune-reason`, `ctx --unit`, demote missing `--restore`) | **TRUE** | `apps/cli/cli.routes.rs` pre-fix; spec §4.1–4.2 mandates `--allow-out-of-scope-write`, `--base`, `--force`, `--reason`, `ctx <dom>`, `--restore [--force]` |
-| 2 | Sandbox `recv()` blocks on `read_line()` before `finish(timeout_ms)` — a hung plugin deadlocks lasagna | **TRUE** | `run_session` ordered `send → recv → finish` |
-| 3 | `RuleDagPurityPlugin::target_layer() == L2` clumps all rules into L2, which runs with an **empty** graph and empty `import_edges` — DAG rules could never fire and misattributed `layer_health[2]` | **TRUE** | `stage_dispatch.rs::eval_rules_for_layer` filters plugins by `target_layer()`; `run_l2_static` passes an empty graph/edges; diagnostics self-tag `PLUGIN_LAYER = L3` (`context.rs:20`) |
-| 4 | `symbol_kind_of_decl()` matches the first token, so every `pub fn` classifies as `SymbolKind::Type` | **TRUE** | first token of `pub fn …` is `pub` → `_ => Type` |
-| 5 | `resolve_specifier()` drops every non-contract crate edge (`CROSS_DOMAIN_IMPORT` undetectable); `split('{')` breaks `use crate::{core, ports}`; latent `contracts.<pkg>` dst_domain form never matches unit ids in `ctx.units`/graph nodes | **TRUE** | `resolver.rs` pre-fix; `dag.rs::batch_cross_edges` and `stage_plan.rs::build_domain_graph` both key on bare unit ids |
-| 6 | `demote --restore` quarantine sweep nested inside `for app in snap.units.values()` — skipped with no dependent apps, repeated per app | **TRUE** | `execute_restore_checkout` pre-fix |
-| 7 | `write_manifests_batch()` serializes `DomainManifest` as JSON into `manifest.yaml` | **TRUE** | `serialize_manifest` = `serde_json::to_vec_pretty` |
-| 8 | CST pool parses every file **before** querying the module cache; each file read 3× (`stage_all`, `parse_file`, `file_bytes_of`) | **TRUE** | `parse_with_grammars` pre-fix ordering |
-| 9 | Topology rule IDs are wrong: `ZERO_LOC_FILE` instead of `ZERO_LOC_FILE_FORBIDDEN`; `BANNED_STEM`/`OUT_OF_ALLOWLIST` misassigned to `zero-phantom-ownership` | **TRUE** | ARCH §5.1 (Zero-LOC guillotine → `ZERO_LOC_FILE_FORBIDDEN`; Banned Stem & Identifier Matcher → `SEMANTIC_STEM_EVASION`); §5.2 reserves `zero-phantom-ownership` for `PHANTOM_OWNERSHIP_CLAIM`; scenario catalogue (`SCN-PIPE-EMPTY-TP-RS-004`, `SCN-CMP-*-ZERO_LOC_FILE_FORBIDDEN-RU`, `SCN-CMP-*-SEMANTIC_STEM_EVASION-RS`) uses the canonical codes |
-| 10 | `PRE_SHIP_WIRE_ALIAS` has no detector (`no-wire-aliases` delegated to the compat-shim text grep); `IN_MEMORY_PORT_FORBIDDEN` cannot see struct fields (`state: Mutex<…>`); `debug_assert!` macro invocations are invisible to every purity consumer (macros are not `call_expression`s) | **TRUE** | `purity.rs` dispatch `no-pre-ship-compat-shims \| no-wire-aliases => compat_shims`; `.scm` files had no attribute/decorator/alias-kwarg/generic-field captures |
-| 11 | `write_report()` ignores the CLI format (`format_str(cfg, None)` → `.txt` synthesized names); `resolve_pagination()`/`apply_pagination()` never called; `bypass_on_file_output`/`bypass_for_sarif` config ignored, zero clamp/bypass WARNs | **TRUE** | `cli.wiring.rs` pre-fix |
-| 12 | `catalogue.schema.json` `base_hull` enum rejects `p4_shipped` and `self_host_repo` used by `scenarios/completeness.json` | **TRUE** | enum listed only 5 hulls; completeness.json uses both extra values |
-| 13 | `contracts/plugin-abi/manifest.yaml` sets `published_anchor` while still `P3` (spec §3.1/§5.4/§9.1: `None` until P4) | **TRUE** | manifest pre-fix carried a 40-hex anchor at P3 |
-| 14 | "`contracts/kernel-ir` and `contracts/plugin-abi` have no `tests/`" / "P3 contract units fail `require-behavioral-contract-pass`" | **FALSE (stale)** | `contracts/kernel-ir/tests/{config_repo,lifecycle_module,reports_telemetry}_contract.rs` + `contracts/plugin-abi/tests/wire_contract.rs` exist with 42 `#[test]` fns; `require-behavioral-contract-pass` gates on `unit.layers["tests"] > 0` and passes |
-| 15 | "`apps/cli/Cargo.toml` declares `tests/usage.smoke.rs` and `platform/telemetry/Cargo.toml` declares `tests/screen_parity.rs` — neither file exists; `cargo test` fails to compile" | **FALSE (stale)** | both files exist (78 and 4031 lines) and compile |
-| 16 | "`init`/`scaffold`/`domain`/`preset`/`mcp` bail with `p2_refusal()` (Exit 7)" | **TRUE but by design** | ARCH §10.3 boot order: P2 plugins degrade to explicit exit-7 refusals instead of panicking through `todo!()` cores; the remediation table does not schedule their implementation |
+---
 
-## 1. Remediation executed (priority order from the original table)
+### 2. Critical Spec Drift & Broken Runtime Invariants
 
-| Priority | Component | Action required | Status |
-|---|---|---|---|
-| P0 | `apps/cli/cli.routes.rs` | Align CLI flags to Spec §4.1: add `--restore`, rename `--allow-out-of-scope`, `--base-ref`, `--forced`, `--prune-reason` | **DONE** — `--allow-out-of-scope-write`, `--base`, `--reason`, demote `--restore [--force]` (clap `conflicts_with_all` guards soft/cascade vs restore), positional `ctx <dom>`; `DemoteMode::Restore` wired through `run_demote_command` |
-| P0 | `domains/sandbox` | Move `timeout_ms` kill supervision ahead of `session.recv()` | **DONE** — dedicated reader thread pumps stdout lines into a channel; `recv(timeout_ms)` uses `recv_timeout`, hard-kills the child and returns `TimeoutKilled` at the deadline; handshake and request reads both bounded |
-| P0 | `domains/pipeline` | Dispatch rule-dag-purity rules dynamically across L2 and L3 | **DONE** — split into `RuleDagPurityPlugin` (L2: per-module purity/slop/stub caps per §6.1) and `RuleDagPurityCstPlugin` (L3: DAG/cycles/cross-domain with the real graph + import edges); purity diagnostics now self-tag L2, DAG diagnostics L3; CLI mounts both |
-| P0 | `plugins/lang-rust` | `symbol_kind_of_decl()` accounts for `pub`/`pub(crate)` | **DONE** — modifier-skip loop (visibility, `async`, `unsafe`, `extern "C"`, `const fn`, TS `export`/`default`, …) with balanced-paren consumption for `pub(in …)`; lives in `domains/pipeline/adapters/fs_workspace.rs` where the shared `@decl` captures classify |
-| P0 | `plugins/lang-rust` | `resolve_specifier()` tracks cross-domain imports | **DONE** — every workspace crate resolves with `dst_domain = Some(<unit id>)` (contract targets stay legal bindings; domain/plugin targets carry the edge so `CROSS_DOMAIN_IMPORT` fires on them); grouped `use a::{b, c::{d}}` specifiers expand recursively (`self` included); `import_specifier_of` strips `pub use ` |
-| P1 | `domains/containment` | Quarantine sweep outside the `for app` loop | **DONE** — leftovers sweep hoisted after the mount-restore loop, runs exactly once |
-| P1 | `domains/containment` | `write_manifests_batch()` serializes YAML | **DONE** — `serialize_manifest` uses `serde_yml::to_string`; `serde_yml` added to the crate deps (quarantine `manifest.json` stays JSON by format contract) |
-| P1 | `domains/pipeline` | Query cache keys before `parse_file()` | **DONE** — `StagedFile` carries its bytes (one bounded read per file); eight-input keys computed from staged bytes → `cached_modules_batch` → only misses parse (from the in-memory source, no re-read); inline-pragma scan reads staged bytes too; `file_bytes_of` deleted |
-| P1 | `plugins/rule-topology` | Canonical rule IDs | **DONE** — zero-LOC emits `ZERO_LOC_FILE_FORBIDDEN`; file-stem and banned-pattern faces emit `rule-topology/semantic-stem-evasion` / `SEMANTIC_STEM_EVASION`; `OUT_OF_ALLOWLIST` moved off `zero-phantom-ownership` (reserved for `PHANTOM_OWNERSHIP_CLAIM`) onto the structural `strict-single-file-dir` lane |
-| P1 | `plugins/rule-dag-purity` | AST inspection for `PRE_SHIP_WIRE_ALIAS`, `IN_MEMORY_PORT_FORBIDDEN`, `debug_assert!` | **DONE** — new `.scm` captures: serde `alias` attributes (Rust), `@JsonAlias` decorators (TS), `alias=` kwargs (Python) under `@purity` with `@wire_alias` metadata; `generic_type` field captures under `@primitives`; `debug_assert*` macro invocations under `@purity`. Detectors: new `wire_aliases()` emits `PRE_SHIP_WIRE_ALIAS`; `in_memory_ports()` scans field types (`Mutex`/`RwLock`/`Arc`/`HashMap`/…) in addition to constructor calls; `debug_assert!` now reaches `insecure_dev_shortcuts`. Naming choices are alias-form only (`rename`/`rename_all` are naming conventions, not backward-compat aliases — the repo's own contract tags legitimately use them); `tty_noise` emits code `DEBUG_NOISE` (was the constant's name) |
-| P2 | `contracts/*` | Author behavioral test suites | **ALREADY SATISFIED** (stale premise #14) — 42 real `#[test]` fns across the four contract test files; `require-behavioral-contract-pass` green on the self-host run |
-| P2 | `apps/cli` | `write_report()` passes active `cli_format`; evaluate `resolve_pagination()` clamps | **DONE** — `write_report(.., cli_format, ..)` threaded through all seven call sites; `run_check_command` clamps `--limit` to `max_page_size`, honors `bypass_for_sarif`/`bypass_on_file_output`, resolves pagination post-report, prints `WARN` lines (clamp / page-beyond / bypass) to stderr, and applies the resolved state onto `report.pagination` |
-| P2 | `docs/test-plan` | `base_hull` accepts `p4_shipped` and `self_host_repo` | **DONE** — enum extended to the seven hulls actually used by the scenario catalogue |
+* **L0 short-circuits `--no-fail-fast` (`apps/cli/cli.wiring.rs`):** `prepare()` runs `verify_l0_hard_locks` + `verify_l0_lockfiles` and exits via `prep_die` before `execute_check_full` starts. Precedence `7 > 6 > 3 > 2 > 1 > 5 > 4 > 0` (`§9.3`) never runs L1–L2 when L0 trips.
+* **Symlink, hardlink, and case-collision checks missing from binary (`ARCH §0.3`, `§5.1`):** Only `justfile` (`bootstrap-verify`) checks these. Neither `rule-topology` nor `domains/pipeline` inspects `gix` tree/index for case collisions, symlinks, or hardlinks—`lasagna check` misses them completely.
+* **L2 vs L3 stage split backwards (`plugins/rule-dag-purity/lib.rs`):** `RuleDagPurityPlugin` (`target_layer = L2`) runs `evaluate_purity`, executing L3 AST rules (`CORE_IMPURE_CALL`, `IO_IN_LOOP_DETECTED`, `EXPORT_ALIASING_FORBIDDEN`, `CONTRACT_FUNCTION_BODY`, etc.) inside **L2**. L2 fails and skips L3, breaking `layer_health` (`ARCH §6.1`).
+* **Sandbox timeout leaves orphan process trees (`domains/sandbox/adapters/stdio_sandbox.rs`):** Uses `self.child.kill()` without `setpgid` / `-pgid` or Windows Job Objects (`ARCH §0.4`, `§7.3`). Child spawns survive `SIGKILL`.
+* **External plugins never wired & wrong binary path (`cli.wiring.rs`):**
+  * `mounted_hooks` ignores `cfg.plugins.external_enabled` (external `RulePlugin` / `LifecyclePlugin` never run).
+  * `run_external_command` looks for `download_dir/<verb>` instead of `plugin_binary_path_from_entry` (`platform_binaries` + `EXE_SUFFIX`), and hardcodes `abi_version: "1.0.0"`.
+* **Microkernel law violated (`ARCH §7.1`):**
+  * `domains/pipeline/adapters/fs_workspace.rs` hardcodes `"sdd-5"`, `"contracts.plugin-abi"`, and `rust|typescript|go|python` instead of resolving dynamically via plugins.
+  * `cli.wiring.rs::assemble_snapshot` and `rule-topology::macro_root` ignore `topology.units.unit_roots` globs (e.g., `crates/*`, `packages/*`) and omit `packages`.
+* **Single-pass CST cursor violated (`ARCH §8.4`):** `fs_workspace.rs::parse_file` loops `QueryCursor::matches` 11 times per file instead of merging `.scm` blocks into one cursor pass.
+* **`ctx` runs without CST parsing (`cli.wiring.rs::run_ctx_command`):**
+  * Calls `reader.collect_modules` instead of the CST pool, leaving `captures`/`exports` empty—`--tier sigs` strips nothing / emits empty bodies.
+  * `packer.rs::module_signature_text` naively splits on `{` instead of using `signature_span`/`body_span` and never re-parses CST syntax parity (`ARCH §5.5`).
+  * `dom.or(app)` silently drops `--app` if `<dom>` is supplied; `--contracts-all` without `<dom>` hits the missing-target error in `run_ctx_command`.
+* **BPE token counts faked (`file_stage.rs`, `report_plan.rs`):** Both use `bytes_len / 4` instead of `tiktoken-rs` (`ARCH §1.2`, `§5.5`).
+* **Promote/Demote gaps (`lifecycle-sdd`, `domains/containment`):**
+  * `plan_promote_unit` never verifies target-phase AST rules, target test globs (`P4` `*.unit.*`), or `pragma.until <= target` expiries (`ARCH §5.4`, `§9.1`).
+  * `checkout_restore` (`gix_worktree.rs`) overwrites files from `anchor_sha` and quarantines dirty files, but leaves files **committed** between `anchor_sha` and `HEAD` behind on disk.
+  * `head_metadata` (`domains/containment/lib.rs`) always returns an empty git branch string.
+  * `scope_guard.rs::scope_allowed_roots` treats `ExecutionScope::Wave { target }` as a domain ID (`domains/P3`), breaking `sweep --scope wave:P3`. Root files (`Cargo.toml`, `lasagna.yaml`) bypass `unit_write_access` at L6.
+* **Telemetry & Report Sink drift (`platform/telemetry`, `domains/pipeline`):**
+  * `HygieneReport` leaves `token_warn_files`, `active_pragmas`, and `dirty_files_count` unpopulated in `build_check_report`.
+  * Dual exit-to-footer mapping: `report_plan.rs::footer_status_for_exit` conflicts with canonical `footer.rs::status_for_exit_code`.
+  * `audit_jsonl.rs::write_report_atomic` replaces oversized JSON/SARIF reports with a 4-field stub instead of truncating payloads (`ARCH §9.3`), and `render_screen_output("sarif")` bypasses `sarif.rs::render_sarif_2_1_0` (dropping `tool.driver.taxa`).
 
-Additional P3-compliance fix executed with the table (premise #13):
-`published_anchor` removed from `contracts/plugin-abi/manifest.yaml` (spec
-§3.1/§5.4/§9.1 — `None` until P4 promotion).
+---
 
-## 2. Codebase-wide comment removal (programmatic)
+### 3. Rule & Detector Misalignments
 
-All comments were stripped programmatically from the codebase
-(`scripts/strip_comments.py` under the working tree, kept out of the commit):
-Rust line/block/doc comments (state-machine strip that is string-, char-,
-raw-string- and lifetime-safe), plus `#` comments in TOML/YAML/justfile and
-`;` comments in the `.scm` grammars — while byte-preserving everything inside
-string literals.
+* **Rule-of-Three dead (`rule-topology/core/whitelist.rs`):** `rule_of_three_clones` reads root `cfg["current_phase"]`/`cfg["phase"]`, which `global_rule_config` never sets (phases are per-unit).
+* **Unimplemented `rule-topology` rules:** `PHANTOM_OWNERSHIP_CLAIM` (`zero-phantom-ownership`), `zero-baselined-debt`, `TOPOLOGY_SINGLE_FILE_DIR` (`strict-single-file-dir` min=2 check), and L1 `LEGACY_EXPANSION_FORBIDDEN` (`legacy_paths` addition check only runs at L6).
+* **Blind `DEAD_EXPORT` (`fs_workspace.rs`, `rust.scm`):** `RawImport.imported_symbols` is always `vec![]`; `rust.scm` `@exports` requires `body: (block)` so trait method declarations are invisible.
+* **Broken `contract diff` (`rule-dag-purity`):** `compute_contract_diff` is a raw byte diff—ignores `published_anchor == None` pre-ship branch mutability (`ARCH §5.4`). `diff_contracts` uses `env::current_dir()` instead of `snap.repo_root`.
+* **Precision bugs in `purity.rs`:**
+  * `cognitive_complexity` counts `flow_math` arithmetic (`+ - * / %`) module-wide instead of per-function branching complexity.
+  * `lossy_primitives` gates on `core/` (missing `contracts/` and `ports/` tested in `completeness.json`) and flags fields in `core/` that `rules.json` targets vs `ARCH §5.3` (`contracts/` + `ports/`).
+  * `test_state_guards` (`SHARED_MUTABLE_TEST_STATE`) only scans `LayerKind::Tests`, missing `static mut` in `contracts/`/`core/`.
+  * `silent_slop` only matches `return` / `pass`, missing empty `catch (e) {}` blocks (`SCN-RULE-SLOP-TP-TS-001`).
+  * `proxy_hop` fires on any single-call function without verifying forwarded parameter equivalence.
+* **Polyglot P2 stubs (`lang-typescript`, `lang-go`, `lang-python`):** Resolvers only handle `./`/`../` relative paths (no `tsconfig` paths, `go.mod` packages, `pyproject` roots, or cross-domain edge detection). `unused_dependency_gate` only exists in `lang-rust` via compiler stderr grep.
 
-**One deliberate exception:** lines carrying the `// lasagna-ignore: <rule>
-(reason: …, until: P<n>)` inline-pragma directive are functional ARCH §5.2
-waiver directives (the engine parses them into `InlinePragma` records that
-gate rule suppression), not prose. Stripping them would drop the waivers on
-21 over-cap files and fail the P3 self-host gate with exit 4
-(`ctx-bpe/token-budget`). They are the lasagna equivalent of `#[allow]`
-attributes and are retained; every other comment is gone.
+---
 
-## 3. Known gaps — verified real, NOT scheduled by the remediation table
+### 4. Test Plan & CI Contradictions
 
-Recorded for the next work order (audit items outside the executed table):
+* **Catalogue vs Spec paths:** Spec names `docs/examples/test-plan/` + `deslopify-harness.json`; repo uses `docs/test-plan/` + `harness.json`.
+* **Missing test harnesses (`ARCH §10.1–10.3`):** `apps/cli/tests/catalogue.smoke.rs` (`WorkspaceBuilder`), `--features deslopify-mutants` kill-switches, and `criterion` 10k/50k/100k LOC benchmarks do not exist.
+* **Internal catalogue conflicts:**
+  * `DIRTY_TREE_REQUIRES_FORCE`: `lifecycle.json` expects Exit `2`; `completeness.json` expects Exit `6`.
+  * `BASELINE_FROZEN_ERROR`: `pipeline.json` and `e2e` expect Exit `2`; `completeness.json` expects Exit `4`.
+  * `SCN-CLI-SARIF-BYPASS-TN-AG-005` asserts stderr `"--format sarif bypasses pagination"`; `footer.rs` emits `"--page/--limit ignored under --format sarif (full report emitted)"`.
+* **`justfile` drift:** `[windows] check` skips `bootstrap-verify`; `lint_py` `KERNEL_CODES` retains stale codes (`ZERO_LOC_FILE`, `BANNED_STEM`, `BANNED_PATTERN`, `OUT_OF_ALLOWLIST`).
 
-* `prepare()` L0 `prep_die` runs before `execute_check_full` — breaks
-  `--no-fail-fast` precedence (SCN-PIPE-PREC-TP-RS-001).
-* `FooterStatus` mapping conflict: `report_plan.rs::footer_status_for_exit`
-  vs `footer.rs::status_for_exit_code` (§9.3 makes the latter canonical).
-* Hollow `HygieneReport` fields; footer token estimate still `bytes / 4`
-  instead of tiktoken.
-* `parse_file` iterates one `QueryCursor::matches` per canonical query key
-  (11 passes) instead of one merged query (§8.4 single-pass cursor).
-* `RawImport.imported_symbols` still empty (P4 `zero-dead-exports` is blind
-  until then).
-* `rust.scm` `@exports` requires `body: (block)`, skipping trait signatures.
-* Detector gating drift: `COGNITIVE_COMPLEXITY` counts arithmetic,
-  `LOSSY_PRIMITIVE_TYPE` core-only + wrong primitive set, `SHARED_MUTABLE…`
-  tests-layer-only, `SILENT_SLOP` return-statement-only, `PROXY_HOP` lacks
-  parameter-forwarding equivalence.
-* `rule_of_three_clones` gates on a cfg key nothing sets; `freeze-baseline`
-  declared in the registry but unimplemented.
-* `--scope wave:<P>` allowed-roots empty; unowned root files skip write-rules.
-* promote: target-phase stages/globs unverified, `sync: None` drops harness
-  sync, `dry_run` hardcoded in the report; ssh signer writes temp keys +
-  bare `ssh-keygen`.
-* Sandbox has no Landlock/seccomp/Seatbelt/Job-Object OS containment.
-* Registry: `split_git_pin` accepts `@<sha>`, codegen `fs_write` guard too
-  broad, platform binary names ignored, offline fetch unreachable.
-* `ctx` uses the light reader instead of the CST pool; signature stripping is
-  naive `{`-split.
-* `audit_jsonl` replaces oversized reports with a 4-field stub.
-* Test-plan contradictions (DIRTY_TREE exit 2 vs 6; SARIF bypass string) and
-  `[windows] check` skipping `bootstrap-verify`.
-* Redundancy family: 4× `atomic_write`, 6× hex codecs, 10× `phase_rank`
-  parsers, 4× manifest walkers, 2× token counters, duplicate L4 stub
-  escalation, missing `petgraph`/`ignore`/`minijinja`.
+---
 
-## 4. Verification
+### 5. Redundancies & Unused Spec Crates
 
-* `cargo check --workspace --profile min-res` — clean; the only warning
-  introduced by this work (an unused parameter) was fixed, the remaining
-  warning set is byte-identical to the pre-work tree.
-* `cargo test --workspace --profile min-res -- --test-threads=1` — **65
-  passed / 0 failed across 46 test binaries**, including
-  `self_host_check_is_green` (the compiled `lasagna` binary checks this
-  repository itself: `EXIT 0 · Current Phases Nominal (0W, 240 baselined
-  debt)`), all 42 contract behavioral tests, and the 19 screen-parity
-  assertions.
-* Scenario catalogue lint (the `just test-plan-lint` script): 289 scenarios,
-  zero unknown rule ids, zero invalid hulls after the `base_hull` fix.
-* `dag-guard` + bootstrap checks (symlink/hardlink/`.gitkeep`/empty-file/case
-  collision/AGENTS fences/manifest phases/P0–P2 test ban/YAML anchors): all
-  pass on the final tree.
-* Comment stripping required re-pinning the two contract epochs (contract
-  source bytes are hashed into `abi_hash`): all 21 consumer manifests
-  re-pinned to the post-strip hashes (`contracts.kernel-ir@` `c441456f…`,
-  `contracts.plugin-abi@` `9bf6270a…`); `ABI_PIN_MISMATCH` cleared.
-* DAG law preserved: zero new cross-domain/plugin path dependencies; the
-  resolver now *emits* the evidence edges the `CROSS_DOMAIN_IMPORT`
-  guillotine needs, and the repo's own tree (all domain/plugin path deps are
-  contracts) stays green under it.
+* **`atomic_write` + Windows backoff:** Copy-pasted 4× (`file_stage.rs`, `gix_worktree.rs`, `fs_registry.rs`, `audit_jsonl.rs`).
+* **Hex formatters:** 6 separate implementations (`kernel_ir::hex_encode`, `screens.rs::hex_id`, `report_plan.rs::blake3_hex`, `planner.rs::hex32`, `dag.rs::hex`, `cli.wiring.rs::hex_trace`).
+* **`phase_rank` parsers:** Copy-pasted ~10× across `kernel_ir`, `pipeline`, `rule-dag-purity`, `lifecycle-sdd`, `ctx-bpe`, `screens.rs`, and all 4 `lang-*` crates.
+* **`cfg_section` lookup:** Duplicated in `ctx-bpe`, `rule-dag-purity`, and `rule-topology`.
+* **Snapshot/Config loading duplicated:** `apps/cli/cli.wiring.rs` re-implements YAML strictness, manifest loading, and file walking instead of delegating to `domains/pipeline` / `domains/plugin-registry`.
+* **Dual cache indexing (`platform/cache/adapters/fs_store.rs`):** Maintains separate `modules/` (`ModuleCacheKey`) and `content/` (`(DomainId, [u8; 32])`) stores; `get_module`/`put_module` are dead code relative to `ModuleCacheHook`.
+* **Spec crates absent from `Cargo.toml`:** `petgraph` (Tarjan SCC hand-rolled in `dag.rs`), `ignore` (manual `fs::read_dir` walkers in 5 crates), `minijinja` (`cmd-scaffolder` still `todo!()`).
+
+Continuing from 1–5:
+
+### 6. Enforcement Blind Spots (Configured in `lasagna.yaml` / `ARCH`, Unimplemented in Code)
+* **`sql_verb_table` parses SQL wrong (`plugins/rule-dag-purity/core/purity.rs`):** Grabs the 2nd whitespace token as the table name. `"SELECT id FROM orders"` resolves table = `"id"`; `"INSERT INTO orders"` resolves table = `"into"`; `"DELETE FROM orders"` resolves `"from"`. `CROSS_DOMAIN_TABLE_ACCESS` is blind to everything except `UPDATE <table>` and `CREATE/DROP`. No SQL alias resolution (`NoSqlAliasMasking`).
+* **Namespace locks & `forbidden_targets` missing (`ARCH §5.2–5.3`):** Only `owns_tables`/`reads_tables` is checked. `owns_cache_prefixes`, `owns_events`, `subscribes_events`, `owns_routes`, `owns_env`, `reject_phantom_claims`, and `namespaces.forbidden_targets` (e.g., `flow/` importing `adapters/fakes/*`) have zero detectors.
+* **Topology size, depth exemption & `AGENT.md` rules missing (`plugins/rule-topology/core/whitelist.rs`):**
+  * `flat_max_loc` (`500`), `dir_required_loc` (`800` / `RECOMMEND_DIR_LAYOUT`), `max_loc_per_unit` (`8000`), `file_limits.contract_max` (`8`), `file_limits.tests_max` (`20`), `barrel_policy: domain_root_only`, and `exemptions.codegen` (`contracts/*/gen/**` `bypass_depth`) are never evaluated.
+  * `AGENT.md` BPE caps (`600` / `300`), mandatory `## Negative Invariants` check, and `REDUNDANT_AGENT_SPEC` (forbidding `AGENT.md` on `contract`/`package`/`infra`) exist only in `justfile`, not in `rule-topology`.
+* **`FLOW_PURITY_LEAK` missing (`plugins/rule-dag-purity/core/purity.rs`):** `flow_math` captures exist in all 4 `.scm` grammars, but `purity.rs` only uses them inside `cognitive_complexity` / `error_erasure`—never enforces `FLOW_PURITY_LEAK` (arithmetic on non-literals or `Regex::new` in `flow/`).
+* **`TRANSPARENT_PRIMITIVE_ALIAS` missing (`ARCH §5.3`):** `type UserId = string;` in `contracts/` or `ports/` is never captured or flagged.
+* **Contract blast radius & diamond parity unimplemented (`ARCH §5.3`):** `contracts.default_max_dependents`, `consumer_driven` (`4`), `hub_and_spoke` (`require_additive_only`), `CONTRACT_BLAST_RADIUS_EXCEEDED`, and `DIAMOND_CONFLICT` (`enforce_consumer_parity`) are parsed into structs/reports but never block anything.
+* **`RequireReachabilityBfs` (`dag.rs`) is backwards (`ARCH §5.3`):** Does not seed `production_unit_kinds` (`app`, `frontend`, `contract`) or `extra_production_roots` (`legacy/**`) separately from `test_roots` (`*/tests/**`), so files reachable only from tests pass as live. Also lacks the P2–P3 `core/` exemption.
+* **`RequireDeterministicTests` missing (`ARCH §5.3`, `§10.1`):** Zero detection of `#[ignore]`, `test.skip`, `t.Skip`, `@pytest.mark.skip`, or `adapters/fakes/*` imports inside `*.integration.*` and `contracts/*/tests/**`.
+
+---
+
+### 7. Containment, Signing & Locking Defects
+* **Non-releasing lockfile (`domains/containment/adapters/gix_worktree.rs`):** `acquire_lock` uses `OpenOptions::create_new(true)` on `.lasagna/.lock` instead of OS-kernel `flock` / `LockFileEx` (`ARCH §0.4`, `§9.2`). Because `Cargo.toml` sets `panic = "abort"` in `min-res`, any crash or `SIGKILL` leaves `.lasagna/.lock` orphaned on disk, deadlocking future transitions (`LockBusy`).
+* **Auto-signing defeats approval separation (`gix_worktree.rs::verify_signature`):** When `--sig` is omitted, `sign_via_agent_then_verify` writes temp keys/payloads to `std::env::temp_dir()` and invokes `ssh-keygen -Y sign` against the ambient `ssh-agent`, then verifies its own signature. An autonomous agent running in a session with an unlocked `ssh-agent` can self-authorize `Signed` gates (`P1`/`P4`/`demote --cascade`). Also invokes bare `"ssh-keygen"` on Unix instead of system paths (`ARCH §9.2`).
+* **Promote pre-check bypasses L0 & L6 (`cli.wiring.rs::verify_unit_before_promote`):** Calls `execute_check_full` with `scope_hook = None` and `cache = None`, skipping L0 lock verification, L6 scope/write checks, and incremental cache during `promote`.
+* **Hardcoded containment strings ignoring config (`domains/containment`):** `guard_scope.rs` and `gix_worktree.rs` hardcode `<!-- lasagna:begin -->`, `<!-- lasagna:end -->`, `.lasagna/quarantine`, and `"manifest.json"` instead of reading `containment.sync.fence_*` and `containment.sweep.quarantine_dir`.
+
+---
+
+### 8. Sandbox & Registry Gaps
+* **Inverted `CommandPlugin` / `CodegenPlugin` capability check (`domains/sandbox/core/capability_guard.rs`):**
+  * `validate_hook_capabilities` treats `CommandPlugin => caps.exec.is_empty()` and `CodegenPlugin => caps.fs_write.is_empty()` as errors—meaning a pure-stdio `cmd-*` plugin with `exec: []` or a read-only/dry-run `codegen-*` plugin is **rejected** with `CapabilityDenied`.
+  * `RulePlugin` and `ContextPlugin` write/exec/net denial isn't enforced in the visible `match` arms if not explicitly guarded.
+* **Stdio protocol & env drift (`domains/sandbox/adapters/stdio_sandbox.rs`):**
+  * `finish()` never sends a JSON-RPC `shutdown` notification (`ARCH §7.3` step 6), never captures/bounds `stderr` (`Stdio::inherit()`), never injects W3C `traceparent` (`§7.3` step 5), and never resolves `bin_path` via `which`.
+* **Registry URI & Codegen glob drift (`domains/plugin-registry/core/uri_guard.rs`):**
+  * `split_git_pin` accepts `@<sha>`, violating `ARCH §7.3` (`#<40-char-sha>` only).
+  * `validate_entry_capabilities` allows `CodegenPlugin` to write anywhere under `contracts/` (including `contracts/*/tests/**` and `manifest.yaml`) instead of strictly `contracts/*/idl/**` / `contracts/*/gen/**` (`ARCH §7.4`).
+* **Dead binary resolver & missing fetcher (`domains/plugin-registry`):**
+  * `verify_locked_plugins` and `doctor_locked_plugins` call `plugin_binary_path(download_dir, id)`, ignoring `platform_binaries` target filenames even though `plugin_binary_path_from_entry` is defined right above them.
+  * `OfflineBlockedFetcher` is the only fetcher adapter—`fetch_locked_batch` has no real HTTPS/Git download implementation.
+
+---
+
+### 9. Cache, Lifecycle & Worktree Plumbing Drift
+* **Lifecycle cache & invalidation triggers unwired (`platform/cache`, `domains/pipeline`):**
+  * `FsCacheStore::{get_lifecycle, put_lifecycle}` exists, but `pipeline` and `lifecycle-sdd` never cache `LifecycleSchema` into `.lasagna/cache/lifecycle/` (`ARCH §6.3`).
+  * `platform.invalidation_triggers` (`lasagna.yaml`, `lasagna.lock`, `.lasagna/baseline.json`, `Cargo.lock`, etc.) are never hashed or checked by `platform/cache`.
+* **`REPO_MAP.md` dirtying in feature worktrees (`cli.wiring.rs`, `pipeline`):** `persist_pass_artifacts` writes `REPO_MAP.md` directly to repo root on every passing `lasagna check` regardless of branch/worktree (`ARCH §6.3` requires `.lasagna/cache/REPO_MAP.md` in non-main worktrees to prevent merge conflicts). `run_check_command` also passes `SyncHarnessesPlugin` unconditionally without honoring `--no-sync`, and ignores `--tokens` / `--frozen`.
+* **Monotonic tightening half-implemented (`plugins/lifecycle-sdd/core/schema.rs`):** `merge_sdd_5_schema` checks `quarantine.min_upstream_phase` monotonicity, but never rejects `phase_overrides` or `manifest.token_budget` relaxations on `approval`, `write_rules`, `rules`, or `per_file` (`CONFIG_RELAXATION_DENIED`, `ARCH §5.2`).
+* **Hardcoded `sdd-5` schema in Rust (`lifecycle-sdd/core/schema.rs`):** `sdd-5.json` only holds `["P0".."P4"]`; the entire phase matrix, rules, and globs are hardcoded in `canonical_phase()` in Rust, duplicating `lasagna.yaml#lifecycle.phase_overrides`.
+
+---
+
+### 10. Self-Hosting & Workspace Consistency Drift
+* **`platform/telemetry` tests at `P3`:** `platform/telemetry/Cargo.toml` compiles `tests/screen_parity.rs` while at `phase: P3`. Per `ARCH §5.1` / `§9.1`, only `contracts/*/tests/**` and `apps/**` smoke suites open at `P3`; `lasagna.yaml` only prevents `domains/*/tests/**|plugins/*/tests/**` (`no-premature-domain-tests`), letting `platform/*` slip through.
+* **`lasagna.yaml` vs `docs/examples/lasagna.yaml` & `ARCH`:**
+  * `lasagna.yaml` pins `pipeline.l4_l5_max_workers: "1"` (serializing L4/L5) instead of `"num_cpus/2"` (`ARCH §6.2`).
+  * `lasagna.yaml` sets `plugins.external_enabled: []` and omits `lang-typescript`/`lang-go`/`lang-python` config blocks (`stub_sentinels`, `token_multiplier`, `purity_banned_in_core`), leaving non-Rust stacks without language-specific purity defaults.
+* **Duplicate `fs_store` / `memory_store` cache API (`platform/cache`):** `ModuleCacheStore` (`get_module`/`put_module` keyed by `ModuleCacheKey`) and `ModuleCacheHook` (`cached_modules_batch`/`store_modules_batch` keyed by `(Option<DomainId>, [u8; 32])`) maintain parallel directories (`modules/` vs `content/`), with `get_module`/`put_module` dead in production.
+* **`fs_registry.rs` temp collision risk:** Uses `pid`-only `.tmp` naming instead of `pid + nanos` (`gix_worktree.rs`), risking temp-file races under parallel runs.
