@@ -59,6 +59,7 @@ pub trait WorktreePort: Send + Sync {
         unit_root: &Path,
     ) -> Result<(), ContainmentFault>;
     fn read_head_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault>;
+    fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault>;
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault>;
     fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault>;
     fn write_repo_map_atomic(&self, path: &Path, content: &str) -> Result<(), ContainmentFault>;

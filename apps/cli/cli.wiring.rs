@@ -385,6 +385,43 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
     for contract in contracts.values() {
         contract_bytes.extend_from_slice(&contract.abi_hash);
     }
+    let mut unmapped_files = Vec::new();
+    {
+        // UNMAPPED_FILE_ERROR (ARCH §9.3 Exit 1): every git-tracked file must
+        // live inside a unit or the root allowlist; anything else is unmapped.
+        let tracked = GixWorktreeAdapter::pub_tracked_files(root).unwrap_or_default();
+        let mut mapped: std::collections::BTreeSet<PathBuf> = units
+            .values()
+            .flat_map(|u| {
+                u.layers
+                    .values()
+                    .flatten()
+                    .chain(u.root_files.iter())
+                    .cloned()
+                    .chain([u.root_dir.join("manifest.yaml")])
+            })
+            .collect();
+        let allowlist = &cfg.topology.root_allowlist;
+        let hard_locks = &cfg.containment.hard_control_locks;
+        for rel in tracked {
+            let path_str = rel.to_string_lossy().replace('\\', "/");
+            let in_unit_root = macro_roots_of(cfg)
+                .iter()
+                .any(|root| path_str == *root || path_str.starts_with(&format!("{root}/")));
+            let whitelisted = allowlist
+                .iter()
+                .any(|g| plugin_abi::idl::hooks::glob_match(g, &path_str));
+            // Hard-control-lock globs (`.git/**`, `.lasagna/**`, …) are L0-owned
+            // governance surfaces, not source topology; L0 audits them directly.
+            let lock_owned = hard_locks
+                .iter()
+                .any(|g| plugin_abi::idl::hooks::glob_match(g, &path_str));
+            if !mapped.contains(&rel) && !in_unit_root && !whitelisted && !lock_owned {
+                unmapped_files.push(rel);
+            }
+        }
+        unmapped_files.sort();
+    }
     Ok(WorkspaceSnapshot {
         schema_version: cfg.schema_version,
         repo_root: root.to_path_buf(),
@@ -402,7 +439,7 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
         contracts,
         locked_presets,
         locked_plugins,
-        unmapped_files: Vec::new(),
+        unmapped_files,
     })
 }
 
@@ -436,8 +473,21 @@ fn prepare_for_check(root: &Path, fail_fast: bool) -> Result<(ResolvedGlobalConf
     }
 }
 fn prepare_inner(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot, Option<PrepFault>), PrepFault> {
-    let cfg = load_config(root).map_err(|err| PrepFault(EXIT_USAGE, err))?;
+    // L0 tamper check runs BEFORE parsing lasagna.yaml: a tampered control
+    // plane must surface Exit 6 (HARD_LOCK_TAMPER) rather than a parse-driven
+    // Exit 1, and nothing may be cached under .lasagna/ until L0 is clean.
     let scope_hook = ContainmentScopeHook;
+    let default_locks = [
+        ".git/**".to_string(),
+        ".lasagna/**".to_string(),
+        "lasagna.yaml".to_string(),
+        "lasagna.lock".to_string(),
+        "AGENTS.md".to_string(),
+    ];
+    let l0_probe = scope_hook
+        .verify_l0_hard_locks(root, &default_locks)
+        .map_err(|err| PrepFault(EXIT_FAULT, format!("L0 scope fault: {}", err.message)))?;
+    let cfg = load_config(root).map_err(|err| PrepFault(EXIT_USAGE, err))?;
     let l0 = scope_hook
         .verify_l0_hard_locks(root, &cfg.containment.hard_control_locks)
         .map_err(|err| PrepFault(EXIT_FAULT, format!("L0 scope fault: {}", err.message)))?;
@@ -448,9 +498,10 @@ fn prepare_inner(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot
     let has_error = |diags: &[kernel_ir::idl::telemetry::Diagnostic]| {
         diags.iter().any(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error)
     };
-    let l0_fault = if has_error(&l0) || has_error(&l0_files) {
-        let first = l0
+    let l0_fault = if has_error(&l0) || has_error(&l0_files) || has_error(&l0_probe) {
+        let first = l0_probe
             .iter()
+            .chain(l0.iter())
             .chain(l0_files.iter())
             .find(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error);
         let code = first.map(|d| d.exit_code).unwrap_or(EXIT_FAULT);
@@ -460,7 +511,11 @@ fn prepare_inner(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot
         None
     };
     let snap = assemble_snapshot(root, &cfg).map_err(|err| PrepFault(EXIT_USAGE, err))?;
-    persist_snapshot(root, &snap).map_err(|err| PrepFault(EXIT_FAULT, err))?;
+    // Snapshot cache persists only after L0 is clean: persisting a snapshot for a
+    // tampered tree would write .lasagna/** state that a failed L0 run must not touch.
+    if l0_fault.is_none() {
+        persist_snapshot(root, &snap).map_err(|err| PrepFault(EXIT_FAULT, err))?;
+    }
     Ok((cfg, snap, l0_fault))
 }
 
@@ -750,7 +805,7 @@ pub fn run_check_command(
                 .values()
                 .flat_map(|u| u.layers.values().flatten().chain(u.root_files.iter()).cloned())
                 .collect();
-            let scope_label = scope_label_of(&opts.scope);
+            let scope_label = scope_label(&opts.scope);
             if let Some(code) = write_report(
                 root,
                 &cfg,
@@ -1566,10 +1621,6 @@ pub fn run_sweep_command(
 }
 
 fn scope_label(scope: &ExecutionScope) -> String {
-    scope_label_of(scope)
-}
-
-fn scope_label_of(scope: &ExecutionScope) -> String {
     match scope {
         ExecutionScope::Global => "global".into(),
         ExecutionScope::Domain { target } => target.clone(),

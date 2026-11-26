@@ -478,6 +478,7 @@ name = "domain-sandbox"
 version = "0.1.0"
 dependencies = [
  "kernel-ir",
+ "libc",
  "plugin-abi",
  "serde",
  "serde_json",

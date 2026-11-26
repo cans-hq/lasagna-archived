@@ -238,6 +238,29 @@ fn macro_root(path: &str) -> Option<&str> {
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let topo = topology_of(cfg);
+    // UNMAPPED_FILE_ERROR (ARCH §9.3 Exit 1): tracked files outside every unit
+    // and the root allowlist fail L1 immediately (kernel-ir §workspace: "Immediate
+    // Layer 1 failure if non-empty"). Population lives in assemble_snapshot.
+    let unmapped: Vec<String> = cfg
+        .get("unmapped_files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    for rel in &unmapped {
+        diags.push(diagnostic(
+            "rule-topology/strict-single-file-dir",
+            "UNMAPPED_FILE_ERROR",
+            format!("tracked file {rel} is outside every unit root and the root allowlist"),
+            "move the file into a unit, a unit_root glob, or extend root_allowlist",
+            &std::path::PathBuf::from(rel),
+            None,
+        ));
+    }
     let root_allowlist: Vec<String> = topo
         .and_then(|t| t.get("root_allowlist"))
         .map(|v| str_list(Some(v)))

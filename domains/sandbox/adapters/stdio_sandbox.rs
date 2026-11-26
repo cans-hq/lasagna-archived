@@ -26,12 +26,43 @@ struct Session {
 }
 
 impl Session {
+    /// Kill the whole process group (child + grandchildren), then reap.
+    fn kill_tree(&mut self) {
+        #[cfg(unix)]
+        {
+            let pid = self.child.id() as i32;
+            unsafe {
+                // SIGKILL the group; ESRCH means the child already exited.
+                let _ = libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Session {
     fn spawn(bin_path: &Path, env_scrub: &[String]) -> Result<Self, SandboxFault> {
         let mut command = Command::new(bin_path);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        // Process-tree containment (ARCH §0.3 hostile/buggy plugin): the child
+        // starts in its own process group so a timeout SIGKILL reaches
+        // grandchildren too, not just the direct child.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setpgid(0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         let ambient: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
         for key in filter_scrubbed_env_keys(&ambient, env_scrub) {
             if let Ok(value) = std::env::var(&key) {
@@ -71,8 +102,7 @@ impl Session {
             Ok(Ok(line)) => line,
             Ok(Err(fault)) => return Err(fault),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                self.kill_tree();
                 return Err(SandboxFault::TimeoutKilled { timeout_ms });
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -104,8 +134,7 @@ impl Session {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                self.kill_tree();
                 return Err(SandboxFault::TimeoutKilled { timeout_ms });
             }
             std::thread::sleep(Duration::from_millis(5));

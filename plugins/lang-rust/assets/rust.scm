@@ -73,7 +73,17 @@
 
 ; @lasagna-query slop
 (return_expression [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)]) @slop
+; implicit tail-expression returns: `fn f() -> bool { true }`
+(function_item
+  return_type: (_) @ret_ty
+  body: (block
+    [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)] @tail_lit)) @slop
 (function_item name: (identifier) @fn parameters: (parameters) @params body: (block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
+; tail-expression call hops: `{ port.submit(id, qty) }` without a `;`
+(function_item
+  name: (identifier) @fn
+  parameters: (parameters) @params
+  body: (block (call_expression arguments: (arguments) @args) @call)) @slop
 
 
 ; @lasagna-query stems

@@ -135,16 +135,37 @@ fn unpinned_dependency_gate(
         return Vec::new();
     };
     let mut diags = Vec::new();
+    // Only dependency tables carry version pins: `name = "pkg"` inside
+    // [project] metadata is not a dependency and must not be flagged.
+    let mut in_dep_section = false;
     for line in text.lines() {
         let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let section = trimmed.trim_matches(|c| c == '[' || c == ']');
+            in_dep_section = matches!(
+                section,
+                "project.dependencies"
+                    | "project.optional-dependencies"
+                    | "tool.poetry.dependencies"
+                    | "dependencies"
+                    | "dev-dependencies"
+            );
+            continue;
+        }
+        if !in_dep_section {
+            continue;
+        }
         let Some((name, rest)) = trimmed.split_once('=') else { continue };
         let rest = rest.trim().trim_start_matches('[');
-        let Some(spec) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) else { continue };
+        let Some(spec) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) else {
+            continue;
+        };
         let floating = spec.is_empty()
             || spec == "*"
             || spec.starts_with('^')
             || spec.starts_with(">=")
-            || spec.starts_with('~');
+            || spec.starts_with('~')
+            || spec.starts_with('>');
         if !floating {
             continue;
         }

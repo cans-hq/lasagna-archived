@@ -1,12 +1,83 @@
 {
   "plugin": "rule-topology",
+  "schema_version": "1.0.0",
   "rules": [
-    "rule-topology/semantic-stem-evasion",
-    "rule-topology/freeze-baseline",
-    "rule-topology/rule-of-three-clones",
-    "rule-topology/zero-baselined-debt",
-    "rule-topology/max-pragmas-per-unit",
-    "rule-topology/zero-phantom-ownership",
-    "rule-topology/strict-single-file-dir"
+    {
+      "id": "rule-topology/semantic-stem-evasion",
+      "code": "SEMANTIC_STEM_EVASION",
+      "exit_code": 1,
+      "target": "**",
+      "gate": "always",
+      "hard": false,
+      "soft": true,
+      "per_module": true,
+      "non_suppressible": false
+    },
+    {
+      "id": "rule-topology/freeze-baseline",
+      "code": "BASELINE_RATCHET_VIOLATION",
+      "exit_code": 2,
+      "target": "**",
+      "gate": "always",
+      "hard": false,
+      "soft": false,
+      "per_module": false,
+      "non_suppressible": true
+    },
+    {
+      "id": "rule-topology/rule-of-three-clones",
+      "code": "RULE_OF_THREE_CLONE",
+      "exit_code": 3,
+      "target": "core/**",
+      "gate": "at_least:4",
+      "hard": false,
+      "soft": false,
+      "per_module": false,
+      "non_suppressible": false
+    },
+    {
+      "id": "rule-topology/zero-baselined-debt",
+      "code": "BASELINE_FROZEN_ERROR",
+      "exit_code": 2,
+      "target": "{unit_root}/**",
+      "gate": "at_least:4",
+      "hard": false,
+      "soft": false,
+      "per_module": false,
+      "non_suppressible": true
+    },
+    {
+      "id": "rule-topology/max-pragmas-per-unit",
+      "code": "MAX_PRAGMAS_PER_UNIT",
+      "exit_code": 4,
+      "target": "{unit_root}/**",
+      "gate": "at_least:4",
+      "hard": false,
+      "soft": false,
+      "per_module": false,
+      "non_suppressible": false
+    },
+    {
+      "id": "rule-topology/zero-phantom-ownership",
+      "code": "PHANTOM_OWNERSHIP_CLAIM",
+      "exit_code": 1,
+      "target": "**",
+      "gate": "at_least:3",
+      "hard": false,
+      "soft": false,
+      "per_module": false,
+      "non_suppressible": false
+    },
+    {
+      "id": "rule-topology/strict-single-file-dir",
+      "code": "TOPOLOGY_SINGLE_FILE_DIR",
+      "exit_code": 1,
+      "target": "**",
+      "gate": "always",
+      "hard": false,
+      "soft": false,
+      "per_module": true,
+      "non_suppressible": false
+    }
   ]
 }

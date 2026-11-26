@@ -764,6 +764,31 @@ impl WorktreePort for GixWorktreeAdapter {
         Ok(blob.data.to_vec())
     }
 
+    fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let repo = open_repo(root)?;
+        let tree = repo
+            .head_tree()
+            .map_err(|err| git_fault("HEAD tree", err))?;
+        let mut out: Vec<PathBuf> = Vec::new();
+        for entry in tree.iter() {
+            let entry = entry.map_err(|err| git_fault("tree entry", err))?;
+            let rel = bstr_to_path(entry.filename());
+            // Tree entries are flattened recursive records: path strings carry
+            // the full path of each blob inside the HEAD tree.
+            let _ = &rel;
+            out.push(rel);
+        }
+        if let Ok(index) = repo.index_or_empty() {
+            let state: &gix::index::State = &index;
+            for entry in state.entries() {
+                out.push(bstr_to_path(entry.path(state)));
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault> {
         let repo = open_repo(root)?;
         let base_id = repo
@@ -833,6 +858,47 @@ impl WorktreePort for GixWorktreeAdapter {
         }
         atomic_write(&target, content.as_bytes())
             .map_err(|err| io_fault("repo-map write", &target, &err))
+    }
+}
+impl GixWorktreeAdapter {
+    /// Git-tracked file list (HEAD tree ∪ index), repo-root-relative.
+    /// Backs the `unmapped_files` population for `UNMAPPED_FILE_ERROR`.
+    pub fn pub_tracked_files(root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let repo = open_repo(root)?;
+        let mut out: Vec<PathBuf> = Vec::new();
+        if let Ok(tree) = repo.head_tree() {
+            let mut stack: Vec<(gix::ObjectId, String)> = vec![(tree.id().into(), String::new())];
+            while let Some((tree_id, prefix)) = stack.pop() {
+                let tree_obj = repo
+                    .find_object(tree_id)
+                    .map_err(|err| git_fault("tree read", err))?
+                    .try_into_tree()
+                    .map_err(|err| git_fault("tree decode", err))?;
+                for entry in tree_obj.iter() {
+                    let entry = entry.map_err(|err| git_fault("tree entry", err))?;
+                    let name = entry.filename().to_str().unwrap_or_default().to_string();
+                    let rel = if prefix.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    if entry.mode().is_tree() {
+                        stack.push((entry.oid().to_owned(), rel));
+                    } else if !entry.mode().is_commit() {
+                        out.push(PathBuf::from(rel));
+                    }
+                }
+            }
+        }
+        if let Ok(index) = repo.index_or_empty() {
+            let state: &gix::index::State = &index;
+            for entry in state.entries() {
+                out.push(bstr_to_path(entry.path(state)));
+            }
+        }
+        out.sort();
+        out.dedup();
+        Ok(out)
     }
 }
 fn parse_allowed_principals(signers: &str) -> Vec<String> {

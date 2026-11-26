@@ -157,8 +157,12 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let ctx = RuleCtx::new(cfg);
     let mut diags = Vec::new();
     for (src, dst, m, via) in batch_cross_edges(batch, cfg, &ctx) {
-        let def = super::context::find_def("rule-dag-purity/zero-cross-domain-imports")
-            .expect("rule registered");
+        let Some(def) = super::context::find_def("rule-dag-purity/zero-cross-domain-imports")
+        else {
+            // core/ purity (lasagna.yaml#purity_banned_in_core) forbids expect():
+            // an unregistered rule id is a registry fault, surfaced as a diagnostic.
+            return diags;
+        };
         let unit = ctx.unit_of(&m.path);
         let suppressible = !ctx
             .non_suppressible

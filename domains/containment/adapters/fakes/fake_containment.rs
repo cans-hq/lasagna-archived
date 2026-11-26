@@ -161,6 +161,10 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(Vec::new())
     }
 
+    fn tracked_files(&self, _root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
+        Ok(Vec::new())
+    }
+
     fn diff_names(&self, _root: &Path, _base_ref: &str) -> Result<Vec<String>, ContainmentFault> {
         Ok(Vec::new())
     }

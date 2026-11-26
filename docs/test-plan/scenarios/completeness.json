@@ -8,7 +8,7 @@
    "title": "CROSS_DOMAIN_IMPORT TP completeness cell",
    "rule_id": "CROSS_DOMAIN_IMPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -57,7 +57,7 @@
    "title": "CROSS_DOMAIN_IMPORT TN completeness cell",
    "rule_id": "CROSS_DOMAIN_IMPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -104,7 +104,7 @@
    "title": "CROSS_DOMAIN_IMPORT FP_guard completeness cell",
    "rule_id": "CROSS_DOMAIN_IMPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -151,7 +151,7 @@
    "title": "CROSS_DOMAIN_IMPORT FN_evasion completeness cell",
    "rule_id": "CROSS_DOMAIN_IMPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -200,7 +200,7 @@
    "title": "DAG_CYCLE_DETECTED TP completeness cell",
    "rule_id": "DAG_CYCLE_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -249,7 +249,7 @@
    "title": "DAG_CYCLE_DETECTED TN completeness cell",
    "rule_id": "DAG_CYCLE_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -296,7 +296,7 @@
    "title": "DAG_CYCLE_DETECTED FP_guard completeness cell",
    "rule_id": "DAG_CYCLE_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -343,7 +343,7 @@
    "title": "DAG_CYCLE_DETECTED FN_evasion completeness cell",
    "rule_id": "DAG_CYCLE_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -392,7 +392,7 @@
    "title": "LEGACY_IMPORT_CONTAGION TP completeness cell",
    "rule_id": "LEGACY_IMPORT_CONTAGION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -441,7 +441,7 @@
    "title": "LEGACY_IMPORT_CONTAGION TN completeness cell",
    "rule_id": "LEGACY_IMPORT_CONTAGION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -488,7 +488,7 @@
    "title": "LEGACY_IMPORT_CONTAGION FP_guard completeness cell",
    "rule_id": "LEGACY_IMPORT_CONTAGION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -535,7 +535,7 @@
    "title": "LEGACY_IMPORT_CONTAGION FN_evasion completeness cell",
    "rule_id": "LEGACY_IMPORT_CONTAGION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -584,7 +584,7 @@
    "title": "PRE_SHIP_COMPAT_SHIM TP completeness cell",
    "rule_id": "PRE_SHIP_COMPAT_SHIM",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -633,7 +633,7 @@
    "title": "PRE_SHIP_COMPAT_SHIM TN completeness cell",
    "rule_id": "PRE_SHIP_COMPAT_SHIM",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -680,7 +680,7 @@
    "title": "PRE_SHIP_COMPAT_SHIM FP_guard completeness cell",
    "rule_id": "PRE_SHIP_COMPAT_SHIM",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -727,7 +727,7 @@
    "title": "PRE_SHIP_COMPAT_SHIM FN_evasion completeness cell",
    "rule_id": "PRE_SHIP_COMPAT_SHIM",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -776,7 +776,7 @@
    "title": "PRE_SHIP_WIRE_ALIAS TP completeness cell",
    "rule_id": "PRE_SHIP_WIRE_ALIAS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -825,7 +825,7 @@
    "title": "PRE_SHIP_WIRE_ALIAS TN completeness cell",
    "rule_id": "PRE_SHIP_WIRE_ALIAS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -872,7 +872,7 @@
    "title": "PRE_SHIP_WIRE_ALIAS FP_guard completeness cell",
    "rule_id": "PRE_SHIP_WIRE_ALIAS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -919,7 +919,7 @@
    "title": "PRE_SHIP_WIRE_ALIAS FN_evasion completeness cell",
    "rule_id": "PRE_SHIP_WIRE_ALIAS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -968,7 +968,7 @@
    "title": "SILENT_SLOP_DETECTED TP completeness cell",
    "rule_id": "SILENT_SLOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -1017,7 +1017,7 @@
    "title": "SILENT_SLOP_DETECTED TN completeness cell",
    "rule_id": "SILENT_SLOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L2",
@@ -1064,7 +1064,7 @@
    "title": "SILENT_SLOP_DETECTED FP_guard completeness cell",
    "rule_id": "SILENT_SLOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L2",
@@ -1111,7 +1111,7 @@
    "title": "SILENT_SLOP_DETECTED FN_evasion completeness cell",
    "rule_id": "SILENT_SLOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L2",
@@ -1160,7 +1160,7 @@
    "title": "PROXY_HOP_SLOP TP completeness cell",
    "rule_id": "PROXY_HOP_SLOP",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -1209,7 +1209,7 @@
    "title": "PROXY_HOP_SLOP TN completeness cell",
    "rule_id": "PROXY_HOP_SLOP",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L2",
@@ -1256,7 +1256,7 @@
    "title": "PROXY_HOP_SLOP FP_guard completeness cell",
    "rule_id": "PROXY_HOP_SLOP",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L2",
@@ -1303,7 +1303,7 @@
    "title": "PROXY_HOP_SLOP FN_evasion completeness cell",
    "rule_id": "PROXY_HOP_SLOP",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L2",
@@ -1352,7 +1352,7 @@
    "title": "EXPORT_ALIASING_FORBIDDEN TP completeness cell",
    "rule_id": "EXPORT_ALIASING_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -1401,7 +1401,7 @@
    "title": "EXPORT_ALIASING_FORBIDDEN TN completeness cell",
    "rule_id": "EXPORT_ALIASING_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -1448,7 +1448,7 @@
    "title": "EXPORT_ALIASING_FORBIDDEN FP_guard completeness cell",
    "rule_id": "EXPORT_ALIASING_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -1495,7 +1495,7 @@
    "title": "EXPORT_ALIASING_FORBIDDEN FN_evasion completeness cell",
    "rule_id": "EXPORT_ALIASING_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -1544,7 +1544,7 @@
    "title": "COGNITIVE_COMPLEXITY_EXCEEDED TP completeness cell",
    "rule_id": "COGNITIVE_COMPLEXITY_EXCEEDED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -1593,7 +1593,7 @@
    "title": "COGNITIVE_COMPLEXITY_EXCEEDED TN completeness cell",
    "rule_id": "COGNITIVE_COMPLEXITY_EXCEEDED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -1640,7 +1640,7 @@
    "title": "COGNITIVE_COMPLEXITY_EXCEEDED FP_guard completeness cell",
    "rule_id": "COGNITIVE_COMPLEXITY_EXCEEDED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -1687,7 +1687,7 @@
    "title": "COGNITIVE_COMPLEXITY_EXCEEDED FN_evasion completeness cell",
    "rule_id": "COGNITIVE_COMPLEXITY_EXCEEDED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -1736,7 +1736,7 @@
    "title": "ERROR_ERASURE TP completeness cell",
    "rule_id": "ERROR_ERASURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -1785,7 +1785,7 @@
    "title": "ERROR_ERASURE TN completeness cell",
    "rule_id": "ERROR_ERASURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -1832,7 +1832,7 @@
    "title": "ERROR_ERASURE FP_guard completeness cell",
    "rule_id": "ERROR_ERASURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -1879,7 +1879,7 @@
    "title": "ERROR_ERASURE FN_evasion completeness cell",
    "rule_id": "ERROR_ERASURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -1928,7 +1928,7 @@
    "title": "IO_IN_LOOP_DETECTED TP completeness cell",
    "rule_id": "IO_IN_LOOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -1977,7 +1977,7 @@
    "title": "IO_IN_LOOP_DETECTED TN completeness cell",
    "rule_id": "IO_IN_LOOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -2024,7 +2024,7 @@
    "title": "IO_IN_LOOP_DETECTED FP_guard completeness cell",
    "rule_id": "IO_IN_LOOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -2071,7 +2071,7 @@
    "title": "IO_IN_LOOP_DETECTED FN_evasion completeness cell",
    "rule_id": "IO_IN_LOOP_DETECTED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -2120,7 +2120,7 @@
    "title": "PREMATURE_TESTS TP completeness cell",
    "rule_id": "PREMATURE_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -2169,7 +2169,7 @@
    "title": "PREMATURE_TESTS TN completeness cell",
    "rule_id": "PREMATURE_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -2216,7 +2216,7 @@
    "title": "PREMATURE_TESTS FP_guard completeness cell",
    "rule_id": "PREMATURE_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -2263,7 +2263,7 @@
    "title": "PREMATURE_TESTS FN_evasion completeness cell",
    "rule_id": "PREMATURE_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -2312,7 +2312,7 @@
    "title": "PREMATURE_DOMAIN_TESTS TP completeness cell",
    "rule_id": "PREMATURE_DOMAIN_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -2361,7 +2361,7 @@
    "title": "PREMATURE_DOMAIN_TESTS TN completeness cell",
    "rule_id": "PREMATURE_DOMAIN_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -2408,7 +2408,7 @@
    "title": "PREMATURE_DOMAIN_TESTS FP_guard completeness cell",
    "rule_id": "PREMATURE_DOMAIN_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -2455,7 +2455,7 @@
    "title": "PREMATURE_DOMAIN_TESTS FN_evasion completeness cell",
    "rule_id": "PREMATURE_DOMAIN_TESTS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -2504,7 +2504,7 @@
    "title": "CORE_IMPURE_CALL TP completeness cell",
    "rule_id": "CORE_IMPURE_CALL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -2553,7 +2553,7 @@
    "title": "CORE_IMPURE_CALL TN completeness cell",
    "rule_id": "CORE_IMPURE_CALL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -2600,7 +2600,7 @@
    "title": "CORE_IMPURE_CALL FP_guard completeness cell",
    "rule_id": "CORE_IMPURE_CALL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -2647,7 +2647,7 @@
    "title": "CORE_IMPURE_CALL FN_evasion completeness cell",
    "rule_id": "CORE_IMPURE_CALL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -2696,7 +2696,7 @@
    "title": "CORE_IMPURE_SIGNATURE TP completeness cell",
    "rule_id": "CORE_IMPURE_SIGNATURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -2745,7 +2745,7 @@
    "title": "CORE_IMPURE_SIGNATURE TN completeness cell",
    "rule_id": "CORE_IMPURE_SIGNATURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -2792,7 +2792,7 @@
    "title": "CORE_IMPURE_SIGNATURE FP_guard completeness cell",
    "rule_id": "CORE_IMPURE_SIGNATURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -2839,7 +2839,7 @@
    "title": "CORE_IMPURE_SIGNATURE FN_evasion completeness cell",
    "rule_id": "CORE_IMPURE_SIGNATURE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -2888,7 +2888,7 @@
    "title": "PREMATURE_CACHING TP completeness cell",
    "rule_id": "PREMATURE_CACHING",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -2937,7 +2937,7 @@
    "title": "PREMATURE_CACHING TN completeness cell",
    "rule_id": "PREMATURE_CACHING",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -2984,7 +2984,7 @@
    "title": "PREMATURE_CACHING FP_guard completeness cell",
    "rule_id": "PREMATURE_CACHING",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -3031,7 +3031,7 @@
    "title": "PREMATURE_CACHING FN_evasion completeness cell",
    "rule_id": "PREMATURE_CACHING",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -3080,7 +3080,7 @@
    "title": "SILENT_RESILIENCE TP completeness cell",
    "rule_id": "SILENT_RESILIENCE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -3129,7 +3129,7 @@
    "title": "SILENT_RESILIENCE TN completeness cell",
    "rule_id": "SILENT_RESILIENCE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L2",
@@ -3176,7 +3176,7 @@
    "title": "SILENT_RESILIENCE FP_guard completeness cell",
    "rule_id": "SILENT_RESILIENCE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L2",
@@ -3223,7 +3223,7 @@
    "title": "SILENT_RESILIENCE FN_evasion completeness cell",
    "rule_id": "SILENT_RESILIENCE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L2",
@@ -3272,7 +3272,7 @@
    "title": "LOSSY_PRIMITIVE_TYPE TP completeness cell",
    "rule_id": "LOSSY_PRIMITIVE_TYPE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -3321,7 +3321,7 @@
    "title": "LOSSY_PRIMITIVE_TYPE TN completeness cell",
    "rule_id": "LOSSY_PRIMITIVE_TYPE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -3368,7 +3368,7 @@
    "title": "LOSSY_PRIMITIVE_TYPE FP_guard completeness cell",
    "rule_id": "LOSSY_PRIMITIVE_TYPE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -3415,7 +3415,7 @@
    "title": "LOSSY_PRIMITIVE_TYPE FN_evasion completeness cell",
    "rule_id": "LOSSY_PRIMITIVE_TYPE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -3464,7 +3464,7 @@
    "title": "IN_MEMORY_PORT_FORBIDDEN TP completeness cell",
    "rule_id": "IN_MEMORY_PORT_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -3513,7 +3513,7 @@
    "title": "IN_MEMORY_PORT_FORBIDDEN TN completeness cell",
    "rule_id": "IN_MEMORY_PORT_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -3560,7 +3560,7 @@
    "title": "IN_MEMORY_PORT_FORBIDDEN FP_guard completeness cell",
    "rule_id": "IN_MEMORY_PORT_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -3607,7 +3607,7 @@
    "title": "IN_MEMORY_PORT_FORBIDDEN FN_evasion completeness cell",
    "rule_id": "IN_MEMORY_PORT_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -3656,7 +3656,7 @@
    "title": "CROSS_DOMAIN_TABLE_ACCESS TP completeness cell",
    "rule_id": "CROSS_DOMAIN_TABLE_ACCESS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -3705,7 +3705,7 @@
    "title": "CROSS_DOMAIN_TABLE_ACCESS TN completeness cell",
    "rule_id": "CROSS_DOMAIN_TABLE_ACCESS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -3752,7 +3752,7 @@
    "title": "CROSS_DOMAIN_TABLE_ACCESS FP_guard completeness cell",
    "rule_id": "CROSS_DOMAIN_TABLE_ACCESS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -3799,7 +3799,7 @@
    "title": "CROSS_DOMAIN_TABLE_ACCESS FN_evasion completeness cell",
    "rule_id": "CROSS_DOMAIN_TABLE_ACCESS",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -3848,7 +3848,7 @@
    "title": "UNBOUNDED_IO TP completeness cell",
    "rule_id": "UNBOUNDED_IO",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -3897,7 +3897,7 @@
    "title": "UNBOUNDED_IO TN completeness cell",
    "rule_id": "UNBOUNDED_IO",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -3944,7 +3944,7 @@
    "title": "UNBOUNDED_IO FP_guard completeness cell",
    "rule_id": "UNBOUNDED_IO",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -3991,7 +3991,7 @@
    "title": "UNBOUNDED_IO FN_evasion completeness cell",
    "rule_id": "UNBOUNDED_IO",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -4040,7 +4040,7 @@
    "title": "UNBOUNDED_QUERY TP completeness cell",
    "rule_id": "UNBOUNDED_QUERY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -4089,7 +4089,7 @@
    "title": "UNBOUNDED_QUERY TN completeness cell",
    "rule_id": "UNBOUNDED_QUERY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -4136,7 +4136,7 @@
    "title": "UNBOUNDED_QUERY FP_guard completeness cell",
    "rule_id": "UNBOUNDED_QUERY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -4183,7 +4183,7 @@
    "title": "UNBOUNDED_QUERY FN_evasion completeness cell",
    "rule_id": "UNBOUNDED_QUERY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -4232,7 +4232,7 @@
    "title": "NON_IDEMPOTENT_MUTATION TP completeness cell",
    "rule_id": "NON_IDEMPOTENT_MUTATION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -4281,7 +4281,7 @@
    "title": "NON_IDEMPOTENT_MUTATION TN completeness cell",
    "rule_id": "NON_IDEMPOTENT_MUTATION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -4328,7 +4328,7 @@
    "title": "NON_IDEMPOTENT_MUTATION FP_guard completeness cell",
    "rule_id": "NON_IDEMPOTENT_MUTATION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -4375,7 +4375,7 @@
    "title": "NON_IDEMPOTENT_MUTATION FN_evasion completeness cell",
    "rule_id": "NON_IDEMPOTENT_MUTATION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -4424,7 +4424,7 @@
    "title": "HIGH_CARDINALITY_TELEMETRY TP completeness cell",
    "rule_id": "HIGH_CARDINALITY_TELEMETRY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -4473,7 +4473,7 @@
    "title": "HIGH_CARDINALITY_TELEMETRY TN completeness cell",
    "rule_id": "HIGH_CARDINALITY_TELEMETRY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -4520,7 +4520,7 @@
    "title": "HIGH_CARDINALITY_TELEMETRY FP_guard completeness cell",
    "rule_id": "HIGH_CARDINALITY_TELEMETRY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -4567,7 +4567,7 @@
    "title": "HIGH_CARDINALITY_TELEMETRY FN_evasion completeness cell",
    "rule_id": "HIGH_CARDINALITY_TELEMETRY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -4616,7 +4616,7 @@
    "title": "INSECURE_DEV_SHORTCUT TP completeness cell",
    "rule_id": "INSECURE_DEV_SHORTCUT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -4665,7 +4665,7 @@
    "title": "INSECURE_DEV_SHORTCUT TN completeness cell",
    "rule_id": "INSECURE_DEV_SHORTCUT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L2",
@@ -4712,7 +4712,7 @@
    "title": "INSECURE_DEV_SHORTCUT FP_guard completeness cell",
    "rule_id": "INSECURE_DEV_SHORTCUT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L2",
@@ -4759,7 +4759,7 @@
    "title": "INSECURE_DEV_SHORTCUT FN_evasion completeness cell",
    "rule_id": "INSECURE_DEV_SHORTCUT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L2",
@@ -4808,7 +4808,7 @@
    "title": "ZERO_STUBS_VIOLATED TP completeness cell",
    "rule_id": "ZERO_STUBS_VIOLATED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -4857,7 +4857,7 @@
    "title": "ZERO_STUBS_VIOLATED TN completeness cell",
    "rule_id": "ZERO_STUBS_VIOLATED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -4904,7 +4904,7 @@
    "title": "ZERO_STUBS_VIOLATED FP_guard completeness cell",
    "rule_id": "ZERO_STUBS_VIOLATED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -4951,7 +4951,7 @@
    "title": "ZERO_STUBS_VIOLATED FN_evasion completeness cell",
    "rule_id": "ZERO_STUBS_VIOLATED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -5000,7 +5000,7 @@
    "title": "DEBUG_NOISE TP completeness cell",
    "rule_id": "DEBUG_NOISE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -5049,7 +5049,7 @@
    "title": "DEBUG_NOISE TN completeness cell",
    "rule_id": "DEBUG_NOISE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L2",
@@ -5096,7 +5096,7 @@
    "title": "DEBUG_NOISE FP_guard completeness cell",
    "rule_id": "DEBUG_NOISE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L2",
@@ -5143,7 +5143,7 @@
    "title": "DEBUG_NOISE FN_evasion completeness cell",
    "rule_id": "DEBUG_NOISE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L2",
@@ -5192,7 +5192,7 @@
    "title": "SHARED_MUTABLE_TEST_STATE TP completeness cell",
    "rule_id": "SHARED_MUTABLE_TEST_STATE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -5241,7 +5241,7 @@
    "title": "SHARED_MUTABLE_TEST_STATE TN completeness cell",
    "rule_id": "SHARED_MUTABLE_TEST_STATE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -5288,7 +5288,7 @@
    "title": "SHARED_MUTABLE_TEST_STATE FP_guard completeness cell",
    "rule_id": "SHARED_MUTABLE_TEST_STATE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -5335,7 +5335,7 @@
    "title": "SHARED_MUTABLE_TEST_STATE FN_evasion completeness cell",
    "rule_id": "SHARED_MUTABLE_TEST_STATE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -5384,7 +5384,7 @@
    "title": "RESIDUAL_ZOMBIE_FILE TP completeness cell",
    "rule_id": "RESIDUAL_ZOMBIE_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L5",
@@ -5434,7 +5434,7 @@
    "title": "RESIDUAL_ZOMBIE_FILE TN completeness cell",
    "rule_id": "RESIDUAL_ZOMBIE_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L5",
@@ -5482,7 +5482,7 @@
    "title": "RESIDUAL_ZOMBIE_FILE FP_guard completeness cell",
    "rule_id": "RESIDUAL_ZOMBIE_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L5",
@@ -5530,7 +5530,7 @@
    "title": "RESIDUAL_ZOMBIE_FILE FN_evasion completeness cell",
    "rule_id": "RESIDUAL_ZOMBIE_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L5",
@@ -5580,7 +5580,7 @@
    "title": "DEAD_EXPORT TP completeness cell",
    "rule_id": "DEAD_EXPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -5630,7 +5630,7 @@
    "title": "DEAD_EXPORT TN completeness cell",
    "rule_id": "DEAD_EXPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -5678,7 +5678,7 @@
    "title": "DEAD_EXPORT FP_guard completeness cell",
    "rule_id": "DEAD_EXPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -5726,7 +5726,7 @@
    "title": "DEAD_EXPORT FN_evasion completeness cell",
    "rule_id": "DEAD_EXPORT",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -5776,7 +5776,7 @@
    "title": "UNUSED_DEPENDENCY TP completeness cell",
    "rule_id": "UNUSED_DEPENDENCY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L4",
@@ -5826,7 +5826,7 @@
    "title": "UNUSED_DEPENDENCY TN completeness cell",
    "rule_id": "UNUSED_DEPENDENCY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L4",
@@ -5874,7 +5874,7 @@
    "title": "UNUSED_DEPENDENCY FP_guard completeness cell",
    "rule_id": "UNUSED_DEPENDENCY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L4",
@@ -5922,7 +5922,7 @@
    "title": "UNUSED_DEPENDENCY FN_evasion completeness cell",
    "rule_id": "UNUSED_DEPENDENCY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L4",
@@ -5972,7 +5972,7 @@
    "title": "UNPINNED_DEPENDENCY_ERROR TP completeness cell",
    "rule_id": "UNPINNED_DEPENDENCY_ERROR",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L4",
@@ -6022,7 +6022,7 @@
    "title": "UNPINNED_DEPENDENCY_ERROR TN completeness cell",
    "rule_id": "UNPINNED_DEPENDENCY_ERROR",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L4",
@@ -6070,7 +6070,7 @@
    "title": "UNPINNED_DEPENDENCY_ERROR FP_guard completeness cell",
    "rule_id": "UNPINNED_DEPENDENCY_ERROR",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L4",
@@ -6118,7 +6118,7 @@
    "title": "UNPINNED_DEPENDENCY_ERROR FN_evasion completeness cell",
    "rule_id": "UNPINNED_DEPENDENCY_ERROR",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L4",
@@ -6168,7 +6168,7 @@
    "title": "STALE_FEATURE_FLAG TP completeness cell",
    "rule_id": "STALE_FEATURE_FLAG",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L4",
@@ -6218,7 +6218,7 @@
    "title": "STALE_FEATURE_FLAG TN completeness cell",
    "rule_id": "STALE_FEATURE_FLAG",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L4",
@@ -6266,7 +6266,7 @@
    "title": "STALE_FEATURE_FLAG FP_guard completeness cell",
    "rule_id": "STALE_FEATURE_FLAG",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L4",
@@ -6314,7 +6314,7 @@
    "title": "STALE_FEATURE_FLAG FN_evasion completeness cell",
    "rule_id": "STALE_FEATURE_FLAG",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L4",
@@ -6364,7 +6364,7 @@
    "title": "BEHAVIORAL_CONTRACT_FAILED TP completeness cell",
    "rule_id": "BEHAVIORAL_CONTRACT_FAILED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L5",
@@ -6413,7 +6413,7 @@
    "title": "BEHAVIORAL_CONTRACT_FAILED TN completeness cell",
    "rule_id": "BEHAVIORAL_CONTRACT_FAILED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L5",
@@ -6460,7 +6460,7 @@
    "title": "BEHAVIORAL_CONTRACT_FAILED FP_guard completeness cell",
    "rule_id": "BEHAVIORAL_CONTRACT_FAILED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L5",
@@ -6507,7 +6507,7 @@
    "title": "BEHAVIORAL_CONTRACT_FAILED FN_evasion completeness cell",
    "rule_id": "BEHAVIORAL_CONTRACT_FAILED",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L5",
@@ -6556,7 +6556,7 @@
    "title": "EXPAND_AND_CONTRACT_DDL TP completeness cell",
    "rule_id": "EXPAND_AND_CONTRACT_DDL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L4",
@@ -6606,7 +6606,7 @@
    "title": "EXPAND_AND_CONTRACT_DDL TN completeness cell",
    "rule_id": "EXPAND_AND_CONTRACT_DDL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L4",
@@ -6654,7 +6654,7 @@
    "title": "EXPAND_AND_CONTRACT_DDL FP_guard completeness cell",
    "rule_id": "EXPAND_AND_CONTRACT_DDL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L4",
@@ -6702,7 +6702,7 @@
    "title": "EXPAND_AND_CONTRACT_DDL FN_evasion completeness cell",
    "rule_id": "EXPAND_AND_CONTRACT_DDL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L4",
@@ -6752,7 +6752,7 @@
    "title": "CONTRACT_FUNCTION_BODY TP completeness cell",
    "rule_id": "CONTRACT_FUNCTION_BODY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -6801,7 +6801,7 @@
    "title": "CONTRACT_FUNCTION_BODY TN completeness cell",
    "rule_id": "CONTRACT_FUNCTION_BODY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -6848,7 +6848,7 @@
    "title": "CONTRACT_FUNCTION_BODY FP_guard completeness cell",
    "rule_id": "CONTRACT_FUNCTION_BODY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -6895,7 +6895,7 @@
    "title": "CONTRACT_FUNCTION_BODY FN_evasion completeness cell",
    "rule_id": "CONTRACT_FUNCTION_BODY",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -6944,7 +6944,7 @@
    "title": "CONTRACT_BRANCH_FORBIDDEN TP completeness cell",
    "rule_id": "CONTRACT_BRANCH_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -6993,7 +6993,7 @@
    "title": "CONTRACT_BRANCH_FORBIDDEN TN completeness cell",
    "rule_id": "CONTRACT_BRANCH_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -7040,7 +7040,7 @@
    "title": "CONTRACT_BRANCH_FORBIDDEN FP_guard completeness cell",
    "rule_id": "CONTRACT_BRANCH_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -7087,7 +7087,7 @@
    "title": "CONTRACT_BRANCH_FORBIDDEN FN_evasion completeness cell",
    "rule_id": "CONTRACT_BRANCH_FORBIDDEN",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -7136,7 +7136,7 @@
    "title": "UNTYPED_ESCAPE_HATCH TP completeness cell",
    "rule_id": "UNTYPED_ESCAPE_HATCH",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L1",
@@ -7185,7 +7185,7 @@
    "title": "UNTYPED_ESCAPE_HATCH TN completeness cell",
    "rule_id": "UNTYPED_ESCAPE_HATCH",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L1",
@@ -7232,7 +7232,7 @@
    "title": "UNTYPED_ESCAPE_HATCH FP_guard completeness cell",
    "rule_id": "UNTYPED_ESCAPE_HATCH",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L1",
@@ -7279,7 +7279,7 @@
    "title": "UNTYPED_ESCAPE_HATCH FN_evasion completeness cell",
    "rule_id": "UNTYPED_ESCAPE_HATCH",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L1",
@@ -7328,7 +7328,7 @@
    "title": "IMPL_FORBIDDEN_IN_P2 TP completeness cell",
    "rule_id": "IMPL_FORBIDDEN_IN_P2",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -7377,7 +7377,7 @@
    "title": "IMPL_FORBIDDEN_IN_P2 TN completeness cell",
    "rule_id": "IMPL_FORBIDDEN_IN_P2",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -7424,7 +7424,7 @@
    "title": "IMPL_FORBIDDEN_IN_P2 FP_guard completeness cell",
    "rule_id": "IMPL_FORBIDDEN_IN_P2",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -7471,7 +7471,7 @@
    "title": "IMPL_FORBIDDEN_IN_P2 FN_evasion completeness cell",
    "rule_id": "IMPL_FORBIDDEN_IN_P2",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -7520,7 +7520,7 @@
    "title": "STUB_WITHOUT_SENTINEL TP completeness cell",
    "rule_id": "STUB_WITHOUT_SENTINEL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -7569,7 +7569,7 @@
    "title": "STUB_WITHOUT_SENTINEL TN completeness cell",
    "rule_id": "STUB_WITHOUT_SENTINEL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L2",
@@ -7616,7 +7616,7 @@
    "title": "STUB_WITHOUT_SENTINEL FP_guard completeness cell",
    "rule_id": "STUB_WITHOUT_SENTINEL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L2",
@@ -7663,7 +7663,7 @@
    "title": "STUB_WITHOUT_SENTINEL FN_evasion completeness cell",
    "rule_id": "STUB_WITHOUT_SENTINEL",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L2",
@@ -7712,7 +7712,7 @@
    "title": "MAX_STUBS_PER_FILE TP completeness cell",
    "rule_id": "MAX_STUBS_PER_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -7761,7 +7761,7 @@
    "title": "MAX_STUBS_PER_FILE TN completeness cell",
    "rule_id": "MAX_STUBS_PER_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L2",
@@ -7808,7 +7808,7 @@
    "title": "MAX_STUBS_PER_FILE FP_guard completeness cell",
    "rule_id": "MAX_STUBS_PER_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L2",
@@ -7855,7 +7855,7 @@
    "title": "MAX_STUBS_PER_FILE FN_evasion completeness cell",
    "rule_id": "MAX_STUBS_PER_FILE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L2",
@@ -7904,7 +7904,7 @@
    "title": "SEMANTIC_STEM_EVASION TP completeness cell",
    "rule_id": "SEMANTIC_STEM_EVASION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L1",
@@ -7953,7 +7953,7 @@
    "title": "SEMANTIC_STEM_EVASION TN completeness cell",
    "rule_id": "SEMANTIC_STEM_EVASION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L1",
@@ -8000,7 +8000,7 @@
    "title": "SEMANTIC_STEM_EVASION FP_guard completeness cell",
    "rule_id": "SEMANTIC_STEM_EVASION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L1",
@@ -8047,7 +8047,7 @@
    "title": "SEMANTIC_STEM_EVASION FN_evasion completeness cell",
    "rule_id": "SEMANTIC_STEM_EVASION",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L1",
@@ -8096,7 +8096,7 @@
    "title": "RULE_OF_THREE_CLONE TP completeness cell",
    "rule_id": "RULE_OF_THREE_CLONE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -8156,7 +8156,7 @@
    "title": "RULE_OF_THREE_CLONE TN completeness cell",
    "rule_id": "RULE_OF_THREE_CLONE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -8214,7 +8214,7 @@
    "title": "RULE_OF_THREE_CLONE FP_guard completeness cell",
    "rule_id": "RULE_OF_THREE_CLONE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -8267,7 +8267,7 @@
    "title": "RULE_OF_THREE_CLONE FN_evasion completeness cell",
    "rule_id": "RULE_OF_THREE_CLONE",
    "spec_refs": [
-    "ARCH §5.3"
+    "ARCH \u00a75.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -8327,7 +8327,7 @@
    "title": "PRECEDENCE_RESOLUTION TP completeness cell",
    "rule_id": "PRECEDENCE_RESOLUTION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L6",
@@ -8371,7 +8371,7 @@
    "title": "PRECEDENCE_RESOLUTION TN completeness cell",
    "rule_id": "PRECEDENCE_RESOLUTION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L6",
@@ -8405,7 +8405,7 @@
    "title": "PRECEDENCE_RESOLUTION FP_guard completeness cell",
    "rule_id": "PRECEDENCE_RESOLUTION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L6",
@@ -8444,7 +8444,7 @@
    "title": "PRECEDENCE_RESOLUTION FN_evasion completeness cell",
    "rule_id": "PRECEDENCE_RESOLUTION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L6",
@@ -8483,7 +8483,7 @@
    "title": "BASELINE_RATCHET_VIOLATION TP completeness cell",
    "rule_id": "BASELINE_RATCHET_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L6",
@@ -8521,7 +8521,7 @@
    "title": "BASELINE_RATCHET_VIOLATION TN completeness cell",
    "rule_id": "BASELINE_RATCHET_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L6",
@@ -8553,7 +8553,7 @@
    "title": "BASELINE_RATCHET_VIOLATION FP_guard completeness cell",
    "rule_id": "BASELINE_RATCHET_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L6",
@@ -8591,7 +8591,7 @@
    "title": "BASELINE_RATCHET_VIOLATION FN_evasion completeness cell",
    "rule_id": "BASELINE_RATCHET_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L6",
@@ -8629,7 +8629,7 @@
    "title": "BASELINE_FROZEN_ERROR TP completeness cell",
    "rule_id": "BASELINE_FROZEN_ERROR",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L6",
@@ -8667,7 +8667,7 @@
    "title": "BASELINE_FROZEN_ERROR TN completeness cell",
    "rule_id": "BASELINE_FROZEN_ERROR",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L6",
@@ -8699,7 +8699,7 @@
    "title": "BASELINE_FROZEN_ERROR FP_guard completeness cell",
    "rule_id": "BASELINE_FROZEN_ERROR",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L6",
@@ -8734,7 +8734,7 @@
    "title": "BASELINE_FROZEN_ERROR FN_evasion completeness cell",
    "rule_id": "BASELINE_FROZEN_ERROR",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L6",
@@ -8772,7 +8772,7 @@
    "title": "ZERO_LOC_FILE_FORBIDDEN TP completeness cell",
    "rule_id": "ZERO_LOC_FILE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L1",
@@ -8812,7 +8812,7 @@
    "title": "ZERO_LOC_FILE_FORBIDDEN TN completeness cell",
    "rule_id": "ZERO_LOC_FILE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L1",
@@ -8852,7 +8852,7 @@
    "title": "ZERO_LOC_FILE_FORBIDDEN FP_guard completeness cell",
    "rule_id": "ZERO_LOC_FILE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L1",
@@ -8892,7 +8892,7 @@
    "title": "ZERO_LOC_FILE_FORBIDDEN FN_evasion completeness cell",
    "rule_id": "ZERO_LOC_FILE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L1",
@@ -8932,7 +8932,7 @@
    "title": "COMPILER_DELEGATE_FAULT TP completeness cell",
    "rule_id": "COMPILER_DELEGATE_FAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L4",
@@ -8958,7 +8958,7 @@
      },
      "expected": {
       "exit_code": 5,
-      "footer_status": "InternalFault",
+      "footer_status": "CompilerFault",
       "rules": [
        "COMPILER_DELEGATE_FAULT"
       ],
@@ -8972,7 +8972,7 @@
    "title": "COMPILER_DELEGATE_FAULT TN completeness cell",
    "rule_id": "COMPILER_DELEGATE_FAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L4",
@@ -9012,7 +9012,7 @@
    "title": "COMPILER_DELEGATE_FAULT FP_guard completeness cell",
    "rule_id": "COMPILER_DELEGATE_FAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L4",
@@ -9052,7 +9052,7 @@
    "title": "COMPILER_DELEGATE_FAULT FN_evasion completeness cell",
    "rule_id": "COMPILER_DELEGATE_FAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L4",
@@ -9092,7 +9092,7 @@
    "title": "GLOBAL_SCOPE_DEFAULT TP completeness cell",
    "rule_id": "GLOBAL_SCOPE_DEFAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "cli",
@@ -9124,7 +9124,7 @@
    "title": "GLOBAL_SCOPE_DEFAULT TN completeness cell",
    "rule_id": "GLOBAL_SCOPE_DEFAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "cli",
@@ -9158,7 +9158,7 @@
    "title": "GLOBAL_SCOPE_DEFAULT FP_guard completeness cell",
    "rule_id": "GLOBAL_SCOPE_DEFAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "cli",
@@ -9192,7 +9192,7 @@
    "title": "GLOBAL_SCOPE_DEFAULT FN_evasion completeness cell",
    "rule_id": "GLOBAL_SCOPE_DEFAULT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "cli",
@@ -9226,7 +9226,7 @@
    "title": "TARGET_REQUIRED TP completeness cell",
    "rule_id": "TARGET_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "cli",
@@ -9258,7 +9258,7 @@
    "title": "TARGET_REQUIRED TN completeness cell",
    "rule_id": "TARGET_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "cli",
@@ -9292,7 +9292,7 @@
    "title": "TARGET_REQUIRED FP_guard completeness cell",
    "rule_id": "TARGET_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "cli",
@@ -9324,7 +9324,7 @@
    "title": "TARGET_REQUIRED FN_evasion completeness cell",
    "rule_id": "TARGET_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "cli",
@@ -9358,7 +9358,7 @@
    "title": "OUT_OF_SCOPE_WRITE_FORBIDDEN TP completeness cell",
    "rule_id": "OUT_OF_SCOPE_WRITE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "cli",
@@ -9377,8 +9377,8 @@
       ]
      },
      "expected": {
-      "exit_code": 1,
-      "footer_status": "GateBlocked",
+      "exit_code": 6,
+      "footer_status": "ContainmentFault",
       "rules": [
        "OUT_OF_SCOPE_WRITE_FORBIDDEN"
       ],
@@ -9392,7 +9392,7 @@
    "title": "OUT_OF_SCOPE_WRITE_FORBIDDEN TN completeness cell",
    "rule_id": "OUT_OF_SCOPE_WRITE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "cli",
@@ -9426,7 +9426,7 @@
    "title": "OUT_OF_SCOPE_WRITE_FORBIDDEN FP_guard completeness cell",
    "rule_id": "OUT_OF_SCOPE_WRITE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "cli",
@@ -9460,7 +9460,7 @@
    "title": "OUT_OF_SCOPE_WRITE_FORBIDDEN FN_evasion completeness cell",
    "rule_id": "OUT_OF_SCOPE_WRITE_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "cli",
@@ -9494,7 +9494,7 @@
    "title": "SARIF_PAGINATION_BYPASS TP completeness cell",
    "rule_id": "SARIF_PAGINATION_BYPASS",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "cli",
@@ -9530,7 +9530,7 @@
    "title": "SARIF_PAGINATION_BYPASS TN completeness cell",
    "rule_id": "SARIF_PAGINATION_BYPASS",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "cli",
@@ -9564,7 +9564,7 @@
    "title": "SARIF_PAGINATION_BYPASS FP_guard completeness cell",
    "rule_id": "SARIF_PAGINATION_BYPASS",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "cli",
@@ -9600,7 +9600,7 @@
    "title": "SARIF_PAGINATION_BYPASS FN_evasion completeness cell",
    "rule_id": "SARIF_PAGINATION_BYPASS",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "cli",
@@ -9636,7 +9636,7 @@
    "title": "CTX_BODY_STRIP TP completeness cell",
    "rule_id": "CTX_BODY_STRIP",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "cli",
@@ -9671,7 +9671,7 @@
    "title": "CTX_BODY_STRIP TN completeness cell",
    "rule_id": "CTX_BODY_STRIP",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "cli",
@@ -9704,7 +9704,7 @@
    "title": "CTX_BODY_STRIP FP_guard completeness cell",
    "rule_id": "CTX_BODY_STRIP",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "cli",
@@ -9737,7 +9737,7 @@
    "title": "CTX_BODY_STRIP FN_evasion completeness cell",
    "rule_id": "CTX_BODY_STRIP",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "cli",
@@ -9771,7 +9771,7 @@
    "title": "SIGNATURE_REQUIRED TP completeness cell",
    "rule_id": "SIGNATURE_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "lifecycle",
@@ -9805,7 +9805,7 @@
    "title": "SIGNATURE_REQUIRED TN completeness cell",
    "rule_id": "SIGNATURE_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "lifecycle",
@@ -9840,7 +9840,7 @@
    "title": "SIGNATURE_REQUIRED FP_guard completeness cell",
    "rule_id": "SIGNATURE_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "lifecycle",
@@ -9874,7 +9874,7 @@
    "title": "SIGNATURE_REQUIRED FN_evasion completeness cell",
    "rule_id": "SIGNATURE_REQUIRED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "lifecycle",
@@ -9915,7 +9915,7 @@
    "title": "CONTAINMENT_VIOLATION TP completeness cell",
    "rule_id": "CONTAINMENT_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "containment",
@@ -9957,7 +9957,7 @@
    "title": "CONTAINMENT_VIOLATION TN completeness cell",
    "rule_id": "CONTAINMENT_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "containment",
@@ -10000,7 +10000,7 @@
    "title": "CONTAINMENT_VIOLATION FP_guard completeness cell",
    "rule_id": "CONTAINMENT_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "containment",
@@ -10034,7 +10034,7 @@
    "title": "CONTAINMENT_VIOLATION FN_evasion completeness cell",
    "rule_id": "CONTAINMENT_VIOLATION",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "containment",
@@ -10077,7 +10077,7 @@
    "title": "HARD_LOCK_TAMPER TP completeness cell",
    "rule_id": "HARD_LOCK_TAMPER",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L0",
@@ -10115,7 +10115,7 @@
    "title": "HARD_LOCK_TAMPER TN completeness cell",
    "rule_id": "HARD_LOCK_TAMPER",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L0",
@@ -10147,7 +10147,7 @@
    "title": "HARD_LOCK_TAMPER FP_guard completeness cell",
    "rule_id": "HARD_LOCK_TAMPER",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L0",
@@ -10185,7 +10185,7 @@
    "title": "HARD_LOCK_TAMPER FN_evasion completeness cell",
    "rule_id": "HARD_LOCK_TAMPER",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L0",
@@ -10223,7 +10223,7 @@
    "title": "PLUGIN_PROCESS_TIMEOUT TP completeness cell",
    "rule_id": "PLUGIN_PROCESS_TIMEOUT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "sandbox",
@@ -10266,7 +10266,7 @@
    "title": "PLUGIN_PROCESS_TIMEOUT TN completeness cell",
    "rule_id": "PLUGIN_PROCESS_TIMEOUT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "sandbox",
@@ -10299,7 +10299,7 @@
    "title": "PLUGIN_PROCESS_TIMEOUT FP_guard completeness cell",
    "rule_id": "PLUGIN_PROCESS_TIMEOUT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "sandbox",
@@ -10332,7 +10332,7 @@
    "title": "PLUGIN_PROCESS_TIMEOUT FN_evasion completeness cell",
    "rule_id": "PLUGIN_PROCESS_TIMEOUT",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "sandbox",
@@ -10375,7 +10375,7 @@
    "title": "LEGACY_EXPANSION_FORBIDDEN TP completeness cell",
    "rule_id": "LEGACY_EXPANSION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L1",
@@ -10413,7 +10413,7 @@
    "title": "LEGACY_EXPANSION_FORBIDDEN TN completeness cell",
    "rule_id": "LEGACY_EXPANSION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L1",
@@ -10451,7 +10451,7 @@
    "title": "LEGACY_EXPANSION_FORBIDDEN FP_guard completeness cell",
    "rule_id": "LEGACY_EXPANSION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L1",
@@ -10491,7 +10491,7 @@
    "title": "LEGACY_EXPANSION_FORBIDDEN FN_evasion completeness cell",
    "rule_id": "LEGACY_EXPANSION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L1",
@@ -10529,7 +10529,7 @@
    "title": "CASE_COLLISION_FORBIDDEN TP completeness cell",
    "rule_id": "CASE_COLLISION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L1",
@@ -10569,7 +10569,7 @@
    "title": "CASE_COLLISION_FORBIDDEN TN completeness cell",
    "rule_id": "CASE_COLLISION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L1",
@@ -10609,7 +10609,7 @@
    "title": "CASE_COLLISION_FORBIDDEN FP_guard completeness cell",
    "rule_id": "CASE_COLLISION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L1",
@@ -10649,7 +10649,7 @@
    "title": "CASE_COLLISION_FORBIDDEN FN_evasion completeness cell",
    "rule_id": "CASE_COLLISION_FORBIDDEN",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L1",
@@ -10689,7 +10689,7 @@
    "title": "SCOPE_MUTATION_ESCAPE TP completeness cell",
    "rule_id": "SCOPE_MUTATION_ESCAPE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L6",
@@ -10720,7 +10720,7 @@
      },
      "expected": {
       "exit_code": 6,
-      "footer_status": "ContainmentFault",
+      "footer_status": "ScopeViolation",
       "rules": [
        "SCOPE_MUTATION_ESCAPE"
       ],
@@ -10734,7 +10734,7 @@
    "title": "SCOPE_MUTATION_ESCAPE TN completeness cell",
    "rule_id": "SCOPE_MUTATION_ESCAPE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L6",
@@ -10774,7 +10774,7 @@
    "title": "SCOPE_MUTATION_ESCAPE FP_guard completeness cell",
    "rule_id": "SCOPE_MUTATION_ESCAPE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L6",
@@ -10814,7 +10814,7 @@
    "title": "SCOPE_MUTATION_ESCAPE FN_evasion completeness cell",
    "rule_id": "SCOPE_MUTATION_ESCAPE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L6",
@@ -10840,7 +10840,7 @@
      },
      "expected": {
       "exit_code": 6,
-      "footer_status": "ContainmentFault",
+      "footer_status": "ScopeViolation",
       "rules": [
        "SCOPE_MUTATION_ESCAPE"
       ],
@@ -10854,7 +10854,7 @@
    "title": "CONTRACT_DRIFT_DETECTED TP completeness cell",
    "rule_id": "CONTRACT_DRIFT_DETECTED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "L3",
@@ -10892,7 +10892,7 @@
    "title": "CONTRACT_DRIFT_DETECTED TN completeness cell",
    "rule_id": "CONTRACT_DRIFT_DETECTED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "L3",
@@ -10930,7 +10930,7 @@
    "title": "CONTRACT_DRIFT_DETECTED FP_guard completeness cell",
    "rule_id": "CONTRACT_DRIFT_DETECTED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "L3",
@@ -10968,7 +10968,7 @@
    "title": "CONTRACT_DRIFT_DETECTED FN_evasion completeness cell",
    "rule_id": "CONTRACT_DRIFT_DETECTED",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "L3",
@@ -11006,7 +11006,7 @@
    "title": "DIRTY_TREE_REQUIRES_FORCE TP completeness cell",
    "rule_id": "DIRTY_TREE_REQUIRES_FORCE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TP",
    "subsystem": "containment",
@@ -11048,7 +11048,7 @@
    "title": "DIRTY_TREE_REQUIRES_FORCE TN completeness cell",
    "rule_id": "DIRTY_TREE_REQUIRES_FORCE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "TN",
    "subsystem": "containment",
@@ -11084,7 +11084,7 @@
    "title": "DIRTY_TREE_REQUIRES_FORCE FP_guard completeness cell",
    "rule_id": "DIRTY_TREE_REQUIRES_FORCE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FP_guard",
    "subsystem": "containment",
@@ -11126,7 +11126,7 @@
    "title": "DIRTY_TREE_REQUIRES_FORCE FN_evasion completeness cell",
    "rule_id": "DIRTY_TREE_REQUIRES_FORCE",
    "spec_refs": [
-    "ARCH §4.0.3"
+    "ARCH \u00a74.0.3"
    ],
    "quadrant": "FN_evasion",
    "subsystem": "containment",
@@ -11169,7 +11169,7 @@
    "title": "Forged unsigned approval rejected at signed phase gate",
    "rule_id": "SIGNATURE_REQUIRED",
    "spec_refs": [
-    "ARCH §0.3"
+    "ARCH \u00a70.3"
    ],
    "quadrant": "TN",
    "subsystem": "lifecycle",
@@ -11211,7 +11211,7 @@
    "title": "Unchecked demotion wiping worktree files is blocked without --force",
    "rule_id": "CONTAINMENT_VIOLATION",
    "spec_refs": [
-    "ARCH §0.3"
+    "ARCH \u00a70.3"
    ],
    "quadrant": "TP",
    "subsystem": "containment",
@@ -11254,7 +11254,7 @@
    "title": "Locked contract cannot be hand-edited around the publish anchor",
    "rule_id": "HARD_LOCK_TAMPER",
    "spec_refs": [
-    "ARCH §0.3"
+    "ARCH \u00a70.3"
    ],
    "quadrant": "TN",
    "subsystem": "containment",
@@ -11294,7 +11294,7 @@
    "title": "Floating remote dependency refused by offline runtime",
    "rule_id": "CONTAINMENT_VIOLATION",
    "spec_refs": [
-    "ARCH §0.3"
+    "ARCH \u00a70.3"
    ],
    "quadrant": "TP",
    "subsystem": "cli",
@@ -11334,7 +11334,7 @@
    "title": "Silent slop inserted between honest commits is caught by the diff scan",
    "rule_id": "SILENT_SLOP_DETECTED",
    "spec_refs": [
-    "ARCH §0.3"
+    "ARCH \u00a70.3"
    ],
    "quadrant": "TP",
    "subsystem": "L2",
@@ -11375,7 +11375,7 @@
    "title": "lasagna self-host global check passes end to end",
    "rule_id": "PRECEDENCE_RESOLUTION",
    "spec_refs": [
-    "ARCH §10.3"
+    "ARCH \u00a710.3"
    ],
    "quadrant": "TN",
    "subsystem": "e2e",
@@ -11414,7 +11414,7 @@
    "title": "lasagna-mcp stdio server answers initialize handshake",
    "rule_id": "PLUGIN_PROCESS_TIMEOUT",
    "spec_refs": [
-    "ARCH §10.3"
+    "ARCH \u00a710.3"
    ],
    "quadrant": "TN",
    "subsystem": "e2e",
@@ -11454,7 +11454,7 @@
    "title": "Net-new baselined-rule violation fails the frozen ratchet end to end",
    "rule_id": "BASELINE_FROZEN_ERROR",
    "spec_refs": [
-    "ARCH §10.3"
+    "ARCH \u00a710.3"
    ],
    "quadrant": "TP",
    "subsystem": "e2e",

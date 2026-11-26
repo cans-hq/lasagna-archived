@@ -291,7 +291,14 @@ fn run_static_stages(
     health: &mut [LayerStatus; 7],
     all_diags: &mut Vec<Diagnostic>,
 ) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, Option<PipelineLayer>), PipelineError> {
+    // ARCH §6.1 stage order: L1/L2 run on the light pass first; the CST stage
+    // (which re-reads and parses every file) only runs once the cheap gates pass.
+    // This removes the double read+hash of every file and stops tree-sitter
+    // parsing from running before the fail-fast L1/L2 gates.
     let light = ports.reader.collect_modules(snap)?;
+    if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, baseline, &light, health, all_diags) {
+        return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
+    }
     let baseline_digest: Option<[u8; 32]> = Some(*blake3::hash(
         &serde_json::to_vec(baseline).unwrap_or_default(),
     ).as_bytes());
@@ -300,9 +307,6 @@ fn run_static_stages(
     } else {
         (light, None)
     };
-    if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, baseline, &modules, health, all_diags) {
-        return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
-    }
     let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
     health[3] = layer_status_from(&l3_diags);
     all_diags.extend(l3_diags);
@@ -360,6 +364,16 @@ pub fn execute_check_full(
     let empty_scope = BTreeSet::new();
     health[0] = layer_status_from(&all_diags);
     if opts.fail_fast && has_errors(&all_diags) {
+        let report = finish_report(started, opts, None, &empty_scope, None, &BTreeMap::new(), &Vec::new(), health, all_diags, None, None, None, Some(PipelineLayer::L0));
+        emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
+        return Ok(report);
+    }
+    // SCN-PIPE-PREC-TP-RS-001: a hard-lock tamper (Exit 6) skips L1-L6 even
+    // under --no-fail-fast; only the precedence ladder decides the final code.
+    let l0_tampered = all_diags
+        .iter()
+        .any(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error && d.exit_code >= 6);
+    if l0_tampered {
         let report = finish_report(started, opts, None, &empty_scope, None, &BTreeMap::new(), &Vec::new(), health, all_diags, None, None, None, Some(PipelineLayer::L0));
         emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
         return Ok(report);

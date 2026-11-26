@@ -206,11 +206,42 @@ fn stub_rules(
             }
         }
         "rule-dag-purity/stub-only-impl" => {
-            if is_stubbed_layer && m.has_impl_bodies && stub_count == 0 && layer == Some("core") {
+            // Smuggling guard: at P2 a core/ file with real bodies must be
+            // stub-only. A single todo!() used to hide unlimited real bodies
+            // (stub_count == 0 check only fired with zero stubs); now any file
+            // with impl bodies AND at least one non-stub body violates, and a
+            // mixed file (stubs + real bodies) is flagged per real body count.
+            let export_hits = qid_hits(m, &["exports"]);
+            let real_bodies = export_hits
+                .iter()
+                .filter(|h| h.metadata.contains_key("body"))
+                .count();
+            let bodies_without_stub = export_hits
+                .iter()
+                .filter(|h| {
+                    h.metadata
+                        .get("body")
+                        .map(|b| !STUB_MARKERS.iter().any(|m| b.contains(m)))
+                        .unwrap_or(false)
+                })
+                .count();
+            if is_stubbed_layer
+                && layer == Some("core")
+                && (m.has_impl_bodies && stub_count == 0 && real_bodies > 0
+                    || real_bodies > 0 && bodies_without_stub > 0 && stub_count > 0)
+            {
+                let detail = if stub_count > 0 {
+                    format!(
+                        "{} real implementation bodies coexist with {} stub(s) in core/ during P2",
+                        bodies_without_stub, stub_count
+                    )
+                } else {
+                    "real implementation bodies in core/ during P2".to_string()
+                };
                 diags.push(emit_with_code(
                     def,
                     "IMPL_FORBIDDEN_IN_P2".into(),
-                    "real implementation bodies in core/ during P2".into(),
+                    detail,
                     "replace with stub-only todo!() until the unit promotes to P3",
                     kernel_ir::idl::telemetry::Severity::Error,
                     &m.path,
@@ -273,6 +304,25 @@ fn silent_slop(
     for h in qid_hits(m, &["slop"]) {
         let text = hit_text(h);
         let trimmed = text.trim();
+        // Tail-literal slop (implicit return of a literal) carries @tail_lit
+        // metadata from rust.scm: `pub fn charge() -> bool { true }`.
+        if h.metadata.contains_key("tail_lit") {
+            diags.push(emit_with_code(
+                def,
+                "SILENT_SLOP_DETECTED".into(),
+                format!("implicit literal return: {}", snippet_of(trimmed)),
+                "compute the value from inputs or return an explicit error",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                Some(h.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                h.symbol.clone(),
+                Some(snippet_of(trimmed)),
+            ));
+            continue;
+        }
         if h.metadata.contains_key("args") {
             continue;
         }
@@ -537,9 +587,30 @@ fn error_erasure(
     phase: Option<&str>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    for h in qid_hits(m, &["slop", "flow_math"]) {
+    for h in qid_hits(m, &["slop", "flow_math", "purity"]) {
         let text = hit_text(h);
-        if text.contains(".ok()") || text.contains("let _ =") {
+        // `let _ = …` and `let _name = fallible()` both erase the Result:
+        // the underscore binding (exact or leading-underscore name) discards
+        // the error channel of an obvious fallible call.
+        let fallible = text.contains("read_to_string")
+            || text.contains("read_to_end")
+            || text.contains("write_all")
+            || text.contains(".send(")
+            || text.contains("fs::")
+            || text.contains(".remove_file(")
+            || text.contains(".create(")
+            || text.contains(".open(")
+            || text.contains(".try_wait(");
+        let erased_underscore = text.contains("let _ =") && fallible;
+        let erased_named = text.contains("let _")
+            && text.contains(" = ")
+            && fallible
+            && text
+                .split_once("let ")
+                .and_then(|(_, rest)| rest.split_once(" ="))
+                .map(|(name, _)| name.trim_start_matches("mut ").trim().starts_with('_'))
+                .unwrap_or(false);
+        if text.contains(".ok()") || erased_underscore || erased_named {
             diags.push(emit_with_code(
                 def,
                 "ERROR_ERASURE".into(),
@@ -729,10 +800,13 @@ fn export_aliasing(
     phase: Option<&str>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    for h in qid_hits(m, &["exports"]) {
+    // `pub use a::b as c` re-exports arrive via the imports query (rust.scm
+    // captures use_declaration under imports); aliasing hides the canonical
+    // name from ABI pin audits (SCN-CMP-FNEVASION-EXPORT_ALIASING family).
+    for h in qid_hits(m, &["exports", "imports"]) {
         let text = hit_text(h);
-        let aliased_import = h.query_id == "imports" && text.trim_start().starts_with("pub use");
-        if text.contains(" as ") || aliased_import {
+        let aliased = text.trim_start().starts_with("pub use") && text.contains(" as ");
+        if aliased {
             diags.push(emit_with_code(
                 def,
                 "EXPORT_ALIASING_FORBIDDEN".into(),
@@ -1303,13 +1377,21 @@ fn bounded_io(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["purity"]) {
         let text = call_text(h);
-        let receiver_chain = text
-            .split(".read_to_end")
-            .next()
-            .map(|recv| recv.contains('.') || recv.contains('('))
-            .unwrap_or(false);
-        let unbounded = if text.contains("read_to_end(") && receiver_chain && !text.contains(".take(") {
-            Some("read_to_end without a take() bound")
+        // The bound must be visible AT the read site: a detached
+        // `let mut limited = stream.take(N); limited.read_to_end(..)`
+        // hides the bound from the call expression (SCN-CMP-FNEVASION-UNBOUNDED_IO-RS),
+        // while `stream.take(4096).read_to_end(..)` carries it inline (TN).
+        let receiver_chain = text.split(".read_to_end").next().unwrap_or("");
+        let read_on_expression = receiver_chain.contains('.') || receiver_chain.contains('(');
+        let bounded_inline = receiver_chain.contains(".take(");
+        let unbounded = if text.contains("read_to_end(") && read_on_expression && !bounded_inline {
+            Some("read_to_end without an inline take() bound")
+        } else if text.contains(".read_to_end(")
+            && !read_on_expression
+            && !receiver_chain.trim().is_empty()
+            && text.contains("let mut")
+        {
+            Some("read_to_end on a detached reader (bound assigned earlier)")
         } else if text.contains(".recv()") && !text.contains("self.recv()") {
             Some("bare channel recv() without timeout")
         } else if text.contains(".accept()") {
