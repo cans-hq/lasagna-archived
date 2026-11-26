@@ -1,43 +1,34 @@
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: transition flows; split promote/demote waves at P4 approved_by: p3-boot-slice
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
 use kernel_ir::idl::audit::{
     ActorIdentity, ArtifactRef, AuditCategory, AuditEvent, AuditOutcome, RepoContext,
     TelemetrySink, TransitionAuditDetail, TransitionKind,
 };
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, PhaseId};
 use kernel_ir::idl::module_ir::DomainGraph;
-use kernel_ir::idl::workspace::{UnitId, UnitState, WorkspaceSnapshot};
+use kernel_ir::idl::workspace::{UnitId, UnitKind, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
     DemoteMode, DemoteOpts, DemotionPlan, LifecyclePlugin, PromoteOpts, RepoMapSummary,
     RepoMapUnitEntry, SyncPlugin, TransitionEvent, TransitionPlan,
 };
-
 use crate::core::quarantine::required_demote_approval;
 use crate::core::scope_guard::{build_sign_payload, has_signed_escalation, resolve_unit_contract_dir};
 use crate::flow::guard_scope::{ContainmentError, ContainmentPorts};
 use crate::ports::git_containment::WorktreePort;
-
 #[derive(Debug, Clone)]
 pub struct PromoteOutcome {
     pub plan: TransitionPlan,
     pub signer: Option<String>,
 }
-
 fn phase_rank(snap: &WorkspaceSnapshot, id: &PhaseId) -> Option<u32> {
     snap.lifecycle_schema.phases.iter().find(|p| &p.id == id).map(|p| p.rank)
 }
-
 fn phase_approval(snap: &WorkspaceSnapshot, id: &PhaseId) -> ApprovalPolicy {
     snap.lifecycle_schema.phases.iter().find(|p| &p.id == id)
         .map(|p| p.approval)
         .unwrap_or(ApprovalPolicy::Signed)
 }
-
-/// `true` when the target phase's `escalate_signed_if` triggers fire against
-/// the unit's dirty worktree paths (ARCH §9.3: signed-approval escalation).
-/// Phases without triggers, or unknown phases, never escalate.
 fn phase_escalates_signed(
     root: &Path,
     unit: &UnitState,
@@ -51,10 +42,9 @@ fn phase_escalates_signed(
     if spec.escalate_signed_if.is_empty() {
         return Ok(false);
     }
-    let dirty = ports.worktree.dirty_files(root)?;
+    let dirty = ports.worktree.dirty_state(root)?.dirty;
     Ok(has_signed_escalation(&spec.escalate_signed_if, &dirty, &unit.root_dir))
 }
-
 fn verify_sig_or_deny(
     root: &Path,
     sign_requested: bool,
@@ -76,7 +66,6 @@ fn verify_sig_or_deny(
         .verify_signature(&signers, sig_path, &payload)
         .map_err(|e| format!("{e:?}"))
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn execute_promote(
     root: &Path,
@@ -125,7 +114,6 @@ pub fn execute_promote(
     }
     Ok(PromoteOutcome { plan, signer })
 }
-
 fn plan_wave_promotions<'a>(
     target: &PhaseId,
     opts: &PromoteOpts,
@@ -150,7 +138,6 @@ fn plan_wave_promotions<'a>(
     }
     Ok(planned)
 }
-
 fn rollback_manifests(
     updates: &[(PathBuf, kernel_ir::idl::workspace::DomainManifest)],
     snap: &WorkspaceSnapshot,
@@ -164,7 +151,6 @@ fn rollback_manifests(
         .collect();
     Ok(ports.signer.write_manifests_batch(&rollback)?)
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn execute_promote_wave(
     root: &Path,
@@ -210,7 +196,6 @@ pub fn execute_promote_wave(
     }
     Ok(outcomes)
 }
-
 fn finish_wave_post_write(
     root: &Path, snap: &WorkspaceSnapshot, target: &PhaseId, planned: &[(&UnitState, TransitionPlan)],
     sha: &str, lifecycle: &dyn LifecyclePlugin, worktree: &dyn WorktreePort, sync: Option<&dyn SyncPlugin>,
@@ -227,7 +212,6 @@ fn finish_wave_post_write(
     }
     Ok(())
 }
-
 #[allow(clippy::too_many_arguments)]
 fn commit_promote_wave(
     root: &Path, lock_path: &Path, target: &PhaseId, planned: &[(&UnitState, TransitionPlan)],
@@ -253,7 +237,6 @@ fn commit_promote_wave(
     }
     Ok(())
 }
-
 #[allow(clippy::too_many_arguments)]
 fn commit_promote(
     root: &Path,
@@ -284,7 +267,6 @@ fn commit_promote(
     emit_transition_audit(telemetry, TransitionKind::Promote, unit, &plan.from_phase, &plan.to_phase, Vec::new(), None, None, None, false, None);
     Ok(())
 }
-
 #[allow(clippy::too_many_arguments)]
 fn finish_promote_post_write(
     root: &Path,
@@ -311,7 +293,6 @@ fn finish_promote_post_write(
         })
         .map_err(|e| ContainmentError::GitFault(e.message))
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn execute_demote(
     root: &Path,
@@ -369,7 +350,6 @@ pub fn execute_demote(
     );
     Ok(plan)
 }
-
 #[allow(clippy::too_many_arguments)]
 fn run_demote_locked(
     root: &Path,
@@ -384,7 +364,7 @@ fn run_demote_locked(
 ) -> Result<(TransitionKind, Option<[u8; 32]>, bool), ContainmentError> {
     let (kind, pre_hash, cascade) = match opts.mode {
         DemoteMode::Restore => {
-            let hash = execute_restore_checkout(root, unit, opts, plan, ports.worktree)?;
+            let hash = execute_restore_checkout(root, unit, opts, plan, snap, ports.worktree)?;
             (TransitionKind::DemoteRestore, hash, false)
         }
         DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade),
@@ -415,7 +395,6 @@ fn run_demote_locked(
     }
     Ok((kind, pre_hash, cascade))
 }
-
 fn sync_repo_harnesses(
     root: &Path,
     snap: &WorkspaceSnapshot,
@@ -442,12 +421,12 @@ fn sync_repo_harnesses(
     let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();
     Ok(worktree.sync_harnesses_batch(&updates)?)
 }
-
 fn execute_restore_checkout(
     root: &Path,
     unit: &UnitState,
     opts: &DemoteOpts,
     plan: &DemotionPlan,
+    snap: &WorkspaceSnapshot,
     worktree: &dyn WorktreePort,
 ) -> Result<Option<[u8; 32]>, ContainmentError> {
     if !opts.forced && !worktree.is_clean(root)? {
@@ -461,9 +440,26 @@ fn execute_restore_checkout(
     if let Some(contract_dir) = resolve_unit_contract_dir(unit) {
         worktree.checkout_restore(root, sha, &contract_dir)?;
     }
+    let owned_contract = format!("contracts.{}", unit.manifest.id.0);
+    for app in snap.units.values() {
+        let is_app = app
+            .manifest
+            .kind
+            .is_some_and(|kind| matches!(kind, UnitKind::App | UnitKind::Frontend));
+        if !is_app {
+            continue;
+        }
+        let mounts_demoted = app
+            .manifest
+            .depends_on
+            .iter()
+            .any(|pin| pin.contract_id.0 == owned_contract);
+        if mounts_demoted {
+            worktree.checkout_restore(root, sha, &app.root_dir)?;
+        }
+    }
     Ok(Some(hash))
 }
-
 #[allow(clippy::too_many_arguments)]
 fn emit_transition_audit(
     telemetry: Option<&dyn TelemetrySink>,

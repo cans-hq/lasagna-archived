@@ -12,8 +12,8 @@ owns:
   - compiled-lifecycle-cache
 depends_on:
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "14cebe70510eeff7552718210f34fde2c1a511f66b87bf929f94680106185c78"
+    pinned_abi_hash: "125da9e7dc6b582c2d0b72dbb57dbc4266257179e43665ad2d85d87c5a008f35"
 quarantined_fakes: {}
 phase_anchors:
   P0: "d2a167b4146eca57a2935cc5811b0a325416c8da"
-  P3: "13496185994271083d2fff43097489de43a95835"
+  P3: "548551393abe9a1ba09bfd9157d487e560e2455e"

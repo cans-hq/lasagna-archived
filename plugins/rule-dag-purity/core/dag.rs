@@ -1,23 +1,13 @@
-//! Batch-level DAG law evaluation for `rule-dag-purity` (P3).
-//!
-//! Pure module: everything derives from the `ParsedModule` batch and the
-//! serialized rule context (`cfg`). No fs/net/env/time, no panics.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: dag law suite; split cycle/import/diff at P4 approved_by: p3-boot-slice
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
-
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
 use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use serde_json::Value;
-
 use super::context::{raw_emit, RuleCtx};
-
-/// Tarjan SCC cycle detection over `DomainGraph` (no external deps: the
-/// explicit-edge graph is small — unit count, not file count).
 pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
     let index_of: BTreeMap<&str, usize> = graph
         .nodes
@@ -34,7 +24,6 @@ pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
             }
         }
     }
-    // Iterative Tarjan-style DFS with explicit stack (no recursion depth risk).
     let mut visited = vec![false; n];
     let mut on_stack = vec![false; n];
     let mut low = vec![usize::MAX; n];
@@ -44,7 +33,6 @@ pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
         if visited[start] {
             continue;
         }
-        // stack frames: (node, next-child-index)
         let mut stack: Vec<(usize, usize)> = Vec::new();
         let mut scc_stack: Vec<usize> = Vec::new();
         visited[start] = true;
@@ -92,93 +80,34 @@ pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
     }
     false
 }
-
-/// Crate-name → unit-id map for import resolution across the batch cfg.
-/// Domain crates are `domain-<x>` → `domain_<x>`; plugins `plugin-<x>` →
-/// `plugin_<x>`; contracts are the legal import surface.
-fn crate_units(ctx: &RuleCtx<'_>) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let add = |out: &mut BTreeMap<String, String>, unit: &str, kind: &str| {
-        let slug = unit.replace('-', "_");
-        match kind {
-            "domain" => {
-                out.insert(format!("domain_{}", slug), unit.to_string());
-            }
-            "plugin" => {
-                out.insert(format!("plugin_{}", slug), unit.to_string());
-            }
-            "app" => {
-                out.insert(format!("app_{}", slug), unit.to_string());
-            }
-            "platform" => {
-                out.insert(format!("platform_{}", slug), unit.to_string());
-            }
-            "contract" => {
-                out.insert(slug, unit.to_string());
-            }
-            _ => {}
-        }
-    };
-    for unit in ctx.units.values() {
-        add(&mut out, &unit.id, &unit.kind);
-    }
-    // Cover units not present in cfg via the macro-root convention.
-    for (crate_name, unit) in [
-        ("domain_pipeline", "pipeline"),
-        ("domain_containment", "containment"),
-        ("domain_plugin_registry", "plugin-registry"),
-        ("domain_sandbox", "sandbox"),
-        ("platform_cache", "cache"),
-        ("platform_telemetry", "telemetry"),
-        ("app_cli", "cli"),
-        ("app_mcp_server", "mcp-server"),
-    ] {
-        out.entry(crate_name.to_string()).or_insert_with(|| unit.to_string());
-    }
-    for unit in ["lang-rust", "lang-typescript", "lang-go", "lang-python", "lifecycle-sdd", "rule-topology", "rule-dag-purity", "ctx-bpe", "sync-harnesses", "cmd-scaffolder", "codegen-idl"] {
-        out.entry(format!("plugin_{}", unit.replace('-', "_")))
-            .or_insert_with(|| unit.to_string());
-    }
-    out
-}
-
-/// Resolved cross-unit import edges derived from raw import specifiers.
-/// Only same-family edges are illegal: domains/plugins importing other
-/// domains/plugins. Contracts (`kernel-ir`, `plugin-abi`) are the sanctioned
-/// import surface.
-fn batch_cross_edges<'a>(batch: &'a [ParsedModule], ctx: &RuleCtx<'_>) -> Vec<(String, String, &'a ParsedModule, String)> {
-    let crates = crate_units(ctx);
+fn batch_cross_edges<'a>(
+    batch: &'a [ParsedModule],
+    cfg: &Value,
+    ctx: &RuleCtx<'_>,
+) -> Vec<(String, String, &'a ParsedModule, String)> {
+    let edges = import_edges_from_cfg(cfg);
+    let mut by_path: BTreeMap<&Path, &ParsedModule> =
+        batch.iter().map(|m| (m.path.as_path(), m)).collect();
     let mut out = Vec::new();
-    for m in batch {
-        let Some((src_unit, src_kind)) = owning_unit_kind(ctx, &m.path) else { continue };
-        let src_family = matches!(src_kind, "domain" | "plugin");
-        if !src_family {
+    for edge in &edges {
+        let Some(dst_unit) = edge.dst_domain.as_ref().map(|d| d.0.clone()) else { continue };
+        let Some((src_unit, src_kind)) = owning_unit_kind(ctx, &edge.src_file) else { continue };
+        if !matches!(src_kind, "domain" | "plugin") {
             continue;
         }
-        for imp in &m.raw_imports {
-            let spec = imp.specifier.as_str();
-            let head = spec.split("::").next().unwrap_or(spec);
-            let head = head.trim();
-            if let Some(dst_unit) = crates.get(head) {
-                if dst_unit == &src_unit {
-                    continue;
-                }
-                // importing contracts is always legal
-                let dst_kind = ctx
-                    .units
-                    .get(dst_unit)
-                    .map(|u| u.kind.as_str())
-                    .unwrap_or("contract");
-                if dst_kind == "contract" {
-                    continue;
-                }
-                out.push((src_unit.clone(), dst_unit.clone(), m, imp.specifier.clone()));
-            }
+        if ctx.units.get(&dst_unit).map(|u| u.kind.as_str()) == Some("contract") {
+            continue;
         }
+        if dst_unit == src_unit {
+            continue;
+        }
+        let Some(module) = by_path.get(edge.src_file.as_path()) else { continue };
+        out.push((src_unit.clone(), dst_unit, *module, edge.dst_file.display().to_string()));
     }
+    out.sort_by(|a, b| (&a.0, &a.1, &a.2.path).cmp(&(&b.0, &b.1, &b.2.path)));
+    out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1 && a.2.path == b.2.path);
     out
 }
-
 fn owning_unit_kind(ctx: &RuleCtx<'_>, path: &Path) -> Option<(String, &'static str)> {
     let unit = ctx.unit_of(path)?;
     let kind: &'static str = match unit.kind.as_str() {
@@ -194,7 +123,6 @@ fn owning_unit_kind(ctx: &RuleCtx<'_>, path: &Path) -> Option<(String, &'static 
     };
     Some((unit.id, kind))
 }
-
 fn graph_from_cfg(cfg: &Value) -> Option<DomainGraph> {
     let g = cfg.get("graph")?;
     let nodes: Vec<kernel_ir::idl::workspace::DomainId> = g
@@ -225,7 +153,6 @@ fn graph_from_cfg(cfg: &Value) -> Option<DomainGraph> {
         .collect();
     Some(DomainGraph { nodes, edges })
 }
-
 fn import_edges_from_cfg(cfg: &Value) -> Vec<ImportEdge> {
     let mut out = Vec::new();
     if let Some(edges) = cfg.get("import_edges").and_then(Value::as_array) {
@@ -247,15 +174,18 @@ fn import_edges_from_cfg(cfg: &Value) -> Vec<ImportEdge> {
     }
     out
 }
-
-/// Graph synthesized from batch cross-import evidence when cfg carries none.
-fn synthesize_graph(batch: &[ParsedModule], ctx: &RuleCtx<'_>) -> DomainGraph {
+fn synthesize_graph(cfg: &Value, ctx: &RuleCtx<'_>) -> DomainGraph {
     let mut nodes: BTreeSet<String> = BTreeSet::new();
     let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
-    for (from, to, _, _) in batch_cross_edges(batch, ctx) {
-        nodes.insert(from.clone());
-        nodes.insert(to.clone());
-        edges.insert((from, to));
+    for edge in import_edges_from_cfg(cfg) {
+        let Some(dst) = edge.dst_domain.as_ref().map(|d| d.0.clone()) else { continue };
+        let Some((src_unit, _)) = owning_unit_kind(ctx, &edge.src_file) else { continue };
+        if src_unit == dst {
+            continue;
+        }
+        nodes.insert(src_unit.clone());
+        nodes.insert(dst.clone());
+        edges.insert((src_unit, dst));
     }
     DomainGraph {
         nodes: nodes.into_iter().map(kernel_ir::idl::workspace::DomainId).collect(),
@@ -269,18 +199,13 @@ fn synthesize_graph(batch: &[ParsedModule], ctx: &RuleCtx<'_>) -> DomainGraph {
             .collect(),
     }
 }
-
-/// Batch-level rule evaluation (graph laws + lifecycle posture).
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let ctx = RuleCtx::new(cfg);
     let mut diags = Vec::new();
-
-    // zero-cross-domain-imports
-    for (src, dst, m, spec) in batch_cross_edges(batch, &ctx) {
+    for (src, dst, m, via) in batch_cross_edges(batch, cfg, &ctx) {
         let def = super::context::find_def("rule-dag-purity/zero-cross-domain-imports")
             .expect("rule registered");
         let unit = ctx.unit_of(&m.path);
-        let phase = unit.as_ref().and_then(|u| u.phase.clone());
         let suppressible = !ctx
             .non_suppressible
             .iter()
@@ -293,16 +218,14 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             def.kebab,
             "CROSS_DOMAIN_IMPORT",
             def.exit,
-            format!("{} imports {} (unit `{}`)", src, spec, dst),
+            format!("unit `{src}` imports unit `{dst}` via `{via}`"),
             "domains/plugins may only import contracts/kernel-ir + contracts/plugin-abi",
             kernel_ir::idl::telemetry::Severity::Error,
             &m.path,
             m.domain.as_ref(),
         ));
     }
-
-    // dag-cycle-detected over cfg graph, else synthesized batch graph
-    let graph = graph_from_cfg(cfg).unwrap_or_else(|| synthesize_graph(batch, &ctx));
+    let graph = graph_from_cfg(cfg).unwrap_or_else(|| synthesize_graph(cfg, &ctx));
     if has_domain_cycles(&graph) {
         if let Some(def) = super::context::find_def("rule-dag-purity/dag-cycle-detected") {
             let file = batch
@@ -321,16 +244,17 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             ));
         }
     }
-
-    // no-legacy-imports: specifiers touching configured legacy_paths
     if let Some(legacy) = ctx.topology().and_then(|t| t.get("legacy_paths")).and_then(Value::as_array) {
         let legacy_globs: Vec<String> = legacy.iter().filter_map(Value::as_str).map(str::to_string).collect();
         if !legacy_globs.is_empty() {
             if let Some(def) = super::context::find_def("rule-dag-purity/no-legacy-imports") {
                 for m in batch {
+                    if !matches!(m.layer, Some(kernel_ir::idl::workspace::LayerKind::Flow) | Some(kernel_ir::idl::workspace::LayerKind::Core)) {
+                        continue;
+                    }
                     for imp in &m.raw_imports {
                         let spec = imp.specifier.as_str();
-                        if legacy_globs.iter().any(|g| spec.contains(g.trim_matches('*').trim_matches('/'))) && !spec.is_empty() {
+                        if !spec.is_empty() && legacy_globs.iter().any(|g| spec.contains(g.trim_matches('*').trim_matches('/'))) {
                             let hit = legacy_globs
                                 .iter()
                                 .find(|g| spec.contains(g.trim_matches('*').trim_matches('/')))
@@ -352,8 +276,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
     }
-
-    // require-behavioral-contract-pass (P3+): contract units must carry tests
     if let Some(def) = super::context::find_def("rule-dag-purity/require-behavioral-contract-pass") {
         for unit in ctx.units.values() {
             if unit.kind != "contract" {
@@ -380,8 +302,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
     }
-
-    // zero-dead-exports (P4): exports never imported anywhere in the batch
     if let Some(def) = super::context::find_def("rule-dag-purity/zero-dead-exports") {
         let mut imported: BTreeSet<String> = BTreeSet::new();
         for m in batch {
@@ -416,8 +336,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
     }
-
-    // require-reachability-bfs (P4): every module reachable from an entrypoint
     if let Some(def) = super::context::find_def("rule-dag-purity/require-reachability-bfs") {
         let edges = import_edges_from_cfg(cfg);
         if !edges.is_empty() {
@@ -460,11 +378,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
     }
-
     diags
 }
-
-/// Semantic contract diff + consumer blast radius (ContractDiffHook core).
 pub fn compute_contract_diff(
     base_ref: &str,
     target: Option<&str>,
@@ -480,7 +395,6 @@ pub fn compute_contract_diff(
         .map(|c| c.phase.clone())
         .unwrap_or_else(|| kernel_ir::idl::lifecycle::PhaseId("P1".to_string()));
     let trace: [u8; 16] = [0u8; 16];
-
     let blobs = match base_blobs {
         Ok(blobs) => blobs,
         Err(fault) => {
@@ -499,10 +413,7 @@ pub fn compute_contract_diff(
             return report;
         }
     };
-
     let mut report = empty_diff_report(trace, base_ref, &target_id, &target_phase, snap);
-
-    // live blobs come from the snapshot's contract unit files
     let contract_unit = snap
         .units
         .values()
@@ -510,7 +421,6 @@ pub fn compute_contract_diff(
     let live_files: Vec<std::path::PathBuf> = contract_unit
         .map(|u| u.layers.values().flatten().cloned().collect())
         .unwrap_or_default();
-
     let mut diffs = Vec::new();
     let old_hash_bytes = blake3_of(blobs.iter().flat_map(|(_, b)| b.iter().copied()));
     let new_hash_bytes = blake3_of(
@@ -521,13 +431,12 @@ pub fn compute_contract_diff(
     );
     report.old_abi_hash = hex(&old_hash_bytes);
     report.new_abi_hash = hex(&new_hash_bytes);
-
     let changed = old_hash_bytes != new_hash_bytes;
     if changed && !allow_contract_change {
         report.violations.push(raw_emit(
             "rule-dag-purity/contract-diff",
             "BREAKING_CONTRACT_DRIFT",
-            3,
+            2,
             format!("contract {} changed vs {} without allow_contract_change", target_id.0, base_ref),
             "re-pin the contract or pass allow_contract_change",
             kernel_ir::idl::telemetry::Severity::Error,
@@ -535,7 +444,6 @@ pub fn compute_contract_diff(
             None,
         ));
     }
-
     for (path, blob) in &blobs {
         let live = read_live_blob(snap, path);
         match live {
@@ -546,10 +454,9 @@ pub fn compute_contract_diff(
     }
     report.diffs = diffs;
     report.blast_count = report.consumers.len() as u32;
-    report.exit_code = if report.violations.is_empty() { 0 } else { 3 };
+    report.exit_code = if report.violations.is_empty() { 0 } else { 2 };
     report
 }
-
 fn empty_diff_report(
     trace: [u8; 16],
     base_ref: &str,
@@ -605,7 +512,6 @@ fn empty_diff_report(
         next_actions: Vec::new(),
     }
 }
-
 fn diff_entry(path: &std::path::Path, old: &[u8], new: &[u8]) -> kernel_ir::idl::reports::ContractDiffEntry {
     let mut diff_lines = Vec::new();
     for (i, o) in old.iter().enumerate() {
@@ -633,7 +539,6 @@ fn diff_entry(path: &std::path::Path, old: &[u8], new: &[u8]) -> kernel_ir::idl:
         note: "semantic AST diff (byte-level evidence at P3)".into(),
     }
 }
-
 fn removed_entry(path: &std::path::Path, old: &[u8]) -> kernel_ir::idl::reports::ContractDiffEntry {
     kernel_ir::idl::reports::ContractDiffEntry {
         status_tag: "REMOVED".into(),
@@ -646,7 +551,6 @@ fn removed_entry(path: &std::path::Path, old: &[u8]) -> kernel_ir::idl::reports:
         note: "file removed since base ref".into(),
     }
 }
-
 fn line_at(bytes: &[u8], idx: usize) -> String {
     let mut start = idx;
     while start > 0 && bytes[start - 1] != b'\n' {
@@ -658,20 +562,10 @@ fn line_at(bytes: &[u8], idx: usize) -> String {
     }
     String::from_utf8_lossy(&bytes[start..end]).into_owned()
 }
-
-/// Live blob lookup is data-driven: the snapshot carries contract content via
-/// `contracts.<id>.content_hash` — raw bytes are not in the IR, so the diff
-/// core consumes them through the injected `base_blobs` + unit layer paths.
 fn read_live_blob(_snap: &WorkspaceSnapshot, _path: &std::path::Path) -> Option<Vec<u8>> {
-    // The pure core cannot read the worktree; callers inject live bytes via
-    // base_blobs parity when they need byte-level diff. Absent injection, we
-    // hash the contract's declared content hash (report stays evidence-only).
     None
 }
-
 fn blake3_of(bytes: impl Iterator<Item = u8>) -> [u8; 32] {
-    // The rule core keeps zero deps; a stable FNV-1a-based 32-byte stand-in
-    // provides deterministic change detection (not a security hash).
     let mut state: u64 = 0xcbf29ce484222325;
     let mut out = [0u8; 32];
     for b in bytes {
@@ -688,7 +582,6 @@ fn blake3_of(bytes: impl Iterator<Item = u8>) -> [u8; 32] {
     }
     out
 }
-
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::new();
     for b in bytes {
@@ -696,4 +589,3 @@ fn hex(bytes: &[u8]) -> String {
     }
     out
 }
-

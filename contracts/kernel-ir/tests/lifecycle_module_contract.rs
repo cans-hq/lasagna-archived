@@ -1,8 +1,3 @@
-//! Behavioral contract suite for `kernel-ir` lifecycle + module IR surfaces.
-//!
-//! P3 gate: `contracts/*/tests/**` must pass with real serde roundtrips and
-//! schema-shape assertions — no fakes, no mocks, no `adapters/fakes/*`.
-
 use kernel_ir::idl::lifecycle::{
     ApprovalPolicy, CapabilitySpec, CiPhasePlan, ConfiguredRule, LifecycleSchema, MountPolicy,
     PhaseId, PhaseSpec, QuarantineSpec, RuleId, WriteAccess, WriteRule,
@@ -13,7 +8,6 @@ use kernel_ir::idl::module_ir::{
 };
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
 use serde_json::json;
-
 fn roundtrip<T>(value: &T) -> T
 where
     T: serde::Serialize + serde::de::DeserializeOwned,
@@ -24,7 +18,6 @@ where
     assert_eq!(bytes, bytes_again, "IR roundtrip must be byte-stable");
     back
 }
-
 fn phase_spec(id: &str, rank: u32) -> PhaseSpec {
     PhaseSpec {
         id: PhaseId(id.into()),
@@ -50,16 +43,12 @@ fn phase_spec(id: &str, rank: u32) -> PhaseSpec {
         },
     }
 }
-
 #[test]
 fn phase_id_orders_lexicographically_and_roundtrips() {
-    // PhaseId ordering is lexicographic String ordering (the wire contract);
-    // consumers needing numeric rank must use PhaseSpec.rank.
     assert!(PhaseId("P2".into()) < PhaseId("P3".into()));
     assert!(PhaseId("P10".into()) < PhaseId("P9".into()));
     roundtrip(&PhaseId("P3".into()));
 }
-
 #[test]
 fn lifecycle_schema_roundtrips_with_all_phases() {
     let schema = LifecycleSchema {
@@ -72,7 +61,6 @@ fn lifecycle_schema_roundtrips_with_all_phases() {
     assert_eq!(back.phases[1].rank, 2);
     assert_eq!(back.phases[2].quarantine.allow_fake_fallback, true);
 }
-
 #[test]
 fn phase_spec_rejects_unknown_fields() {
     let spec = phase_spec("P1", 1);
@@ -81,7 +69,6 @@ fn phase_spec_rejects_unknown_fields() {
     let err = serde_json::from_value::<PhaseSpec>(doc);
     assert!(err.is_err(), "deny_unknown_fields must reject unknown PhaseSpec keys");
 }
-
 #[test]
 fn quarantine_roundtrips_min_upstream_phase() {
     let q = QuarantineSpec { min_upstream_phase: Some(PhaseId("P3".into())), allow_fake_fallback: false };
@@ -89,7 +76,6 @@ fn quarantine_roundtrips_min_upstream_phase() {
     assert_eq!(back.min_upstream_phase, Some(PhaseId("P3".into())));
     assert!(!back.allow_fake_fallback);
 }
-
 #[test]
 fn capability_spec_roundtrips_default_deny_surface() {
     let caps = CapabilitySpec {
@@ -104,7 +90,6 @@ fn capability_spec_roundtrips_default_deny_surface() {
     let doc = serde_json::to_value(&caps).expect("serialize");
     assert!(doc.get("net").is_some(), "net flag must serialize (default-deny evidence)");
 }
-
 fn parsed_module(path: &str) -> ParsedModule {
     ParsedModule {
         path: path.into(),
@@ -148,7 +133,6 @@ fn parsed_module(path: &str) -> ParsedModule {
         .collect(),
     }
 }
-
 #[test]
 fn parsed_module_roundtrips_with_captures_and_pragmas() {
     let m = parsed_module("domains/pipeline/core/stage_plan.rs");
@@ -159,7 +143,6 @@ fn parsed_module_roundtrips_with_captures_and_pragmas() {
     assert!(back.captures.contains_key("purity"));
     assert_eq!(back.exports[0].kind, SymbolKind::Function);
 }
-
 #[test]
 fn import_edge_and_domain_graph_roundtrip() {
     let graph = DomainGraph {
@@ -172,7 +155,6 @@ fn import_edge_and_domain_graph_roundtrip() {
     };
     let back = roundtrip(&graph);
     assert_eq!(back.edges[0].via_files.len(), 1);
-
     let edge = ImportEdge {
         src_file: "domains/pipeline/core/stage_plan.rs".into(),
         dst_file: "contracts/kernel-ir/idl/telemetry.rs".into(),
@@ -181,7 +163,6 @@ fn import_edge_and_domain_graph_roundtrip() {
     };
     roundtrip(&edge);
 }
-
 #[test]
 fn module_cache_key_is_32_byte_stable_identity() {
     let key = ModuleCacheKey([9u8; 32]);

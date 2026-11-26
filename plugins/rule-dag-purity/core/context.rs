@@ -1,32 +1,18 @@
-//! Pure rule-evaluation context for `rule-dag-purity` (P3).
-//!
-//! Resolves the active rule schedule, per-unit phases, inline-pragma
-//! suppressions, and builds `Diagnostic`s. The cfg handed to
-//! `RulePlugin::evaluate` is consumed tolerantly: a bare params object
-//! (`{"max": 15}`), a full serialized `ResolvedGlobalConfig`, or an embedded
-//! `WorkspaceSnapshot` under `snapshot` all resolve. Zero fs/net/env/time and
-//! zero panicking APIs — core purity by construction (ARCH §5).
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: rule schedule engine; split ctx/glob/emit at P4 approved_by: p3-boot-slice
 use std::collections::BTreeMap;
 use std::path::Path;
-
 use kernel_ir::idl::module_ir::{AstCaptureHit, InlinePragma, LineColSpan, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
 use serde_json::Value;
-
 pub(crate) const PLUGIN_ID: &str = "rule-dag-purity";
 pub(crate) const PLUGIN_LAYER: PipelineLayer = PipelineLayer::L3;
-
-/// Exit codes per `docs/lasagna-cli.architecture.md` §9.3.
 pub(crate) const EXIT_MANIFEST: u8 = 1;
 pub(crate) const EXIT_CONTRACT: u8 = 2;
 pub(crate) const EXIT_PURITY: u8 = 3;
 pub(crate) const EXIT_SLOP: u8 = 4;
 pub(crate) const EXIT_ZOMBIE: u8 = 5;
 pub(crate) const EXIT_FAULT: u8 = 7;
-
 const DEFAULT_NON_SUPPRESSIBLE: [&str; 5] = [
     "NO_SILENT_SLOP",
     "DAG_CYCLE_DETECTED",
@@ -34,8 +20,6 @@ const DEFAULT_NON_SUPPRESSIBLE: [&str; 5] = [
     "ABI_PIN_MISMATCH",
     "CONTAINMENT_VIOLATION",
 ];
-
-/// Phase gate for a rule (rank of `P<n>`; `None` = phase unknown).
 #[derive(Clone, Copy)]
 pub(crate) enum Gate {
     Always,
@@ -43,29 +27,17 @@ pub(crate) enum Gate {
     AtLeast(u8),
     Exact(u8),
 }
-
-/// Static descriptor for one plugin rule.
 pub(crate) struct RuleDef {
-    /// Kebab rule id, e.g. `rule-dag-purity/no-silent-slop`.
     pub kebab: &'static str,
-    /// SCREAMING_SNAKE diagnostic code used as the message headline.
     pub code: &'static str,
-    /// §9.3 exit code family for violations of this rule.
     pub exit: u8,
-    /// Default target glob when the schedule carries none.
     pub target: &'static str,
-    /// Phase gate applied in addition to the schedule.
     pub gate: Gate,
-    /// Hard invariants ignore the schedule entirely (DAG law).
     pub hard: bool,
-    /// Soft invariants stay active when no schedule is provided at all.
     pub soft: bool,
-    /// Evaluated per module (false = batch-level, handled in `core::dag`).
     pub per_module: bool,
 }
-
 pub(crate) const STUBBED_LAYERS: &str = "core/**|adapters/**|routes/**|workers/**|wiring/**";
-
 macro_rules! rule {
     ($kebab:expr, $code:expr, $exit:expr, $target:expr, $gate:expr, $hard:expr, $soft:expr, $per:expr) => {
         RuleDef {
@@ -80,10 +52,8 @@ macro_rules! rule {
         }
     };
 }
-
 pub(crate) fn rule_defs() -> &'static [RuleDef] {
     &[
-        // Batch-level graph laws (evaluated in `core::dag`).
         rule!("rule-dag-purity/zero-cross-domain-imports", "CROSS_DOMAIN_IMPORT", EXIT_PURITY, "**", Gate::Always, false, true, false),
         rule!("rule-dag-purity/dag-cycle-detected", "DAG_CYCLE_DETECTED", EXIT_PURITY, "**", Gate::Always, true, true, false),
         rule!("rule-dag-purity/no-legacy-imports", "LEGACY_IMPORT_CONTAGION", EXIT_PURITY, "flow/**|core/**", Gate::Always, true, true, false),
@@ -93,7 +63,6 @@ pub(crate) fn rule_defs() -> &'static [RuleDef] {
         rule!("rule-dag-purity/require-pinned-dependencies", "UNPINNED_DEPENDENCY_ERROR", EXIT_MANIFEST, "**", Gate::AtLeast(4), false, false, false),
         rule!("rule-dag-purity/no-stale-feature-flags", "STALE_FEATURE_FLAG", EXIT_PURITY, "**", Gate::AtLeast(4), false, false, false),
         rule!("rule-dag-purity/require-behavioral-contract-pass", "BEHAVIORAL_CONTRACT_FAILED", EXIT_ZOMBIE, "**", Gate::AtLeast(3), false, false, false),
-        // Per-module rules (evaluated in `core::purity`).
         rule!("rule-dag-purity/no-pre-ship-compat-shims", "PRE_SHIP_COMPAT_SHIM", EXIT_CONTRACT, "**", Gate::Always, false, true, true),
         rule!("rule-dag-purity/no-wire-aliases", "PRE_SHIP_WIRE_ALIAS", EXIT_CONTRACT, "**", Gate::Always, false, true, true),
         rule!("rule-dag-purity/no-silent-slop", "SILENT_SLOP_DETECTED", EXIT_SLOP, "**", Gate::Always, false, true, true),
@@ -128,15 +97,9 @@ pub(crate) fn rule_defs() -> &'static [RuleDef] {
         rule!("rule-dag-purity/enforce-expand-and-contract-ddl", "EXPAND_AND_CONTRACT_DDL", EXIT_CONTRACT, "adapters/**|infra/**", Gate::AtLeast(4), false, false, true),
     ]
 }
-
 pub(crate) fn find_def(kebab: &str) -> Option<&'static RuleDef> {
     rule_defs().iter().find(|d| d.kebab == kebab)
 }
-
-// ---------------------------------------------------------------------------
-// Phase + layer helpers
-// ---------------------------------------------------------------------------
-
 pub(crate) fn phase_rank_of(phase: &str) -> Option<u8> {
     let digits = match phase.strip_prefix('P') {
         Some(d) => d,
@@ -147,7 +110,6 @@ pub(crate) fn phase_rank_of(phase: &str) -> Option<u8> {
     }
     digits.parse::<u8>().ok()
 }
-
 pub(crate) fn layer_str(layer: LayerKind) -> &'static str {
     match layer {
         LayerKind::Flow => "flow",
@@ -167,11 +129,9 @@ pub(crate) fn layer_str(layer: LayerKind) -> &'static str {
         LayerKind::Charts => "charts",
     }
 }
-
 pub(crate) fn module_layer(m: &ParsedModule) -> Option<&'static str> {
     m.layer.map(layer_str)
 }
-
 fn gate_allows(gate: Gate, rank: Option<u8>) -> bool {
     let r = match rank {
         Some(r) => r,
@@ -184,17 +144,11 @@ fn gate_allows(gate: Gate, rank: Option<u8>) -> bool {
         Gate::Exact(want) => r == want,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Minimal glob matcher (no external crates; `globset` is topology-only).
-// ---------------------------------------------------------------------------
-
 pub(crate) fn glob_match(pattern: &str, path: &str) -> bool {
     let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     seg_match(&pat, &segs)
 }
-
 fn seg_match(pat: &[&str], segs: &[&str]) -> bool {
     match pat.first() {
         None => segs.is_empty(),
@@ -217,13 +171,11 @@ fn seg_match(pat: &[&str], segs: &[&str]) -> bool {
         },
     }
 }
-
 fn seg_lit_match(pat: &str, text: &str) -> bool {
     let p: Vec<char> = pat.chars().collect();
     let t: Vec<char> = text.chars().collect();
     lit_go(&p, &t)
 }
-
 fn lit_go(p: &[char], t: &[char]) -> bool {
     match p.first() {
         None => t.is_empty(),
@@ -241,11 +193,6 @@ fn lit_go(p: &[char], t: &[char]) -> bool {
         Some(c) => !t.is_empty() && t[0] == *c && lit_go(&p[1..], &t[1..]),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Unit + schedule model
-// ---------------------------------------------------------------------------
-
 #[derive(Clone)]
 pub(crate) struct RawRule {
     pub rule_id: String,
@@ -254,7 +201,6 @@ pub(crate) struct RawRule {
     pub non_inheritable: bool,
     pub params: Value,
 }
-
 impl RawRule {
     fn from_value(v: &Value) -> Option<RawRule> {
         let rule_id = v.get("rule_id").and_then(Value::as_str)?;
@@ -273,7 +219,6 @@ impl RawRule {
         })
     }
 }
-
 fn rules_from_value(v: &Value) -> Vec<RawRule> {
     let mut out = Vec::new();
     if let Some(list) = v.as_array() {
@@ -285,7 +230,6 @@ fn rules_from_value(v: &Value) -> Vec<RawRule> {
     }
     out
 }
-
 #[derive(Clone)]
 pub(crate) struct UnitInfo {
     pub id: String,
@@ -302,25 +246,21 @@ pub(crate) struct UnitInfo {
     pub entrypoint: Option<String>,
     pub rules: Vec<RawRule>,
 }
-
 impl UnitInfo {
     pub(crate) fn phase_rank(&self) -> Option<u8> {
         self.phase.as_deref().and_then(phase_rank_of)
     }
 }
-
 enum Schedule {
     Bare,
     Explicit(Vec<RawRule>),
     Phases(Vec<(u8, Vec<RawRule>)>),
 }
-
 pub(crate) struct ActiveRule {
     pub target: String,
     pub exclude: Option<String>,
     pub params: Value,
 }
-
 pub(crate) struct RuleCtx<'a> {
     pub raw: &'a Value,
     pub units: BTreeMap<String, UnitInfo>,
@@ -332,7 +272,6 @@ pub(crate) struct RuleCtx<'a> {
     topology: Option<&'a Value>,
     namespaces: Option<&'a Value>,
 }
-
 fn cfg_section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
     if let Some(v) = cfg.get(key) {
         if !v.is_null() {
@@ -358,7 +297,6 @@ fn cfg_section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
     }
     None
 }
-
 fn str_list(v: Option<&Value>) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(list) = v.and_then(Value::as_array) {
@@ -370,7 +308,6 @@ fn str_list(v: Option<&Value>) -> Vec<String> {
     }
     out
 }
-
 impl<'a> RuleCtx<'a> {
     pub(crate) fn new(cfg: &'a Value) -> RuleCtx<'a> {
         let units = Self::parse_units(cfg);
@@ -395,7 +332,6 @@ impl<'a> RuleCtx<'a> {
             namespaces: cfg_section(cfg, "namespaces"),
         }
     }
-
     fn parse_non_suppressible(cfg: &Value) -> Vec<String> {
         let from_cfg = str_list(
             cfg_section(cfg, "plugins_config")
@@ -409,7 +345,6 @@ impl<'a> RuleCtx<'a> {
         }
         from_cfg
     }
-
     fn parse_units(cfg: &Value) -> BTreeMap<String, UnitInfo> {
         let mut out = BTreeMap::new();
         let units_v = cfg.get("units").or_else(|| cfg.get("snapshot").and_then(|s| s.get("units")));
@@ -422,7 +357,6 @@ impl<'a> RuleCtx<'a> {
         }
         out
     }
-
     fn parse_schedule(cfg: &Value) -> (Schedule, bool) {
         let inherit = matches!(
             cfg_section(cfg, "lifecycle").and_then(|l| l.get("inherit_lower_phase_rules")).and_then(Value::as_bool),
@@ -485,9 +419,6 @@ impl<'a> RuleCtx<'a> {
         }
         (Schedule::Bare, inherit)
     }
-
-    /// Resolve the governing unit for a module path (cfg unit or synthesized
-    /// from the workspace macro-root convention `domains/*`, `plugins/*`, …).
     pub(crate) fn unit_of(&self, path: &Path) -> Option<UnitInfo> {
         let path_str = match path.to_str() {
             Some(s) => s,
@@ -508,24 +439,18 @@ impl<'a> RuleCtx<'a> {
         }
         synthesize_unit(path_str)
     }
-
     pub(crate) fn phase_fallback_rank(&self) -> Option<u8> {
         self.phase_fallback.as_deref().and_then(phase_rank_of)
     }
-
     pub(crate) fn topology(&self) -> Option<&'a Value> {
         self.topology
     }
-
     pub(crate) fn namespaces(&self) -> Option<&'a Value> {
         self.namespaces
     }
-
     pub(crate) fn plugin_cfg(&self) -> Option<&'a Value> {
         self.plugin_cfg
     }
-
-    /// Resolve the scheduled rule entry (if any) for a rule in a unit.
     fn scheduled_entry(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> Option<RawRule> {
         if let Some(u) = unit {
             if let Some(r) = u.rules.iter().find(|r| rule_id_matches(&r.rule_id, def)) {
@@ -567,9 +492,6 @@ impl<'a> RuleCtx<'a> {
             }
         }
     }
-
-    /// Decides whether a rule fires for a unit (schedule + gate). The
-    /// effective params are returned when active; `None` = rule inactive.
     pub(crate) fn active_for(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> Option<ActiveRule> {
         if def.hard {
             return Some(ActiveRule {
@@ -605,9 +527,6 @@ impl<'a> RuleCtx<'a> {
                 }
             }
             Schedule::Explicit(_) | Schedule::Phases(_) => {
-                // The schedule exists but does not schedule this rule for the
-                // unit. Phase-invariant laws still fire when the phase is
-                // unknowable (defensive); scheduled-only rules stay off.
                 if def.soft && rank.is_none() {
                     return Some(ActiveRule {
                         target: def.target.to_string(),
@@ -619,8 +538,6 @@ impl<'a> RuleCtx<'a> {
             }
         }
     }
-
-    /// Inline-pragma suppression, honoring `non_suppressible_rules`.
     pub(crate) fn is_suppressed(&self, m: &ParsedModule, def: &RuleDef, unit: Option<&UnitInfo>) -> bool {
         if self.non_suppressible.iter().any(|c| c.eq_ignore_ascii_case(def.code)) {
             return false;
@@ -639,8 +556,6 @@ impl<'a> RuleCtx<'a> {
             }
         })
     }
-
-    /// Rule param lookup: rule params → plugin config → bare cfg root.
     pub(crate) fn param_u32(&self, active: &ActiveRule, key: &str, default: u32) -> u32 {
         if let Some(v) = active.params.get(key).and_then(Value::as_u64) {
             return clamp_u32(v, default);
@@ -653,7 +568,6 @@ impl<'a> RuleCtx<'a> {
         }
         default
     }
-
     pub(crate) fn param_str_list(&self, active: &ActiveRule, key: &str, default: &[&str]) -> Vec<String> {
         let from_rule = str_list(active.params.get(key));
         if !from_rule.is_empty() {
@@ -670,7 +584,6 @@ impl<'a> RuleCtx<'a> {
         default.iter().map(|s| s.to_string()).collect()
     }
 }
-
 fn clamp_u32(v: u64, default: u32) -> u32 {
     if v <= u32::MAX as u64 {
         v as u32
@@ -678,13 +591,11 @@ fn clamp_u32(v: u64, default: u32) -> u32 {
         default
     }
 }
-
 fn rule_id_matches(rule_id: &str, def: &RuleDef) -> bool {
     rule_id == def.kebab
         || rule_id.ends_with(&format!("/{}", def.kebab))
         || rule_id.eq_ignore_ascii_case(def.code)
 }
-
 fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
     let manifest = uv.get("manifest");
     let id = match manifest.and_then(|m| m.get("id")).and_then(Value::as_str) {
@@ -742,8 +653,6 @@ fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
         rules,
     })
 }
-
-/// Synthesize a unit from a workspace path (`<macro-root>/<unit-id>/…`).
 pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
     let mut segs = path_str.split('/');
     let first = segs.next()?;
@@ -776,8 +685,6 @@ pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
         rules: Vec::new(),
     })
 }
-
-/// Target/exclude glob applicability for a module path.
 pub(crate) fn target_applies(active: &ActiveRule, path: &Path, unit: Option<&UnitInfo>) -> bool {
     let path_str = match path.to_str() {
         Some(s) => s,
@@ -830,12 +737,6 @@ pub(crate) fn target_applies(active: &ActiveRule, path: &Path, unit: Option<&Uni
         None => true,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Capture helpers
-// ---------------------------------------------------------------------------
-
-/// Hits whose query id contains any needle (case-insensitive).
 pub(crate) fn qid_hits<'a>(m: &'a ParsedModule, needles: &[&str]) -> Vec<&'a AstCaptureHit> {
     let mut out = Vec::new();
     for (qid, list) in &m.captures {
@@ -846,9 +747,6 @@ pub(crate) fn qid_hits<'a>(m: &'a ParsedModule, needles: &[&str]) -> Vec<&'a Ast
     }
     out
 }
-
-/// String-literal style captures must never feed identifier/token scanners
-/// (FP guard: comments and string literals containing banned words pass).
 pub(crate) fn is_text_qid(qid: &str) -> bool {
     let lower = qid.to_lowercase();
     lower.contains("sql")
@@ -857,7 +755,6 @@ pub(crate) fn is_text_qid(qid: &str) -> bool {
         || lower.contains("literal")
         || lower.contains("comment")
 }
-
 pub(crate) fn hit_text(h: &AstCaptureHit) -> &str {
     match (&h.payload, &h.symbol) {
         (Some(p), _) => p.as_str(),
@@ -865,7 +762,6 @@ pub(crate) fn hit_text(h: &AstCaptureHit) -> &str {
         (None, None) => "",
     }
 }
-
 pub(crate) fn snippet_of(text: &str) -> String {
     let first_line = match text.lines().next() {
         Some(l) => l,
@@ -881,12 +777,6 @@ pub(crate) fn snippet_of(text: &str) -> String {
     }
     out
 }
-
-// ---------------------------------------------------------------------------
-// Diagnostic construction (conventions pinned by the P1 wire contract test:
-// `rule_id` = `<plugin>/<rule-kebab>`, message headline = SCREAMING code).
-// ---------------------------------------------------------------------------
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit(
     def: &RuleDef,
@@ -918,7 +808,6 @@ pub(crate) fn emit(
         actions: Vec::new(),
     }
 }
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_with_code(
     def: &RuleDef,
@@ -951,8 +840,6 @@ pub(crate) fn emit_with_code(
         actions: Vec::new(),
     }
 }
-
-/// Diagnostic for infra faults of the contract-diff hook (no rule def).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_emit(
     rule_id: &str,
@@ -981,8 +868,6 @@ pub(crate) fn raw_emit(
         actions: Vec::new(),
     }
 }
-
-/// Suppressible check shared by pragma expiry logic elsewhere.
 pub(crate) fn pragma_until_rank(p: &InlinePragma) -> Option<u8> {
     phase_rank_of(p.until.0.as_str())
 }

@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::core::report_plan::blake3_hex;
+
 use kernel_ir::idl::audit::{ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext, TraceSpan};
 use kernel_ir::idl::module_ir::{DomainGraph, ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::reports::CheckReport;
@@ -15,7 +17,6 @@ use plugin_abi::idl::hooks::{
 
 use crate::core::report_plan::{
     apply_baseline_ratchet, build_check_report, build_repo_map_markdown, prune_resolved_baseline,
-    split_l1_l2_l3_health,
 };
 use crate::core::stage_plan::{
     build_token_budget_diagnostics, compute_affected_units, filter_diagnostics_by_scope,
@@ -55,6 +56,7 @@ pub struct PipelinePorts<'a> {
     pub(crate) runner: &'a dyn DelegateRunnerPort,
     pub(crate) cst_pool: Option<&'a dyn CstPoolPort>,
     pub(crate) writer: Option<&'a dyn WorkspaceWriterPort>,
+    pub(crate) preset_snapshot: Option<WorkspaceSnapshot>,
 }
 
 impl<'a> PipelinePorts<'a> {
@@ -63,8 +65,9 @@ impl<'a> PipelinePorts<'a> {
         runner: &'a dyn DelegateRunnerPort,
         cst_pool: Option<&'a dyn CstPoolPort>,
         writer: Option<&'a dyn WorkspaceWriterPort>,
+        preset_snapshot: Option<WorkspaceSnapshot>,
     ) -> Self {
-        Self { reader, runner, cst_pool, writer }
+        Self { reader, runner, cst_pool, writer, preset_snapshot }
     }
 }
 
@@ -92,6 +95,7 @@ fn finish_report(
     snap: Option<&WorkspaceSnapshot>,
     scoped_units: &BTreeSet<UnitId>,
     baseline: Option<&BaselineFile>,
+    module_hashes: &BTreeMap<PathBuf, String>,
     health: [LayerStatus; 7],
     diags: Vec<Diagnostic>,
     git_ref: Option<String>,
@@ -104,7 +108,7 @@ fn finish_report(
         None => diags,
     };
     let (final_diags, debt, frozen) = match (snap, baseline) {
-        (Some(s), Some(b)) => apply_baseline_ratchet(scoped_diags, b, s),
+        (Some(s), Some(b)) => apply_baseline_ratchet(scoped_diags, b, s, module_hashes),
         _ => (scoped_diags, 0, false),
     };
     let ms = started.elapsed().as_millis() as u64;
@@ -230,7 +234,7 @@ fn run_l1_l2_stages(
     all_diags: &mut Vec<Diagnostic>,
 ) -> Option<PipelineLayer> {
     let l1_diags = run_l1_static(hooks, light, snap);
-    health[1] = split_l1_l2_l3_health(&l1_diags)[0];
+    health[1] = layer_status_from(&l1_diags);
     all_diags.extend(l1_diags);
     if opts.fail_fast && has_errors(all_diags) {
         return Some(PipelineLayer::L1);
@@ -239,7 +243,7 @@ fn run_l1_l2_stages(
     if opts.tokens {
         l2_diags.extend(build_token_budget_diagnostics(snap, light));
     }
-    health[2] = split_l1_l2_l3_health(&l2_diags)[1];
+    health[2] = layer_status_from(&l2_diags);
     all_diags.extend(l2_diags);
     if opts.fail_fast && has_errors(all_diags) {
         return Some(PipelineLayer::L2);
@@ -267,7 +271,7 @@ fn run_static_stages(
         (light, None)
     };
     let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
-    health[3] = split_l1_l2_l3_health(&l3_diags)[2];
+    health[3] = layer_status_from(&l3_diags);
     all_diags.extend(l3_diags);
     let stop = (opts.fail_fast && has_errors(all_diags)).then_some(PipelineLayer::L3);
     Ok((modules, graph, hit_pct, stop))
@@ -321,12 +325,18 @@ pub fn execute_check_full(
     let empty_scope = BTreeSet::new();
     health[0] = layer_status_from(&all_diags);
     if opts.fail_fast && has_errors(&all_diags) {
-        let report = finish_report(started, opts, None, &empty_scope, None, health, all_diags, None, None, None, Some(PipelineLayer::L0));
+        let report = finish_report(started, opts, None, &empty_scope, None, &BTreeMap::new(), health, all_diags, None, None, None, Some(PipelineLayer::L0));
         emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
         return Ok(report);
     }
 
-    let snap = resolve_lifecycle_schema(ports.reader.load_snapshot(root)?, hooks.lifecycle)?;
+    let snap = resolve_lifecycle_schema(
+        match ports.preset_snapshot.clone() {
+            Some(snapshot) => snapshot,
+            None => ports.reader.load_snapshot(root)?,
+        },
+        hooks.lifecycle,
+    )?;
     let baseline = ports.reader.load_baseline(root)?;
     let (git_ref, git_sha) = read_head_meta(root, scope_guard)?;
     let scoped_units = scoped_unit_ids(&snap, &opts.scope);
@@ -334,7 +344,7 @@ pub fn execute_check_full(
         all_diags.extend(validate_frozen_snapshot(&snap));
         health[0] = layer_status_from(&all_diags);
         if opts.fail_fast && has_errors(&all_diags) {
-            let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), health, all_diags, git_ref, git_sha, None, Some(PipelineLayer::L0));
+            let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &BTreeMap::new(), health, all_diags, git_ref, git_sha, None, Some(PipelineLayer::L0));
             emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
             return Ok(report);
         }
@@ -351,7 +361,11 @@ pub fn execute_check_full(
     if stop_layer.is_none() {
         persist_pass_artifacts(root, opts, &snap, &baseline, &all_diags, hooks, ports.writer, git_sha.as_deref())?;
     }
-    let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);
+    let module_hashes: BTreeMap<PathBuf, String> = modules
+        .iter()
+        .map(|module| (module.path.clone(), blake3_hex(&module.blake3_hash)))
+        .collect();
+    let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &module_hashes, health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);
     emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
     Ok(report)
 }

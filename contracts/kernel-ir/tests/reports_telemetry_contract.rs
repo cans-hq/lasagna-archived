@@ -1,9 +1,5 @@
-//! Behavioral contract suite for `kernel-ir` reports / telemetry / audit wire
-//! shapes: tagged enums, serde renames, envelope invariants.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: behavioral contract suite breadth; split by report family at P4 approved_by: p3-boot-slice
 use std::collections::BTreeMap;
-
 use kernel_ir::idl::audit::{
     ArtifactRef, ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext,
     TransitionAuditDetail, TransitionKind,
@@ -21,7 +17,6 @@ use kernel_ir::idl::telemetry::{
 };
 use kernel_ir::idl::workspace::{ContractId, DomainId, UnitId, UnitKind};
 use serde_json::json;
-
 fn roundtrip<T>(value: &T) -> T
 where
     T: serde::Serialize + serde::de::DeserializeOwned,
@@ -32,7 +27,6 @@ where
     assert_eq!(bytes, bytes_again, "IR roundtrip must be byte-stable");
     back
 }
-
 fn diagnostic(rule_id: &str) -> Diagnostic {
     Diagnostic {
         rule_id: rule_id.into(),
@@ -51,7 +45,6 @@ fn diagnostic(rule_id: &str) -> Diagnostic {
         actions: vec![],
     }
 }
-
 #[test]
 fn diagnostic_serializes_with_expected_field_names() {
     let doc = serde_json::to_value(&diagnostic("rule-dag-purity/no-silent-slop")).expect("serialize");
@@ -66,7 +59,6 @@ fn diagnostic_serializes_with_expected_field_names() {
     assert_eq!(obj.get("pipeline_layer").and_then(serde_json::Value::as_str), Some("L3"));
     roundtrip(&diagnostic("rule-dag-purity/zero-stubs"));
 }
-
 #[test]
 fn execution_scope_is_kind_tagged() {
     let scope = ExecutionScope::Domain { target: "pipeline".into() };
@@ -76,7 +68,6 @@ fn execution_scope_is_kind_tagged() {
     roundtrip(&ExecutionScope::Global);
     roundtrip(&ExecutionScope::Wave { target: "wave-1".into() });
 }
-
 #[test]
 fn pagination_state_is_mode_tagged_with_snake_case() {
     let state = PaginationState::PageLimit {
@@ -105,7 +96,6 @@ fn pagination_state_is_mode_tagged_with_snake_case() {
     roundtrip(&cursor);
     roundtrip(&PaginationState::None);
 }
-
 #[test]
 fn screen_id_uses_dotted_schema_renames() {
     let doc = serde_json::to_value(&ScreenId::CheckGlobal).expect("serialize");
@@ -118,7 +108,6 @@ fn screen_id_uses_dotted_schema_renames() {
     let back: ScreenId = serde_json::from_value(json!("promote.receipt")).expect("deserialize");
     assert_eq!(back, ScreenId::PromoteReceipt);
 }
-
 fn check_report() -> CheckReport {
     CheckReport {
         trace_id: [3u8; 16],
@@ -213,7 +202,6 @@ fn check_report() -> CheckReport {
         cache_hit_pct: Some(66.6),
     }
 }
-
 #[test]
 fn check_report_roundtrips_with_footer_and_clusters() {
     let report = check_report();
@@ -224,18 +212,13 @@ fn check_report_roundtrips_with_footer_and_clusters() {
     assert_eq!(back.layer_health.len(), 7);
     assert_eq!(back.units[0].current_phase, PhaseId("P3".into()));
 }
-
 #[test]
 fn check_report_ignores_unknown_top_level_fields() {
-    // CheckReport is an evolving output envelope (not a config surface): it
-    // must tolerate unknown fields for forward compatibility with newer
-    // emitters, unlike deny_unknown_fields config/pin surfaces.
     let mut doc = serde_json::to_value(&check_report()).expect("serialize");
     doc.as_object_mut().expect("object").insert("future_field".into(), json!(1));
     let parsed: CheckReport = serde_json::from_value(doc).expect("forward-compat parse");
     assert_eq!(parsed.exit_code, 0);
 }
-
 fn context_pack_report() -> ContextPackReport {
     ContextPackReport {
         trace_id: [4u8; 16],
@@ -270,7 +253,6 @@ fn context_pack_report() -> ContextPackReport {
         next_actions: vec![],
     }
 }
-
 #[test]
 fn context_pack_report_roundtrips() {
     let back = roundtrip(&context_pack_report());
@@ -278,7 +260,6 @@ fn context_pack_report_roundtrips() {
     assert_eq!(back.files.len(), 1);
     assert_eq!(back.tier_trace, "auto>sigs");
 }
-
 #[test]
 fn sweep_and_contract_diff_reports_roundtrip() {
     let sweep = SweepReport {
@@ -306,7 +287,6 @@ fn sweep_and_contract_diff_reports_roundtrip() {
     let back = roundtrip(&sweep);
     assert_eq!(back.exit_code, 6);
     assert_eq!(back.rows[0].violation, kernel_ir::idl::reports::SweepViolationKind::HardLockTamper);
-
     let diff = ContractDiffReport {
         trace_id: [2u8; 16],
         elapsed_ms: 3,
@@ -333,7 +313,6 @@ fn sweep_and_contract_diff_reports_roundtrip() {
     };
     roundtrip(&diff);
 }
-
 #[test]
 fn init_report_and_promote_report_roundtrip() {
     let init = InitReport {
@@ -362,7 +341,6 @@ fn init_report_and_promote_report_roundtrip() {
     };
     let back = roundtrip(&init);
     assert!(!back.aborted);
-
     let promote = PromoteReport {
         trace_id: [6u8; 16],
         elapsed_ms: 50,
@@ -394,7 +372,6 @@ fn init_report_and_promote_report_roundtrip() {
     assert!(back.dry_run);
     assert_eq!(back.gates.len(), 1);
 }
-
 #[test]
 fn screen_item_roundtrips_with_kind_snake_case() {
     let item = ScreenItem {
@@ -422,7 +399,6 @@ fn screen_item_roundtrips_with_kind_snake_case() {
     assert_eq!(doc.get("kind").and_then(serde_json::Value::as_str), Some("diagnostic"));
     roundtrip(&item);
 }
-
 fn audit_event() -> AuditEvent {
     AuditEvent {
         event_id: [8u8; 16],
@@ -459,7 +435,6 @@ fn audit_event() -> AuditEvent {
         }],
     }
 }
-
 #[test]
 fn audit_event_roundtrips_non_repudiation_fields() {
     let back = roundtrip(&audit_event());

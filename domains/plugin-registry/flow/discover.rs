@@ -1,25 +1,26 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
 use kernel_ir::idl::config::PluginsConfig;
 use kernel_ir::idl::reports::{PluginDoctorReport, PluginHealthRow};
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{
     IndexedCommandSpec, LockfileManifest, LockfilePluginEntry, PlatformTriple, PluginIndex,
+    SourceUri,
 };
-
 use crate::core::abi_verifier::{find_command, validate_command_index, verify_abi_major};
 use crate::core::uri_guard::{parse_immutable_uri, reconcile_external_plugins, validate_source_uri, RegistryFault};
 use crate::ports::registry_io::{LockfileStorePort, RemoteFetchPort};
-
+pub fn parse_locked_source_uri(raw: &str) -> Result<SourceUri, String> {
+    parse_immutable_uri(raw)
+        .map_err(|fault| format!("lockfile source `{raw}` is floating/unparsable: {fault:?}"))
+}
 #[derive(Debug, Clone)]
 pub struct PluginProbeResult {
     pub id: String,
     pub rule_id: Option<String>,
     pub diagnostic: Option<String>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistryError {
     NotImplemented,
@@ -32,7 +33,6 @@ pub enum RegistryError {
     MissingPlatformBinary { plugin_id: String, triple: PlatformTriple },
     IoFault(String),
 }
-
 impl From<RegistryFault> for RegistryError {
     fn from(f: RegistryFault) -> Self {
         match f {
@@ -48,25 +48,21 @@ impl From<RegistryFault> for RegistryError {
         }
     }
 }
-
 pub struct RegistryPorts<'a> {
     pub(crate) store: &'a dyn LockfileStorePort,
     pub(crate) fetcher: Option<&'a dyn RemoteFetchPort>,
 }
-
 impl<'a> RegistryPorts<'a> {
     pub fn new(store: &'a dyn LockfileStorePort, fetcher: Option<&'a dyn RemoteFetchPort>) -> Self {
         Self { store, fetcher }
     }
 }
-
 pub fn read_lockfile_manifest(
     ports: &RegistryPorts<'_>,
     path: &Path,
 ) -> Result<LockfileManifest, RegistryError> {
     Ok(ports.store.read_lockfile(path)?)
 }
-
 pub fn load_verified_index(
     ports: &RegistryPorts<'_>,
     index_path: &Path,
@@ -75,7 +71,6 @@ pub fn load_verified_index(
     validate_command_index(&index)?;
     Ok(index)
 }
-
 pub fn register_commands(
     ports: &RegistryPorts<'_>,
     index_path: &Path,
@@ -88,7 +83,6 @@ pub fn register_commands(
     ports.store.write_index(index_path, &index)?;
     Ok(index)
 }
-
 pub fn unregister_plugin_commands(
     ports: &RegistryPorts<'_>,
     index_path: &Path,
@@ -99,7 +93,6 @@ pub fn unregister_plugin_commands(
     ports.store.write_index(index_path, &index)?;
     Ok(index)
 }
-
 pub fn reconcile_plugin_registry(
     ports: &RegistryPorts<'_>,
     cfg: &PluginsConfig,
@@ -111,22 +104,18 @@ pub fn reconcile_plugin_registry(
     reconcile_external_plugins(cfg, &lock, &index)?;
     Ok((lock, index))
 }
-
 pub fn route_external_command<'a>(
     index: &'a PluginIndex,
     verb: &str,
 ) -> Option<&'a IndexedCommandSpec> {
     find_command(index, verb)
 }
-
 pub fn check_plugin_abi(host_abi: &str, plugin_abi: &str) -> Result<(), RegistryError> {
     Ok(verify_abi_major(host_abi, plugin_abi)?)
 }
-
 pub fn plugin_binary_path(download_dir: &Path, id: &str) -> PathBuf {
     download_dir.join(format!("{id}{}", std::env::consts::EXE_SUFFIX))
 }
-
 pub fn host_platform_triple() -> Option<PlatformTriple> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Some(PlatformTriple::X86_64UnknownLinuxGnu),
@@ -137,7 +126,6 @@ pub fn host_platform_triple() -> Option<PlatformTriple> {
         _ => None,
     }
 }
-
 pub(crate) fn resolve_expected_sha256(entry: &LockfilePluginEntry) -> String {
     let Some(bins) = &entry.platform_binaries else {
         return entry.sha256.clone();
@@ -153,7 +141,6 @@ pub(crate) fn resolve_expected_sha256(entry: &LockfilePluginEntry) -> String {
         .map(String::from)
         .unwrap_or_else(|| entry.sha256.clone())
 }
-
 pub fn verify_locked_plugins(
     lockfile_path: &Path,
     download_dir: &Path,
@@ -174,7 +161,6 @@ pub fn verify_locked_plugins(
     }
     Ok(manifest)
 }
-
 fn evaluate_doctor_row(
     id: &str,
     entry: &LockfilePluginEntry,
@@ -200,7 +186,6 @@ fn evaluate_doctor_row(
     }
     (true, "", format!("abi: {abi_version} · verified"))
 }
-
 fn push_preset_rows(manifest: &LockfileManifest, rows: &mut Vec<PluginHealthRow>) {
     for (id, entry) in &manifest.presets {
         let passed = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
@@ -208,7 +193,6 @@ fn push_preset_rows(manifest: &LockfileManifest, rows: &mut Vec<PluginHealthRow>
         rows.push(PluginHealthRow { id: id.clone(), runtime: "preset".into(), passed, diagnostic });
     }
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn doctor_locked_plugins(
     lockfile_path: &Path,

@@ -1,15 +1,8 @@
-//! Per-module rule evaluation for `rule-dag-purity` (P3).
-//!
-//! Every detector is phase-scoped by the rule schedule (cfg) and driven by
-//! tree-sitter captures staged on `ParsedModule` — pure data-in/data-out.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: purity rule suite; split detector families at P4 approved_by: p3-boot-slice
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
 use serde_json::Value;
-
 use super::context::{emit_with_code, find_def, hit_text, qid_hits, snippet_of, target_applies, RuleCtx};
-
 const STUB_MARKERS: [&str; 3] = ["todo!(", "unimplemented!(", "NotImplemented"];
 const BANNED_PURE_CALLS: [&str; 7] = [
     "std::fs", "std::net", "std::time", "std::env", "std::process", "std::thread", "static mut",
@@ -19,14 +12,12 @@ const SILENT_RESILIENCE: [&str; 6] = [
     "unwrap_or(", "unwrap_or_default", "unwrap_or_else", ".ok()", "let _ =", "if let Ok(_) =",
 ];
 const LOSSY_PRIMITIVES: [&str; 5] = ["u8", "u16", "u32", "i8", "i16"];
-
 pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnostic> {
     let ctx = RuleCtx::new(cfg);
     let mut diags = Vec::new();
     let unit = ctx.unit_of(&module.path);
     let layer = module.layer.map(super::context::layer_str);
     let phase = unit.as_ref().and_then(|u| u.phase.clone());
-
     for def in super::context::rule_defs() {
         if !def.per_module {
             continue;
@@ -101,7 +92,6 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
     }
     diags
 }
-
 fn stub_rules(
     ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -116,7 +106,6 @@ fn stub_rules(
     let is_stubbed_layer = matches!(layer, Some("core") | Some("adapters") | Some("routes") | Some("workers") | Some("wiring"));
     match def.kebab {
         "rule-dag-purity/stubs-with-sentinels" => {
-            // A stub hit must carry a loud sentinel marker in its text.
             for h in stub_hits {
                 let text = hit_text(h);
                 if !STUB_MARKERS.iter().any(|marker| text.contains(marker)) {
@@ -199,7 +188,6 @@ fn stub_rules(
     }
     diags
 }
-
 fn stub_active(ctx: &RuleCtx<'_>, unit: Option<&super::context::UnitInfo>) -> super::context::ActiveRule {
     let def = find_def("rule-dag-purity/max-stubs-per-file").expect("registered");
     ctx.active_for(def, unit).unwrap_or(super::context::ActiveRule {
@@ -208,11 +196,9 @@ fn stub_active(ctx: &RuleCtx<'_>, unit: Option<&super::context::UnitInfo>) -> su
         params: Value::Null,
     })
 }
-
 fn first_marker(text: &str) -> &str {
     STUB_MARKERS.iter().find(|m| text.contains(*m)).copied().unwrap_or("todo!()")
 }
-
 fn silent_slop(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -245,7 +231,6 @@ fn silent_slop(
     }
     diags
 }
-
 fn pure_only(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -279,7 +264,6 @@ fn pure_only(
     }
     diags
 }
-
 fn pure_signatures(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -315,7 +299,6 @@ fn pure_signatures(
     }
     diags
 }
-
 fn premature_tests(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -334,7 +317,6 @@ fn premature_tests(
     let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
     let fires = match def.kebab {
         "rule-dag-purity/no-premature-tests" => {
-            // P0-P2 forbid any test file in the unit.
             phase.is_none_or(|p| super::context::phase_rank_of(p).is_none_or(|r| r <= 2))
         }
         "rule-dag-purity/no-premature-domain-tests" => {
@@ -361,7 +343,6 @@ fn premature_tests(
     }
     diags
 }
-
 fn io_in_loops(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -392,7 +373,6 @@ fn io_in_loops(
     }
     diags
 }
-
 fn cognitive_complexity(
     _ctx: &RuleCtx<'_>,
     active: &super::context::ActiveRule,
@@ -422,7 +402,6 @@ fn cognitive_complexity(
     }
     diags
 }
-
 fn error_erasure(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -452,7 +431,6 @@ fn error_erasure(
     }
     diags
 }
-
 fn silent_resilience(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -486,7 +464,6 @@ fn silent_resilience(
     }
     diags
 }
-
 fn debug_noise(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -516,7 +493,6 @@ fn debug_noise(
     }
     diags
 }
-
 fn lossy_primitives(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -553,7 +529,6 @@ fn lossy_primitives(
     }
     diags
 }
-
 fn shared_mutable_test_state(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -586,7 +561,6 @@ fn shared_mutable_test_state(
     }
     diags
 }
-
 fn export_aliasing(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -615,7 +589,6 @@ fn export_aliasing(
     }
     diags
 }
-
 fn contract_bodies(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -643,7 +616,6 @@ fn contract_bodies(
     }
     diags
 }
-
 fn contract_branching(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -677,7 +649,6 @@ fn contract_branching(
     }
     diags
 }
-
 fn untyped_escape_hatches(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -711,7 +682,6 @@ fn untyped_escape_hatches(
     }
     diags
 }
-
 fn compat_shims(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -740,7 +710,6 @@ fn compat_shims(
     }
     diags
 }
-
 fn proxy_hop(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -769,4 +738,3 @@ fn proxy_hop(
     }
     diags
 }
-

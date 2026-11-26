@@ -1,37 +1,15 @@
-//! Pure context packer: assembles a `ContextPackReport` from a `ContextSlice`
-//! (modules + contracts + resolved config arrive by value — zero IO).
-//!
-//! Tier semantics (ARCH §5.5):
-//! * `Full` — every in-scope module ships with its full token footprint
-//!   (`ParsedModule.bpe_tokens`).
-//! * `Sigs` — signature-only entries: export lists rendered as `kind name`
-//!   lines and counted through the configured BPE tokenizer.
-//! * `Used` — target-domain modules stay full; contract modules are
-//!   tree-shaken to the crates actually referenced by the target's imports.
-//! * `Auto` — full when the slice fits `token_budget.caps.task_pack`,
-//!   otherwise falls back to `sigs`.
-//!
-//! The task_pack budget also drives chunking + cursor pagination (cursor
-//! strings are plain 0-based chunk indices; chunks are recomputed
-//! deterministically per call).
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: context packer; split tiering from pagination at P4 approved_by: p3-boot-slice
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-
 use kernel_ir::idl::lifecycle::{PhaseId, WriteAccess};
 use kernel_ir::idl::module_ir::{ParsedModule, SymbolKind};
 use kernel_ir::idl::reports::{ContextDeferredEntry, ContextFileEntry, ContextPackReport};
 use kernel_ir::idl::telemetry::{AgentAction, AgentActionKind, ExecutionScope};
 use kernel_ir::idl::workspace::{ContractState, DomainId};
 use plugin_abi::idl::hooks::{ContextSlice, ContextTier, PluginErr};
-
 use crate::core::counter::count_bpe_tokens;
-
 const EXIT_OVERFLOW: u8 = 4;
 const INITIAL_PHASE: &str = "P0";
-
-/// One packed file row (contract/control surface first, target slice second).
 #[derive(Clone)]
 struct Entry {
     rank: u8,
@@ -41,11 +19,9 @@ struct Entry {
     tokens: u32,
     snippet: Option<String>,
 }
-
 fn phase_rank(id: &PhaseId) -> u32 {
     id.0.strip_prefix('P').and_then(|digits| digits.parse().ok()).unwrap_or(0)
 }
-
 fn is_contract_module(module: &ParsedModule) -> bool {
     module
         .path
@@ -54,29 +30,21 @@ fn is_contract_module(module: &ParsedModule) -> bool {
         .and_then(|c| c.as_os_str().to_str())
         .is_some_and(|seg| seg == "contracts")
 }
-
 fn in_focus(module: &ParsedModule, slice: &ContextSlice) -> bool {
     match &slice.target_domain {
         Some(target) => module.domain.as_ref() == Some(target),
         None => true,
     }
 }
-
-/// Layer scope narrows the target read only — the contract surface stays in
-/// scope regardless of `--layer`.
 fn layer_matches(module: &ParsedModule, slice: &ContextSlice) -> bool {
     match slice.layer {
         Some(layer) => module.layer == Some(layer) || is_contract_module(module),
         None => true,
     }
 }
-
 fn in_scope(module: &ParsedModule, slice: &ContextSlice) -> bool {
     (in_focus(module, slice) || is_contract_module(module)) && layer_matches(module, slice)
 }
-
-/// Crate names referenced by the target slice's imports (`kernel_ir::…` ->
-/// `kernel_ir`), with Cargo's `-`/`_` equivalence applied.
 fn referenced_crates(slice: &ContextSlice) -> BTreeSet<String> {
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for module in &slice.modules {
@@ -92,14 +60,12 @@ fn referenced_crates(slice: &ContextSlice) -> BTreeSet<String> {
     }
     referenced
 }
-
 fn contract_crate(module: &ParsedModule) -> Option<String> {
     let mut components = module.path.components();
     let _contracts = components.next()?;
     let crate_seg = components.next()?.as_os_str().to_str()?;
     Some(crate_seg.replace('-', "_"))
 }
-
 fn symbol_prefix(kind: SymbolKind) -> &'static str {
     match kind {
         SymbolKind::Type => "type",
@@ -110,7 +76,6 @@ fn symbol_prefix(kind: SymbolKind) -> &'static str {
         SymbolKind::Constant => "const",
     }
 }
-
 fn module_signature_text(module: &ParsedModule) -> String {
     module
         .exports
@@ -119,7 +84,6 @@ fn module_signature_text(module: &ParsedModule) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-
 fn contract_signature_text(contract: &ContractState) -> String {
     let mut lines: Vec<String> = contract
         .exported_types
@@ -134,9 +98,6 @@ fn contract_signature_text(contract: &ContractState) -> String {
     );
     lines.join("\n")
 }
-
-/// Phase of the pack: the target domain's owned contract phase, else the
-/// highest contract phase in its dependency closure, else the initial phase.
 fn resolve_phase(slice: &ContextSlice) -> PhaseId {
     let candidates: Vec<&ContractState> = match &slice.target_domain {
         Some(target) => {
@@ -172,16 +133,12 @@ fn resolve_phase(slice: &ContextSlice) -> PhaseId {
         .cloned()
         .unwrap_or_else(|| PhaseId(INITIAL_PHASE.to_string()))
 }
-
 fn scope_of(slice: &ContextSlice) -> ExecutionScope {
     match &slice.target_domain {
         Some(target) => ExecutionScope::Domain { target: target.0.clone() },
         None => ExecutionScope::Global,
     }
 }
-
-/// Longest common directory of the target modules — the `{unit_root}` the
-/// phase write rules talk about.
 fn unit_root_of(slice: &ContextSlice) -> Option<String> {
     let mut prefix: Option<Vec<String>> = None;
     for module in &slice.modules {
@@ -209,7 +166,6 @@ fn unit_root_of(slice: &ContextSlice) -> Option<String> {
         .filter(|parts| !parts.is_empty())
         .map(|parts| parts.join("/"))
 }
-
 fn access_label(access: WriteAccess) -> &'static str {
     match access {
         WriteAccess::Writable => "writable",
@@ -218,7 +174,6 @@ fn access_label(access: WriteAccess) -> &'static str {
         WriteAccess::Forbidden => "forbidden",
     }
 }
-
 fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<String>) {
     let rules = slice
         .config
@@ -248,7 +203,6 @@ fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<St
     locked.dedup();
     (writable, locked)
 }
-
 fn paginate_action(target: Option<&DomainId>, next_cursor: &str) -> AgentAction {
     let mut argv = vec!["lasagna".to_string(), "ctx".to_string()];
     match target {
@@ -267,7 +221,6 @@ fn paginate_action(target: Option<&DomainId>, next_cursor: &str) -> AgentAction 
         mcp: None,
     }
 }
-
 fn overflow_action(target: Option<&DomainId>) -> AgentAction {
     let mut argv = vec!["lasagna".to_string(), "ctx".to_string()];
     match target {
@@ -285,7 +238,6 @@ fn overflow_action(target: Option<&DomainId>) -> AgentAction {
         mcp: None,
     }
 }
-
 fn status_of(tokens: u32, cap: u32, warn_threshold: f32) -> &'static str {
     if cap > 0 && tokens > cap {
         "over"
@@ -295,7 +247,6 @@ fn status_of(tokens: u32, cap: u32, warn_threshold: f32) -> &'static str {
         "ok"
     }
 }
-
 fn contract_state_entry(contract: &ContractState, text: &str, tokens: u32) -> Entry {
     let short = contract
         .id
@@ -311,8 +262,6 @@ fn contract_state_entry(contract: &ContractState, text: &str, tokens: u32) -> En
         snippet: (!text.is_empty()).then(|| text.to_string()),
     }
 }
-
-/// Assemble the `ContextPackReport` for one slice.
 pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, PluginErr> {
     if slice.modules.is_empty() && slice.contracts.is_empty() {
         return Err(PluginErr {
@@ -320,18 +269,13 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
             message: "no modules or contracts supplied".to_string(),
         });
     }
-
     let cfg = &slice.config;
     let budget = cfg.token_budget.caps.task_pack.max(1);
     let per_file = cfg.token_budget.caps.per_file;
     let warn_threshold = cfg.token_budget.warn_threshold.max(0.0);
     let tokenizer = cfg.token_budget.tokenizer.as_str();
-
     let phase = resolve_phase(slice);
     let referenced = referenced_crates(slice);
-
-    // Contract modules present in the slice (their crate names, so
-    // ContractState fallbacks are only emitted when no file module covers it).
     let mut covered_contracts: BTreeSet<String> = BTreeSet::new();
     for module in &slice.modules {
         if is_contract_module(module) {
@@ -340,8 +284,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
             }
         }
     }
-
-    // Tier resolution (auto falls back to sigs when full exceeds the budget).
     let (tier_label, use_sigs) = match slice.tier {
         ContextTier::Full => ("full".to_string(), false),
         ContextTier::Sigs => ("sigs".to_string(), true),
@@ -360,12 +302,8 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
             }
         }
     };
-
     let mut entries: Vec<Entry> = Vec::new();
     let mut excluded: Vec<String> = Vec::new();
-
-    // Contract-state fallback surface (crate-level signatures) for contracts
-    // whose file modules are not part of the slice.
     for contract in &slice.contracts {
         let short = contract
             .id
@@ -389,8 +327,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         let tokens = count_bpe_tokens(tokenizer, &text);
         entries.push(contract_state_entry(contract, &text, tokens));
     }
-
-    // Module entries: target slice + (filtered) contract modules.
     let mut module_rows: Vec<(&ParsedModule, bool)> = Vec::new();
     for module in &slice.modules {
         if !layer_matches(module, slice) {
@@ -399,7 +335,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         }
         if !in_focus(module, slice) {
             if is_contract_module(module) {
-                // contract surface module — include unless tree-shaken below
                 let crate_name = contract_crate(module).unwrap_or_default();
                 let keep = match slice.tier {
                     ContextTier::Used => referenced.contains(&crate_name),
@@ -418,7 +353,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         module_rows.push((module, false));
     }
     module_rows.sort_by_key(|(module, _)| module.path.clone());
-
     for (module, contract_row) in module_rows {
         let (mode, tokens, snippet) = if use_sigs {
             let text = module_signature_text(module);
@@ -438,10 +372,7 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
             snippet,
         });
     }
-
     entries.sort_by(|a, b| (a.rank, a.path.clone()).cmp(&(b.rank, b.path.clone())));
-
-    // Budget-only mode: ranked token footprint, single chunk, no pagination.
     if slice.budget_only {
         let mut ranked = entries;
         ranked.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.path.cmp(&b.path)));
@@ -475,9 +406,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
             next_actions: Vec::new(),
         });
     }
-
-    // Chunking: greedy fill against task_pack; single files above the budget
-    // still get their own chunk (reported as overflow).
     let mut chunks: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     let mut current_tokens = 0u32;
@@ -495,7 +423,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
     if chunks.is_empty() {
         chunks.push(Vec::new());
     }
-
     let total_chunks = chunks.len() as u32;
     let requested = slice
         .cursor
@@ -506,7 +433,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         .unwrap_or(0);
     let chunk = chunks.get(requested).cloned().unwrap_or_default();
     let overflow = entries.iter().any(|entry| entry.tokens > budget);
-
     let tokens_used: u32 = chunk
         .iter()
         .map(|index| entries[*index].tokens)
@@ -521,10 +447,8 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         .into_iter()
         .map(|index| file_entry(entries[index].clone(), per_file, warn_threshold))
         .collect();
-
     let next_cursor = (requested + 1 < chunks.len()).then(|| (requested + 1).to_string());
     let (writable_now, locked) = write_boundary(slice, &phase);
-
     let mut next_actions = Vec::new();
     if let Some(cursor) = &next_cursor {
         next_actions.push(paginate_action(slice.target_domain.as_ref(), cursor));
@@ -532,7 +456,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
     if overflow {
         next_actions.push(overflow_action(slice.target_domain.as_ref()));
     }
-
     Ok(ContextPackReport {
         trace_id: slice.trace_id,
         elapsed_ms: 0,
@@ -561,7 +484,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         next_actions,
     })
 }
-
 fn file_entry(entry: Entry, per_file: u32, warn_threshold: f32) -> ContextFileEntry {
     ContextFileEntry {
         tier: entry.tier,

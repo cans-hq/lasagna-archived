@@ -1,15 +1,6 @@
-//! Pure SDD-5 lifecycle planner: current-phase gate evaluation, promote/demote
-//! transition planning, manifest-update batches, and transition-event
-//! validation. All functions take immutable kernel-ir structs and perform zero
-//! IO — anchors come in as strings and manifests are returned as data.
-//!
-//! Exit family: lifecycle / approval violations -> exit `2` (ARCH §5.6),
-//! emitted from pipeline stage L3 (`run_l3_static` folds lifecycle evals).
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: promote/demote planning; split gates from manifests at P4 approved_by: p3-boot-slice
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, MountPolicy, PhaseId, PhaseSpec, WriteAccess};
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::reports::{CascadeImpactRow, CommitLedgerEntry, GateCheckItem, MutabilityShift};
@@ -21,17 +12,13 @@ use plugin_abi::idl::hooks::{
     DemoteBlocked, DemoteMode, DemoteOpts, DemotionPlan, LifecycleEvalInput, PluginErr,
     PromoteBlocked, PromoteOpts, TransitionEvent, TransitionPlan,
 };
-
 const EXIT_LIFECYCLE: u8 = 2;
-
 fn phase_rank(id: &PhaseId) -> u32 {
     id.0.strip_prefix('P').and_then(|digits| digits.parse().ok()).unwrap_or(0)
 }
-
 fn phase_spec<'a>(snap: &'a WorkspaceSnapshot, id: &PhaseId) -> Option<&'a PhaseSpec> {
     snap.lifecycle_schema.phases.iter().find(|spec| &spec.id == id)
 }
-
 fn hex32(bytes: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
@@ -41,7 +28,6 @@ fn hex32(bytes: &[u8; 32]) -> String {
     }
     out
 }
-
 fn lifecycle_diag(
     rule_id: &str,
     severity: Severity,
@@ -67,33 +53,27 @@ fn lifecycle_diag(
         actions: Vec::new(),
     }
 }
-
 fn unit_kind(unit: &UnitState) -> UnitKind {
     unit.manifest.kind.unwrap_or(UnitKind::Domain)
 }
-
 fn gate(label: &str, passed: bool, detail: String) -> GateCheckItem {
     GateCheckItem { label: label.to_string(), passed, detail }
 }
-
 fn ledger_entry(label: &str, detail: String) -> CommitLedgerEntry {
     CommitLedgerEntry { label: label.to_string(), detail }
 }
-
 fn approval_label(policy: ApprovalPolicy) -> &'static str {
     match policy {
         ApprovalPolicy::Auto => "auto",
         ApprovalPolicy::Signed => "signed",
     }
 }
-
 fn max_approval(current: ApprovalPolicy, target: ApprovalPolicy) -> ApprovalPolicy {
     match (current, target) {
         (ApprovalPolicy::Signed, _) | (_, ApprovalPolicy::Signed) => ApprovalPolicy::Signed,
         _ => ApprovalPolicy::Auto,
     }
 }
-
 fn mount_label(policy: MountPolicy) -> &'static str {
     match policy {
         MountPolicy::Forbidden => "forbidden",
@@ -102,7 +82,6 @@ fn mount_label(policy: MountPolicy) -> &'static str {
         MountPolicy::Production => "production",
     }
 }
-
 fn access_label(access: WriteAccess) -> &'static str {
     match access {
         WriteAccess::Writable => "writable",
@@ -111,7 +90,6 @@ fn access_label(access: WriteAccess) -> &'static str {
         WriteAccess::Forbidden => "forbidden",
     }
 }
-
 fn mutability_shift(spec: &PhaseSpec) -> MutabilityShift {
     let writable_now: Vec<String> = spec
         .write_rules
@@ -131,15 +109,10 @@ fn mutability_shift(spec: &PhaseSpec) -> MutabilityShift {
         app_mount: mount_label(spec.ci_plan.app_mount_policy).to_string(),
     }
 }
-
 fn module_in_unit(module: &kernel_ir::idl::module_ir::ParsedModule, unit: &UnitState) -> bool {
     module.domain.as_ref() == Some(&unit.manifest.id)
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
-
-/// Contract pins of `unit` evaluated against the snapshot: existence, ABI
-/// hash parity, and per-pin / quarantine floors. Shared by `evaluate` and the
-/// promote planner.
 fn pin_blockers(unit: &UnitState, snap: &WorkspaceSnapshot, floor: Option<&PhaseId>) -> Vec<Diagnostic> {
     let mut blockers = Vec::new();
     for pin in &unit.manifest.depends_on {
@@ -205,15 +178,11 @@ fn pin_blockers(unit: &UnitState, snap: &WorkspaceSnapshot, floor: Option<&Phase
     }
     blockers
 }
-
-/// Evaluate current-phase `LifecycleSchema` gates for one unit (invoked per
-/// unit from pipeline stage L3).
 pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let snap = input.snapshot;
     let current = &unit.manifest.phase;
     let mut diags = Vec::new();
-
     let Some(spec) = phase_spec(snap, current) else {
         return vec![lifecycle_diag(
             "lifecycle-sdd/unknown-phase",
@@ -225,9 +194,7 @@ pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic
         )];
     };
     let rank = spec.rank;
-
     diags.extend(pin_blockers(unit, snap, spec.quarantine.min_upstream_phase.as_ref()));
-
     if !spec.quarantine.allow_fake_fallback && !unit.manifest.quarantined_fakes.is_empty() {
         diags.push(lifecycle_diag(
             "lifecycle-sdd/fake-fallback-forbidden",
@@ -241,7 +208,6 @@ pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic
             "replace the fake adapter binding with the real port implementation",
         ));
     }
-
     if !unit.manifest.phase_anchors.contains_key(current) {
         diags.push(lifecycle_diag(
             "lifecycle-sdd/anchor-missing",
@@ -252,9 +218,6 @@ pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic
             "promote through the lifecycle so the phase anchor gets stamped",
         ));
     }
-
-    // Phase completion: stub sentinels are illegal on flow/** since P2 and on
-    // every impl layer at P3+; expired pragmas must be removed.
     for module in input.modules {
         if !module_in_unit(module, unit) {
             continue;
@@ -299,10 +262,8 @@ pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic
             }
         }
     }
-
     diags
 }
-
 fn base_plan(unit: &UnitState, target: &PhaseId, target_spec: &PhaseSpec) -> TransitionPlan {
     TransitionPlan {
         unit: kernel_ir::idl::workspace::UnitId(unit.manifest.id.0.clone()),
@@ -339,9 +300,6 @@ fn base_plan(unit: &UnitState, target: &PhaseId, target_spec: &PhaseSpec) -> Tra
         ],
     }
 }
-
-/// Verify current completion and target phase entry gates for a promotion
-/// (ARCH §5.4 sequential promotion invariant).
 pub fn plan_promote_unit(
     unit: &UnitState,
     target: &PhaseId,
@@ -354,7 +312,6 @@ pub fn plan_promote_unit(
     let target_spec = phase_spec(snap, target);
     let mut blockers: Vec<Diagnostic> = Vec::new();
     let mut gates: Vec<GateCheckItem> = Vec::new();
-
     if !current_spec.is_some() {
         blockers.push(lifecycle_diag(
             "lifecycle-sdd/unknown-phase",
@@ -377,10 +334,6 @@ pub fn plan_promote_unit(
         let plan = blocked_plan(unit, target, gates);
         return Err(PromoteBlocked { plan, blockers, exit_code: EXIT_LIFECYCLE });
     };
-
-    // Gate 1 — current phase complete (full-completion signal: the current
-    // phase anchor is stamped; AST stub counts are enforced by the check
-    // pipeline L1–L4 which must run green before promote).
     let requires_full_completion = snap.config.lifecycle.promote_requires_full_completion;
     let anchor_stamped = unit.manifest.phase_anchors.contains_key(current);
     if requires_full_completion && !anchor_stamped {
@@ -401,9 +354,6 @@ pub fn plan_promote_unit(
             if anchor_stamped { "stamped" } else { "missing" }
         ),
     ));
-
-    // Gate 2 — target phase entry: strictly upward; single promotions must
-    // follow `allowed_next` (waves may lift several ranks at once).
     let current_rank = current_spec.map(|spec| spec.rank).unwrap_or(0);
     let upward = target_spec.rank > current_rank;
     let sequential = current_spec
@@ -441,9 +391,6 @@ pub fn plan_promote_unit(
             opts.wave.is_some()
         ),
     ));
-
-    // Gate 3 — upstream quarantine floor: depends_on pins must resolve and sit
-    // at or above the target floor.
     let floor = target_spec.quarantine.min_upstream_phase.as_ref();
     let mut pin_blockers = pin_blockers(unit, snap, floor);
     let pins_ok = pin_blockers.is_empty();
@@ -456,10 +403,6 @@ pub fn plan_promote_unit(
         },
     ));
     blockers.append(&mut pin_blockers);
-
-    // Gate 4 — zero stubs at P3+: no quarantined fakes may survive the
-    // transition (P3+ forbids fake fallback; AST stub counting itself is the
-    // check pipeline's L1-L4 gate which must run green before promote).
     let zero_stubs = target_spec.rank < 3 || unit.manifest.quarantined_fakes.is_empty();
     if target_spec.rank >= 3 && !unit.manifest.quarantined_fakes.is_empty() {
         blockers.push(lifecycle_diag(
@@ -483,7 +426,6 @@ pub fn plan_promote_unit(
             target_spec.quarantine.allow_fake_fallback
         ),
     ));
-
     let mut plan = base_plan(unit, target, target_spec);
     plan.gate_checks = gates;
     if blockers.is_empty() {
@@ -492,14 +434,11 @@ pub fn plan_promote_unit(
         Err(PromoteBlocked { plan, blockers, exit_code: EXIT_LIFECYCLE })
     }
 }
-
 fn blocked_plan(
     unit: &UnitState,
     target: &PhaseId,
     gates: Vec<GateCheckItem>,
 ) -> TransitionPlan {
-    // Degenerate plan for unknown-target-phase failures: carries identity +
-    // gate list only; every field is derived from the manifest itself.
     let fallback = kernel_ir::idl::lifecycle::PhaseSpec {
         id: target.clone(),
         rank: phase_rank(target),
@@ -524,10 +463,6 @@ fn blocked_plan(
     plan.gate_checks = gates;
     plan
 }
-
-/// Transitive consumers of the contracts owned by `domain`: units whose
-/// `depends_on` pins a contract owned by `domain` (BFS over the reversed
-/// owns-edge, deterministic via BTreeSet).
 fn cascade_consumers(snap: &WorkspaceSnapshot, root: &DomainId) -> BTreeSet<DomainId> {
     let mut queue = vec![root.clone()];
     let mut seen: BTreeSet<DomainId> = BTreeSet::new();
@@ -550,9 +485,6 @@ fn cascade_consumers(snap: &WorkspaceSnapshot, root: &DomainId) -> BTreeSet<Doma
     }
     seen
 }
-
-/// Compute the demotion cascade and the restore anchor for a demotion
-/// (soft or restore mode).
 pub fn plan_demote_unit(
     unit: &UnitState,
     target: &PhaseId,
@@ -564,7 +496,6 @@ pub fn plan_demote_unit(
     let current_spec = phase_spec(snap, current);
     let target_spec = phase_spec(snap, target);
     let mut blockers: Vec<Diagnostic> = Vec::new();
-
     if current_spec.is_none() {
         blockers.push(lifecycle_diag(
             "lifecycle-sdd/unknown-phase",
@@ -600,10 +531,8 @@ pub fn plan_demote_unit(
             "demote moves strictly downward; use promote to go up",
         ));
     }
-
     let cascade = matches!(opts.mode, DemoteMode::Soft { cascade: true });
     let restore = matches!(opts.mode, DemoteMode::Restore);
-
     let mut restore_anchor_sha: Option<String> = None;
     if restore {
         restore_anchor_sha = unit.manifest.phase_anchors.get(target).cloned();
@@ -618,9 +547,6 @@ pub fn plan_demote_unit(
             ));
         }
     }
-
-    // Cascade: consumers of the unit's owned contracts above the target rank
-    // demote with the provider; without --cascade they only hold.
     let consumers = cascade_consumers(snap, &unit.manifest.id);
     let mut cascaded_domains: Vec<DomainId> = Vec::new();
     let mut impact_rows: Vec<CascadeImpactRow> = Vec::new();
@@ -679,13 +605,10 @@ pub fn plan_demote_unit(
             .to_string(),
         });
     }
-
     let unit_approval = max_approval(
         current_spec.map(|spec| spec.approval).unwrap_or(ApprovalPolicy::Signed),
         target_spec.map(|spec| spec.approval).unwrap_or(ApprovalPolicy::Signed),
     );
-    // Cascading revocation escalates to Signed when any impacted consumer sits
-    // in a Signed phase.
     let requires_signature = unit_approval == ApprovalPolicy::Signed
         || cascaded_domains.iter().any(|domain_id| {
             snap.units
@@ -696,7 +619,6 @@ pub fn plan_demote_unit(
                 .unwrap_or(false)
         });
     let approval_label_str = if requires_signature { "signed" } else { "auto" }.to_string();
-
     impact_rows.insert(
         0,
         CascadeImpactRow {
@@ -716,7 +638,6 @@ pub fn plan_demote_unit(
             approval_label: approval_label(unit_approval).to_string(),
         },
     );
-
     let plan = DemotionPlan {
         unit: kernel_ir::idl::workspace::UnitId(unit.manifest.id.0.clone()),
         from_phase: unit.manifest.phase.clone(),
@@ -728,18 +649,12 @@ pub fn plan_demote_unit(
         impact_rows,
         pre_restore_diff_hash: None,
     };
-
     if blockers.is_empty() {
         Ok(plan)
     } else {
         Err(DemoteBlocked { plan, blockers, exit_code: EXIT_LIFECYCLE })
     }
 }
-
-/// Build the updated `DomainManifest` batch for a transition: the unit itself
-/// plus every cascaded domain (when `cascade`), each stamped with the target
-/// phase and the transition anchor. Paths are `<root_dir>/manifest.yaml` —
-/// the rollback contract used by `domains/containment`.
 pub fn build_manifest_updates(
     unit: &UnitState,
     target: &PhaseId,
@@ -777,9 +692,6 @@ pub fn build_manifest_updates(
     }
     updates
 }
-
-/// Validate a transition event: the anchor must be a non-empty sha and the
-/// event must actually move the unit between phases.
 pub fn handle_transition_event(event: TransitionEvent) -> Result<(), PluginErr> {
     if event.anchor_sha.trim().is_empty() {
         return Err(PluginErr {

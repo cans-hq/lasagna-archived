@@ -1,13 +1,7 @@
-//! Deterministic in-memory `RustWorkspacePort` fake mirroring the lasagna
-//! workspace shape (two contract crates, two kernel domains, one plugin).
-//! Zero filesystem IO — `quarantined_fakes` material for P4 harnesses.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
 use crate::core::resolver::package_name_of;
 use crate::ports::RustWorkspacePort;
-
 const CANNED_MANIFESTS: &[(&str, &str)] = &[
     ("Cargo.toml", "[workspace]\nmembers = []\n"),
     (
@@ -31,10 +25,8 @@ const CANNED_MANIFESTS: &[(&str, &str)] = &[
         "[package]\nname = \"plugin-lang-rust\"\n\n[dependencies]\nkernel-ir = { path = \"../../contracts/kernel-ir\" }\nplugin-abi = { path = \"../../contracts/plugin-abi\" }\n",
     ),
 ];
-
 #[derive(Debug, Default)]
 pub struct FakeCargoAdapter;
-
 impl FakeCargoAdapter {
     fn package_index() -> BTreeMap<PathBuf, String> {
         CANNED_MANIFESTS
@@ -46,7 +38,6 @@ impl FakeCargoAdapter {
             .collect()
     }
 }
-
 impl RustWorkspacePort for FakeCargoAdapter {
     fn read_manifests(&self, _root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         Ok(CANNED_MANIFESTS
@@ -54,7 +45,6 @@ impl RustWorkspacePort for FakeCargoAdapter {
             .map(|(path, body)| (PathBuf::from(*path), body.to_string()))
             .collect())
     }
-
     fn resolve_package_name(&self, unit_root: &Path) -> Option<String> {
         let index = Self::package_index();
         index

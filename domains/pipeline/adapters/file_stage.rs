@@ -1,28 +1,10 @@
-//! Shared bounded-IO staging helpers for the pipeline adapters (P3).
-//!
-//! Both the `FsWorkspaceReader` (light module staging) and the
-//! `RayonTreeSitterPool` (cache-first CST staging) enumerate files strictly
-//! from the `WorkspaceSnapshot` — never from a raw filesystem walk — read
-//! each file once with a size ceiling, and hash it with `blake3`. AST
-//! extraction (exports / raw imports / pragmas / captures) requires a
-//! linked tree-sitter grammar provider, which is plugin-side surface: the
-//! pool reuses cached `ParsedModule` payloads (which carry full AST data
-//! from earlier richer runs) and stages file-level IR otherwise.
-
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::workspace::{DomainId, LayerKind, UnitState, WorkspaceSnapshot};
-
-/// Per-file read ceiling for module staging (16 MiB). Larger files fault the
-/// stage with a descriptive error instead of buffering unbounded bytes.
 const MAX_STAGE_BYTES: u64 = 16 * 1024 * 1024;
-
-/// One staged source file: path, owning domain, layer, content hash, and
-/// byte length.
 pub(crate) struct StagedFile {
     pub path: PathBuf,
     pub domain: Option<DomainId>,
@@ -30,10 +12,6 @@ pub(crate) struct StagedFile {
     pub hash: [u8; 32],
     pub bytes_len: usize,
 }
-
-/// Enumerate every file declared by the snapshot (unit layers + root files),
-/// deduplicated and sorted. The snapshot is the single source of truth — no
-/// directory walking happens here.
 pub(crate) fn enumerate_unit_files(snap: &WorkspaceSnapshot) -> Vec<(PathBuf, Option<DomainId>, Option<LayerKind>)> {
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut out: Vec<(PathBuf, Option<DomainId>, Option<LayerKind>)> = Vec::new();
@@ -55,10 +33,6 @@ pub(crate) fn enumerate_unit_files(snap: &WorkspaceSnapshot) -> Vec<(PathBuf, Op
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
-
-/// Resolve a snapshot-recorded path against the repo root (absolute recorded
-/// paths pass through; recorded module paths keep their snapshot spelling and
-/// are only rebased for reading).
 pub(crate) fn resolve_repo_path(snap: &WorkspaceSnapshot, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -68,8 +42,6 @@ pub(crate) fn resolve_repo_path(snap: &WorkspaceSnapshot, path: &Path) -> PathBu
         snap.repo_root.join(path)
     }
 }
-
-/// Read one file with a size ceiling and compute its `blake3` digest.
 pub(crate) fn read_and_hash(path: &Path) -> Result<(Vec<u8>, [u8; 32]), String> {
     let file =
         File::open(path).map_err(|err| format!("open {}: {err}", path.display()))?;
@@ -88,17 +60,9 @@ pub(crate) fn read_and_hash(path: &Path) -> Result<(Vec<u8>, [u8; 32]), String> 
     let hash: [u8; 32] = *blake3::hash(&bytes).as_bytes();
     Ok((bytes, hash))
 }
-
-/// Deterministic BPE estimate (`ceil(bytes / 4)`): the real tokenizer count
-/// is the `ctx-bpe` plugin's measurement; adapters only stage the estimate
-/// so token-budget diagnostics have a bounded approximation.
 pub(crate) fn estimate_bpe_tokens(bytes_len: usize) -> u32 {
     (bytes_len as u64).div_ceil(4).min(u64::from(u32::MAX)) as u32
 }
-
-/// Whether a path sits inside the configured fakes directory
-/// (`topology.naming.fakes_dir`, default `adapters/fakes`) — the topology
-/// convention for quarantined fake adapters, not language syntax.
 pub(crate) fn is_fake_adapter_path(snap: &WorkspaceSnapshot, path: &Path) -> bool {
     let fakes_dir = snap.config.topology.naming.fakes_dir.trim_matches('/');
     let fakes_segments: Vec<&str> =
@@ -118,11 +82,6 @@ pub(crate) fn is_fake_adapter_path(snap: &WorkspaceSnapshot, path: &Path) -> boo
             == fakes_segments
     })
 }
-
-/// Stage a file-level `ParsedModule` from a staged file: hash, token
-/// estimate, domain/layer attribution, and fake-adapter topology flag. AST
-/// payloads (exports, raw imports, pragmas, captures) stay empty unless a
-/// cached module supplies them.
 pub(crate) fn stage_module(snap: &WorkspaceSnapshot, staged: &StagedFile) -> ParsedModule {
     ParsedModule {
         path: staged.path.clone(),
@@ -138,16 +97,9 @@ pub(crate) fn stage_module(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Par
         captures: std::collections::BTreeMap::new(),
     }
 }
-
-/// Textual `InlinePragma` extraction (P3): bounded line scan for waive
-/// marker comments (grammar documented on `extract_field` below).
-/// Tree-sitter capture-based extraction replaces this at P4 (the CST pool
-/// owns the capture route); until grammars mount, the marker scan is the
-/// auditable waiver ledger source.
 fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<kernel_ir::idl::module_ir::InlinePragma> {
     use kernel_ir::idl::lifecycle::PhaseId;
     use kernel_ir::idl::module_ir::{InlinePragma, LineColSpan};
-
     let abs = resolve_repo_path(snap, &staged.path);
     let content = match std::fs::read_to_string(&abs) {
         Ok(content) => content,
@@ -160,7 +112,6 @@ fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<ker
             Some(pos) => &trimmed[pos + "lasagna:waive ".len()..],
             None => continue,
         };
-        // grammar: <rule-id> until:<Pn> [reason:<text>] [approved_by:<text>]
         let rule_id = marker.split_whitespace().next().unwrap_or_default().to_string();
         if rule_id.is_empty() {
             continue;
@@ -187,9 +138,26 @@ fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<ker
     }
     pragmas
 }
-
-/// Extract `key:<value>` from a marker tail; the value runs until the next
-/// `key:` boundary or end-of-line.
+fn rename_with_backoff(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    const ATTEMPTS: usize = 5;
+    let mut delay_ms = 10u64;
+    for attempt in 0..ATTEMPTS {
+        match std::fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let retryable = cfg!(windows)
+                    && err.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt + 1 < ATTEMPTS;
+                if !retryable {
+                    return Err(err);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = delay_ms.saturating_mul(2);
+            }
+        }
+    }
+    Err(std::io::Error::other("atomic rename retry exhausted"))
+}
 fn extract_field<'a>(marker: &'a str, key: &str) -> Option<&'a str> {
     let start = marker.find(key)? + key.len();
     let value = &marker[start..];
@@ -197,14 +165,8 @@ fn extract_field<'a>(marker: &'a str, key: &str) -> Option<&'a str> {
     let end = end.min(value.find(" reason:").unwrap_or(value.len()));
     Some(value[..end].trim_end())
 }
-
-/// Bounded atomic write: create parent directories, write
-/// `<name>.<pid>.tmp`, fsync, then rename over the destination (the ARCH
-/// §6.2 write protocol). Windows lock contention surfaces as an `Err` string
-/// for the caller to classify.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -221,14 +183,11 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         file.write_all(bytes).map_err(|err| format!("write {}: {err}", tmp.display()))?;
         file.sync_all().map_err(|err| format!("sync {}: {err}", tmp.display()))?;
     }
-    std::fs::rename(&tmp, path).map_err(|err| {
+    rename_with_backoff(&tmp, path).map_err(|err| {
         let _ = std::fs::remove_file(&tmp);
         format!("rename {} -> {}: {err}", tmp.display(), path.display())
     })
 }
-
-/// Unit lookup helper mirroring the core ownership rule (longest root
-/// prefix), for adapter-side attribution.
 #[allow(dead_code)]
 pub(crate) fn unit_of_path<'a>(
     snap: &'a WorkspaceSnapshot,

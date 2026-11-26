@@ -10,8 +10,7 @@ use plugin_abi::idl::hooks::{
 };
 
 use crate::core::stage_plan::{
-    active_contract_ids, build_domain_graph, contract_diff_diagnostics,
-    extract_published_contracts, filter_unit_diagnostics, global_rule_config,
+    build_domain_graph, extract_published_contracts, filter_unit_diagnostics, global_rule_config,
     resolve_max_workers, unit_scope_specs, unit_stage_enabled, unit_test_globs,
 };
 use crate::flow::run_check::{PipelineError, PipelinePorts};
@@ -33,9 +32,10 @@ fn eval_rules_for_layer(
     modules: &[ParsedModule],
     graph: &DomainGraph,
     snap: &WorkspaceSnapshot,
+    import_edges: &[ImportEdge],
     target_layer: PipelineLayer,
 ) -> Vec<Diagnostic> {
-    let cfg = global_rule_config(snap, graph);
+    let cfg = global_rule_config(snap, graph, import_edges);
     hooks
         .rules
         .iter()
@@ -88,7 +88,7 @@ pub fn run_l1_static(
     snap: &WorkspaceSnapshot,
 ) -> Vec<Diagnostic> {
     let empty_graph = DomainGraph { nodes: Vec::new(), edges: Vec::new() };
-    eval_rules_for_layer(hooks, modules, &empty_graph, snap, PipelineLayer::L1)
+    eval_rules_for_layer(hooks, modules, &empty_graph, snap, &[], PipelineLayer::L1)
 }
 
 pub fn run_l2_static(
@@ -97,7 +97,7 @@ pub fn run_l2_static(
     snap: &WorkspaceSnapshot,
 ) -> Vec<Diagnostic> {
     let empty_graph = DomainGraph { nodes: Vec::new(), edges: Vec::new() };
-    eval_rules_for_layer(hooks, modules, &empty_graph, snap, PipelineLayer::L2)
+    eval_rules_for_layer(hooks, modules, &empty_graph, snap, &[], PipelineLayer::L2)
 }
 
 pub fn run_l3_static(
@@ -108,7 +108,7 @@ pub fn run_l3_static(
 ) -> Result<(Vec<Diagnostic>, DomainGraph), PipelineError> {
     let edges = resolve_all_imports(hooks, root, modules);
     let graph = build_domain_graph(snap, &edges);
-    let mut diags = eval_rules_for_layer(hooks, modules, &graph, snap, PipelineLayer::L3);
+    let mut diags = eval_rules_for_layer(hooks, modules, &graph, snap, &edges, PipelineLayer::L3);
     diags.extend(eval_lifecycle(hooks, modules, &graph, snap));
     Ok((diags, graph))
 }

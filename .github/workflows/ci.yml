@@ -1,21 +1,17 @@
 name: lasagna-ci
-
 on:
   push:
     branches: [main]
   pull_request:
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
 env:
   LASAGNA_RES: min
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_BUILD_JOBS: "1"
   RAYON_NUM_THREADS: "1"
-
 jobs:
   verify:
     name: Phase Gate (${{ matrix.os }} · ${{ env.LASAGNA_RES }})
@@ -28,14 +24,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-
       - uses: extractions/setup-just@v2
-
       - name: Bootstrap Topology & DAG Gate
         run: |
           just bootstrap-verify
           just dag-guard
-
       - name: Check Active Rust Members
         id: members
         shell: bash
@@ -45,21 +38,17 @@ jobs:
           else
             echo "has_crates=false" >> "$GITHUB_OUTPUT"
           fi
-
       - uses: dtolnay/rust-toolchain@stable
         if: steps.members.outputs.has_crates == 'true'
         with:
           profile: minimal
-
       - uses: Swatinem/rust-cache@v2
         if: steps.members.outputs.has_crates == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Build (min-res profile)
         if: steps.members.outputs.has_crates == 'true'
         run: just build
-
       - name: Test P3+ Units (min-res profile)
         if: steps.members.outputs.has_crates == 'true'
         shell: bash
@@ -67,7 +56,6 @@ jobs:
           if grep -rqE '^phase:\s*P[34]' contracts/*/manifest.yaml domains/*/manifest.yaml plugins/*/manifest.yaml apps/*/manifest.yaml platform/*/manifest.yaml 2>/dev/null; then
             just test
           fi
-
       - name: Self-Hosted LASAGNA Check
         if: steps.members.outputs.has_crates == 'true'
         run: just check global

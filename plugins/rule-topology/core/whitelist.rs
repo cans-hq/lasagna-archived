@@ -1,27 +1,17 @@
-//! L1 topology rule evaluation for `rule-topology` (P3).
-//!
-//! Enforces whitelist membership, depth, dir-layer file limits, banned
-//! stems/patterns, and zero-loc modules from the serialized topology config.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
 use serde_json::Value;
-
 const EXIT_TOPOLOGY: u8 = 1;
-
 fn str_list(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default()
 }
-
 fn u32_of(v: Option<&Value>) -> Option<u32> {
     v.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
 }
-
 fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
     let direct = cfg.get(key).filter(|v| !v.is_null());
     direct
@@ -29,18 +19,14 @@ fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
         .or_else(|| cfg.get("snapshot").and_then(|s| s.get(key)).filter(|v| !v.is_null()))
         .or_else(|| cfg.get("snapshot").and_then(|s| s.get("config")).and_then(|c| c.get(key)).filter(|v| !v.is_null()))
 }
-
 fn topology_of(cfg: &Value) -> Option<&Value> {
     section(cfg, "topology")
 }
-
-/// Simple `**`-aware glob match (segment `*`/`?` wildcards, `**` spans).
 fn glob_match(pattern: &str, path: &str) -> bool {
     let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     seg_match(&pat, &segs)
 }
-
 fn seg_match(pat: &[&str], segs: &[&str]) -> bool {
     match pat.first() {
         None => segs.is_empty(),
@@ -56,13 +42,11 @@ fn seg_match(pat: &[&str], segs: &[&str]) -> bool {
         },
     }
 }
-
 fn seg_lit_match(pat: &str, text: &str) -> bool {
     let p: Vec<char> = pat.chars().collect();
     let t: Vec<char> = text.chars().collect();
     lit_go(&p, &t)
 }
-
 fn lit_go(p: &[char], t: &[char]) -> bool {
     match p.first() {
         None => t.is_empty(),
@@ -71,7 +55,6 @@ fn lit_go(p: &[char], t: &[char]) -> bool {
         Some(c) => !t.is_empty() && t[0] == *c && lit_go(&p[1..], &t[1..]),
     }
 }
-
 fn diagnostic(
     rule_id: &str,
     code: &str,
@@ -97,7 +80,6 @@ fn diagnostic(
         actions: Vec::new(),
     }
 }
-
 fn macro_root(path: &str) -> Option<&str> {
     let first = path.split('/').next()?;
     match first {
@@ -105,7 +87,6 @@ fn macro_root(path: &str) -> Option<&str> {
         _ => None,
     }
 }
-
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let topo = topology_of(cfg);
@@ -130,14 +111,9 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let dir_layer_max: Option<u32> = file_limits
         .and_then(|f| f.get("dir_layer"))
         .and_then(|d| u32_of(d.get("max")));
-
     for m in batch {
         let path_str = m.path.to_string_lossy().into_owned();
         let rel = path_str.trim_start_matches("./").to_string();
-
-        // zero-loc: modules with zero staged content are structural refuse.
-        // (bpe_tokens is the staged content size proxy — CST-less staging
-        // still sizes the file; AST-carrying modules keep their real count.)
         if reject_zero_loc {
             let loc = m.bpe_tokens as usize
                 + m.exports.len()
@@ -154,8 +130,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
-
-        // banned stems: utils/helpers/common/misc/shared/temp/scratch/debug.
         if !banned_stems.is_empty() {
             let stems: Vec<&str> = rel
                 .split('/')
@@ -173,8 +147,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
-
-        // banned patterns: _v2, _old, _copy, .bak, .tmp.
         for pat in &banned_patterns {
             let regex_like = pat.trim_start_matches('^').trim_end_matches('$');
             let suffix = regex_like.strip_prefix("^.*").or_else(|| regex_like.strip_prefix(".*")).unwrap_or(regex_like);
@@ -193,8 +165,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 }
             }
         }
-
-        // depth: paths deeper than max_depth inside a unit root are illegal.
         if let Some(max) = max_depth {
             if let Some(root) = macro_root(&rel) {
                 let depth = rel.split('/').count().saturating_sub(2);
@@ -211,8 +181,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 }
             }
         }
-
-        // dir-layer file limits: more files than dir_layer.max in one layer dir.
         if let Some(max_files) = dir_layer_max {
             let mut parent = m.path.clone();
             parent.pop();
@@ -235,8 +203,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
-
-        // whitelist: files outside unit roots must match root_allowlist.
         if !root_allowlist.is_empty() {
             let in_unit_root = macro_root(&rel).is_some();
             let whitelisted = root_allowlist
@@ -254,8 +220,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
     }
-
-    // max-pragmas-per-unit: waiver pressure per unit.
     let pragma_max: u32 = cfg
         .get("max_pragmas_per_unit")
         .and_then(Value::as_u64)
@@ -284,6 +248,5 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             ));
         }
     }
-
     diags
 }

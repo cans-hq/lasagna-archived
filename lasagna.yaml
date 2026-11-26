@@ -1,8 +1,6 @@
 schema_version: 1
-
 workspace:
   mode: greenfield
-
 topology:
   max_depth: 3
   enforce_strict_whitelist: true
@@ -28,17 +26,14 @@ topology:
   case_insensitive_collision_check: true
   barrel_policy: domain_root_only
   legacy_paths: []
-
   flat_max_loc: 500
   dir_required_loc: 800
   max_loc_per_unit: 8000
   reject_zero_loc_files: true
-
   yaml_strict:
     deny_unknown_fields: true
     reject_duplicate_keys: true
     reject_anchors_aliases: true
-
   file_limits:
     dir_layer:
       min: 2
@@ -46,7 +41,6 @@ topology:
       max: 8
     contract_max: 8
     tests_max: 20
-
   units:
     unit_roots:
       "domains/*": { from_manifest: true }
@@ -58,7 +52,6 @@ topology:
       "infra/*": { kind: infra }
     core: [apps, frontend, domains, contracts, platform, packages, infra]
     extensions: plugins
-
   naming:
     flat_pattern: "{unit}.{layer}.{ext}"
     fakes_dir: "adapters/fakes"
@@ -69,7 +62,6 @@ topology:
       prop: "*.prop.*"
       integration: "*.integration.*"
       e2e: "*.e2e.*"
-
   defaults:
     domain:
       allowed_layers: [flow, core, ports, adapters, tests]
@@ -101,7 +93,6 @@ topology:
       allowed_layers: [manifests, charts, tests]
       layout: flat
       enforce_flat_pattern: false
-
   banned_stems: [utils, helpers, common, misc, shared, temp, scratch, debug]
   banned_patterns:
     - "^.*(_v\\d+|_old|_copy|\\.bak)$"
@@ -110,7 +101,6 @@ topology:
     codegen:
       paths: ["contracts/*/gen/**"]
       bypass_depth: true
-
 contracts:
   default_mode: domain_federated
   default_max_dependents: 8
@@ -119,7 +109,6 @@ contracts:
     consumer_driven: { max_dependents: 4 }
     hub_and_spoke: { max_dependents: unlimited, require_additive_only: true }
     domain_federated: { max_dependents: 8 }
-
 namespaces:
   enforce_ownership: true
   locks:
@@ -134,14 +123,12 @@ namespaces:
       pattern: "adapters/fakes/**"
       except: ["domains/*/tests/**", "plugins/*/tests/**"]
       severity: error
-
 reachability:
   production_unit_kinds: [app, frontend, contract]
   extra_production_roots: []
   test_roots: ["*/tests/**"]
   honor_dynamic_entrypoints: true
   external_roots: {}
-
 token_budget:
   tokenizer: cl100k_base
   warn_threshold: 0.8
@@ -159,7 +146,6 @@ token_budget:
     strip_unreferenced_symbols: true
     strip_private_impls: true
     overflow_action: error
-
 plugins_config:
   rule-topology:
     rule_of_three: { enabled: true, min_domains: 3, min_ast_nodes: 40 }
@@ -169,7 +155,6 @@ plugins_config:
     token_multiplier: 1.4
     stub_sentinels: ["todo!()", "unimplemented!()", "Err(NotImplemented)"]
     purity_banned_in_core: ["std::fs", "std::net", "std::time", "std::env", "unwrap(", "expect(", "unsafe ", "static mut"]
-
 lifecycle:
   plugin: lifecycle-sdd
   preset: "local:builtin/sdd-5"
@@ -270,7 +255,6 @@ lifecycle:
         - { rule_id: "rule-topology/strict-single-file-dir", target: "**" }
       quarantine: { min_upstream_phase: P4, allow_fake_fallback: false }
       ci_plan: { stages: [1, 2, 3, 4, 5, 6], test_globs: ["*"], app_mount_policy: Production, strict: true }
-
 containment:
   isolation:
     env_scrub: ["LD_*", "DYLD_*", "NODE_OPTIONS", "PYTHONPATH", "RUSTFLAGS"]
@@ -299,7 +283,6 @@ containment:
       - "**/*.bak"
       - "**/scratch.*"
       - "**/temp.*"
-
 plugins:
   lockfile: lasagna.lock
   index_cache: .lasagna/plugins.idx
@@ -324,13 +307,11 @@ plugins:
     - cmd-scaffolder
     - codegen-idl
   external_enabled: []
-
 pipeline:
   fail_fast: true
   l4_l5_max_workers: "1"
   affected_pruning: true
   baseline_ratchet: .lasagna/baseline.json
-
 platform:
   cache_dir: .lasagna/cache
   hash_algorithm: blake3
@@ -341,7 +322,6 @@ platform:
     - .lasagna/baseline.json
     - Cargo.toml
     - Cargo.lock
-
 telemetry:
   default_format: tty
   sarif_taxonomies: [CWE, SOC2, ISO27001]
@@ -350,7 +330,6 @@ telemetry:
     sse_bind: "127.0.0.1:7420"
   audit_log: .lasagna/audit/events.jsonl
   allowed_signers: .lasagna/allowed_signers
-
 reporting:
   output: null
   output_dir: .lasagna/reports

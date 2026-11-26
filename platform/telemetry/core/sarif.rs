@@ -1,37 +1,11 @@
-//! SARIF 2.1.0 emitter (pure, deterministic).
-//!
-//! Builds a single flat `runs[0]` document from the full (unpaginated — SARIF
-//! bypasses pagination per §4.0.2) diagnostic set, with:
-//!
-//! * `$schema` pinned to the SARIF 2.1.0 schemastore document,
-//! * `version` fixed to `"2.1.0"`,
-//! * `tool.driver` = `lasagna` (version from the crate manifest, a
-//!   compile-time constant — no runtime clock/env access),
-//! * `tool.driver.rules[]` deduplicated in first-appearance order,
-//! * governance taxonomies (`CWE` / `SOC2` / `ISO27001`) surfaced as
-//!   `tool.extensions[]` tool components (the SARIF-native home for taxonomy
-//!   components; a literal `driver.taxa` key is not part of the 2.1.0 schema),
-//! * `results[]` with `ruleId`, severity `level` mapping
-//!   (Error→`"error"`, Warning→`"warning"`, Info→`"note"`), `message.text`,
-//!   and `locations[0].physicalLocation` with `artifactLocation.uri` +
-//!   `region.startLine`/`startColumn`,
-//! * `invocations[0].exitCode`/`executionSuccessful` from the `CheckReport`
-//!   (no timestamps — determinism law).
-//!
-//! Empty diagnostic input still renders a fully valid SARIF document with an
-//! empty `results[]` array.
-
 use kernel_ir::idl::reports::CheckReport;
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity, TelemetryError};
 use serde_json::{json, Map, Value};
-
-/// Render the SARIF 2.1.0 document for a check run.
 pub fn render_sarif_2_1_0(
     report: &CheckReport,
     all_diagnostics: &[Diagnostic],
     taxonomies: &[String],
 ) -> Result<String, TelemetryError> {
-    // Deduplicated rule descriptors in first-appearance (deterministic) order.
     let mut rule_ids: Vec<&str> = Vec::new();
     for d in all_diagnostics {
         if !rule_ids.contains(&d.rule_id.as_str()) {
@@ -53,9 +27,7 @@ pub fn render_sarif_2_1_0(
             })
         })
         .collect();
-
     let results: Vec<Value> = all_diagnostics.iter().map(sarif_result).collect();
-
     let extensions: Vec<Value> = taxonomies
         .iter()
         .map(|t| {
@@ -65,7 +37,6 @@ pub fn render_sarif_2_1_0(
             })
         })
         .collect();
-
     let mut driver = Map::new();
     driver.insert("name".to_string(), json!("lasagna"));
     driver.insert(
@@ -73,13 +44,11 @@ pub fn render_sarif_2_1_0(
         json!(env!("CARGO_PKG_VERSION")),
     );
     driver.insert("rules".to_string(), Value::Array(rules));
-
     let mut tool = Map::new();
     tool.insert("driver".to_string(), Value::Object(driver));
     if !extensions.is_empty() {
         tool.insert("extensions".to_string(), Value::Array(extensions));
     }
-
     let run = json!({
         "tool": Value::Object(tool),
         "invocations": [
@@ -91,26 +60,20 @@ pub fn render_sarif_2_1_0(
         "columnKind": "unicodeCodePoints",
         "results": results,
     });
-
     let doc = json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
         "runs": [run],
     });
-
     serde_json::to_string_pretty(&doc)
         .map_err(|e| TelemetryError::SerializationFault(e.to_string()))
 }
-
-/// Map one `Diagnostic` into a SARIF `result` object.
 fn sarif_result(d: &Diagnostic) -> Value {
     let level = match d.severity {
         Severity::Error => "error",
         Severity::Warning => "warning",
         Severity::Info => "note",
     };
-
-    // physicalLocation: artifact URI always, region only when a span exists.
     let mut physical = Map::new();
     physical.insert(
         "artifactLocation".to_string(),
@@ -125,8 +88,6 @@ fn sarif_result(d: &Diagnostic) -> Value {
             }),
         );
     }
-
-    // Governance context rides in the standard property bag.
     let mut properties = Map::new();
     properties.insert("pipelineLayer".to_string(), json!(layer_label(d.pipeline_layer)));
     properties.insert("exitCode".to_string(), json!(d.exit_code));
@@ -139,7 +100,6 @@ fn sarif_result(d: &Diagnostic) -> Value {
     if let Some(symbol) = &d.symbol {
         properties.insert("symbol".to_string(), json!(symbol));
     }
-
     json!({
         "ruleId": d.rule_id,
         "level": level,
@@ -148,7 +108,6 @@ fn sarif_result(d: &Diagnostic) -> Value {
         "properties": Value::Object(properties),
     })
 }
-
 fn layer_label(layer: PipelineLayer) -> &'static str {
     match layer {
         PipelineLayer::L0 => "L0",

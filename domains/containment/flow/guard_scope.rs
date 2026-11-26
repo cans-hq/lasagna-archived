@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
 use kernel_ir::idl::audit::{
     ActorIdentity, ArtifactRef, AuditCategory, AuditEvent, AuditOutcome, QuarantineEntry,
     QuarantineManifest, RepoContext, TelemetrySink,
@@ -9,14 +8,12 @@ use kernel_ir::idl::lifecycle::PhaseSpec;
 use kernel_ir::idl::reports::{SweepArtifactRow, SweepReport, SweepViolationKind};
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use plugin_abi::idl::hooks::{DemotionPlan, TransitionPlan};
-
 use crate::core::quarantine::plan_sweep_targets;
 use crate::core::scope_guard::{
     evaluate_hard_locks, evaluate_scope_and_write_rules, evaluate_scope_and_write_rules_units,
     is_live_unit_target, normalize_lexical, path_starts_with_os, validate_filename_template,
 };
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
-
 #[derive(Debug, Clone)]
 pub enum ContainmentError {
     NotImplemented,
@@ -36,7 +33,6 @@ pub enum ContainmentError {
     GitFault(String),
     LockBusy,
 }
-
 impl From<ContainmentFault> for ContainmentError {
     fn from(err: ContainmentFault) -> Self {
         match err {
@@ -52,18 +48,15 @@ impl From<ContainmentFault> for ContainmentError {
         }
     }
 }
-
 pub struct ContainmentPorts<'a> {
     pub(crate) worktree: &'a dyn WorktreePort,
     pub(crate) signer: &'a dyn SignerVerifyPort,
 }
-
 impl<'a> ContainmentPorts<'a> {
     pub fn new(worktree: &'a dyn WorktreePort, signer: &'a dyn SignerVerifyPort) -> Self {
         Self { worktree, signer }
     }
 }
-
 fn expand_unit_specs(units: &[UnitScopeSpec]) -> Vec<UnitScopeSpec> {
     units
         .iter()
@@ -78,20 +71,11 @@ fn expand_unit_specs(units: &[UnitScopeSpec]) -> Vec<UnitScopeSpec> {
         })
         .collect()
 }
-
 fn repo_relative_lexical(target: &Path, root: &Path) -> PathBuf {
     let norm_target = normalize_lexical(target);
     let norm_root = normalize_lexical(root);
     norm_target.strip_prefix(&norm_root).map(PathBuf::from).unwrap_or(norm_target)
 }
-
-/// Report-sink output guard (ARCH §4.0.3 / §9.3 sink table):
-/// * `filename_template` must only use allowed variables (Exit 1 at load);
-/// * a target landing inside a live unit source tree is rejected (Exit 1,
-///   belt-and-suspenders with the reporting layer — `live_unit_files` may be
-///   exact files or unit roots, both are matched by prefix containment);
-/// * hard-control locks outside `output_dir` are `HARD_LOCK_TAMPER` (Exit 6);
-/// * anything outside `output_dir` requires `allow_out_of_scope` (Exit 6).
 pub fn check_out_of_scope_output(
     root: &Path,
     target: &Path,
@@ -122,16 +106,14 @@ pub fn check_out_of_scope_output(
     }
     Err(ContainmentError::ScopeViolation(rel_target))
 }
-
 pub fn verify_l0_hard_locks(
     root: &Path,
     hard_locks: &[String],
     ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
-    let dirty = ports.worktree.dirty_files(root)?;
-    Ok(evaluate_hard_locks(&dirty, hard_locks))
+    let state = ports.worktree.dirty_state(root)?;
+    Ok(evaluate_hard_locks(&state.dirty, hard_locks))
 }
-
 pub fn verify_l6_scope_and_locks(
     root: &Path,
     scope: &ExecutionScope,
@@ -139,10 +121,9 @@ pub fn verify_l6_scope_and_locks(
     legacy_paths: &[PathBuf],
     ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
-    let dirty = ports.worktree.dirty_files(root)?;
-    Ok(evaluate_scope_and_write_rules(&dirty, scope, phase, legacy_paths).diagnostics)
+    let state = ports.worktree.dirty_state(root)?;
+    Ok(evaluate_scope_and_write_rules(&state.dirty, &state.added, scope, phase, legacy_paths).diagnostics)
 }
-
 pub fn verify_l6_scope_and_locks_batch(
     root: &Path,
     scope: &ExecutionScope,
@@ -150,30 +131,26 @@ pub fn verify_l6_scope_and_locks_batch(
     legacy_paths: &[PathBuf],
     ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
-    let dirty = ports.worktree.dirty_files(root)?;
+    let state = ports.worktree.dirty_state(root)?;
     let expanded = expand_unit_specs(units);
-    Ok(evaluate_scope_and_write_rules_units(&dirty, scope, &expanded, legacy_paths).diagnostics)
+    Ok(evaluate_scope_and_write_rules_units(&state.dirty, &state.added, scope, &expanded, legacy_paths).diagnostics)
 }
-
 pub fn read_dirty_paths(
     root: &Path,
     ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<String>, ContainmentError> {
-    let dirty = ports.worktree.dirty_files(root)?;
-    Ok(dirty.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+    let state = ports.worktree.dirty_state(root)?;
+    Ok(state.dirty.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
 }
-
 pub fn read_head_sha(root: &Path, ports: &ContainmentPorts<'_>) -> Result<String, ContainmentError> {
     Ok(ports.worktree.head_sha(root)?)
 }
-
 pub fn sync_harness_files(
     updates: &[(PathBuf, String)],
     ports: &ContainmentPorts<'_>,
 ) -> Result<(), ContainmentError> {
     Ok(ports.worktree.sync_harnesses_batch(updates)?)
 }
-
 pub fn run_sweep_batch(
     root: &Path,
     lock_path: &Path,
@@ -185,8 +162,8 @@ pub fn run_sweep_batch(
 ) -> Result<QuarantineManifest, ContainmentError> {
     ports.worktree.acquire_lock(lock_path)?;
     let res = if candidates.is_empty() {
-        ports.worktree.dirty_files(root).and_then(|dirty| {
-            let t = plan_sweep_targets(&dirty, scope, auto_purge_patterns).quarantine_targets;
+        ports.worktree.dirty_state(root).and_then(|state| {
+            let t = plan_sweep_targets(&state.dirty, scope, auto_purge_patterns).quarantine_targets;
             ports.worktree.move_to_quarantine(root, &t, quarantine_dir)
         })
     } else {
@@ -197,7 +174,6 @@ pub fn run_sweep_batch(
     lock_res?;
     Ok(manifest)
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_sweep_report(
     root: &Path,
@@ -247,7 +223,6 @@ pub fn run_sweep_report(
         next_actions: Vec::new(),
     })
 }
-
 #[allow(clippy::too_many_arguments)]
 fn emit_sweep_audit(
     telemetry: Option<&dyn TelemetrySink>,
@@ -281,7 +256,6 @@ fn emit_sweep_audit(
         artifacts,
     });
 }
-
 fn classify_entry_kind(reason: &str) -> SweepViolationKind {
     if reason.contains("HARD_LOCK_TAMPER") {
         SweepViolationKind::HardLockTamper
@@ -293,7 +267,6 @@ fn classify_entry_kind(reason: &str) -> SweepViolationKind {
         SweepViolationKind::OutOfScope
     }
 }
-
 fn entry_to_row(e: &QuarantineEntry) -> SweepArtifactRow {
     let hex: String = e.pre_blake3[..4].iter().map(|b| format!("{b:02x}")).collect();
     SweepArtifactRow {

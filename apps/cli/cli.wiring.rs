@@ -1,23 +1,14 @@
-//! `apps/cli` wiring (P3): snapshot assembly, port/plugin mounting, and the
-//! command handlers behind every `lasagna` verb.
-//!
-//! Only the check-critical boot slice is mounted with live plugins; P2
-//! plugins (`sync-harnesses`, `cmd-scaffolder`, `lang-{ts,go,python}`,
-//! `codegen-idl`, `mcp-server`) degrade to explicit exit-7 refusals instead
-//! of panicking through their `todo!()` cores (ARCH §10.3 boot order).
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: flat app layout: one wiring file per unit; split blocked until app layer hybrid at P4 approved_by: p3-boot-slice
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
 use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::reports::ScreenPayload;
 use kernel_ir::idl::config::ReportFormat;
-use kernel_ir::idl::telemetry::{CheckOptions, ExecutionScope, ScreenId};
+use kernel_ir::idl::telemetry::{CheckStateFooter, CheckOptions, ExecutionScope, ScreenId};
 use kernel_ir::idl::workspace::{
     ContractId, ContractState, ControlFiles, DomainId, DomainManifest, LayerKind, LayoutOverride,
     LockfileManifest, SourceUri, TopologyLayout, UnitId, UnitKind, UnitState, WorkspaceSnapshot,
@@ -26,7 +17,6 @@ use plugin_abi::idl::hooks::{
     ContextPlugin, ContextSlice, ContextTier, ContractDiffHook, DemoteMode, DemoteOpts,
     HookBundle, LifecyclePlugin, PromoteOpts, SyncPlugin,
 };
-
 use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
 use domain_containment::flow::guard_scope::ContainmentPorts;
 use domain_containment::flow::transition::{execute_demote, execute_promote, execute_promote_wave};
@@ -46,33 +36,110 @@ use plugin_lang_rust::LangRustPlugin;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_rule_dag_purity::RuleDagPurityPlugin;
 use plugin_rule_topology::RuleTopologyPlugin;
-
 use platform_cache::adapters::fs_store::FsCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
-
 const MACRO_ROOTS: [&str; 7] = ["domains", "plugins", "apps", "contracts", "platform", "frontend", "infra"];
-const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
-
 const EXIT_USAGE: u8 = 1;
 const EXIT_LIFECYCLE: u8 = 2;
 const EXIT_TOPOLOGY: u8 = 1;
 const EXIT_FAULT: u8 = 7;
-
-// ---------------------------------------------------------------------------
-// Snapshot assembly (YAML → resolved IR, cached as JSON for the pipeline)
-// ---------------------------------------------------------------------------
-
-fn die(code: u8, message: &str) -> ExitCode {
+pub(crate) fn die(code: u8, message: &str) -> ExitCode {
     eprintln!("lasagna: {message}");
+    eprintln!("{}", state_footer_line(code));
     ExitCode::from(code)
 }
-
+fn state_footer_line(exit_code: u8) -> String {
+    let footer = CheckStateFooter {
+        exit_code,
+        status: JsonlTelemetrySink::footer_status_for_exit_code(exit_code),
+        token_count: 0,
+        next_actions: Vec::new(),
+    };
+    JsonlTelemetrySink::render_footer(&footer)
+}
+fn enforce_yaml_strict(raw: &str, origin: &str) -> Result<(), String> {
+    for (idx, line) in raw.lines().enumerate() {
+        let body = line.split('#').next().unwrap_or(line);
+        let mut chars = body.char_indices().peekable();
+        let mut prev_is_space = true;
+        while let Some((pos, ch)) = chars.next() {
+            let next = body[pos + ch.len_utf8()..].chars().next();
+            let boundary = prev_is_space && matches!(ch, '&' | '*');
+            if boundary && next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return Err(format!(
+                    "{origin}: yaml_strict rejects anchor/alias syntax at line {} ({}:) — plain values only",
+                    idx + 1,
+                    line.trim()
+                ));
+            }
+            prev_is_space = ch.is_ascii_whitespace();
+        }
+    }
+    if let Some((line_no, key)) = find_duplicate_key(raw) {
+        return Err(format!(
+            "{origin}: yaml_strict rejects duplicate key `{key}` at line {line_no}",
+        ));
+    }
+    Ok(())
+}
+fn find_duplicate_key(raw: &str) -> Option<(usize, String)> {
+    let mut stack: Vec<(usize, Vec<String>)> = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let body = line.split('#').next().unwrap_or(line);
+        let trimmed = body.trim_end();
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        let indent = body.len() - body.trim_start().len();
+        while let Some((top_indent, _)) = stack.last() {
+            if *top_indent >= indent {
+                stack.pop();
+            } else {
+                break;
+            }
+        }
+        let anchor = trimmed.trim_start();
+        if anchor.starts_with('-') {
+            continue;
+        }
+        let Some(key) = anchor.split(":").next().map(|k| k.trim().to_string()) else {
+            continue;
+        };
+        if key.is_empty() {
+            continue;
+        }
+        match stack.last_mut() {
+            Some((top_indent, seen)) if *top_indent == indent => {
+                if seen.contains(&key) {
+                    return Some((idx + 1, key));
+                }
+                seen.push(key.clone());
+            }
+            _ => stack.push((indent, vec![key.clone()])),
+        }
+        let rest = &anchor[key.len()..];
+        if rest.trim_start().starts_with('{') {
+            let mut flow_seen: Vec<String> = Vec::new();
+            for pair in rest.trim().trim_matches(|c| c == '{' || c == '}').split(',') {
+                let flow_key = pair.split(':').next().unwrap_or("").trim().to_string();
+                if flow_key.is_empty() {
+                    continue;
+                }
+                if flow_seen.contains(&flow_key) {
+                    return Some((idx + 1, flow_key));
+                }
+                flow_seen.push(flow_key);
+            }
+        }
+    }
+    None
+}
 fn load_config(root: &Path) -> Result<ResolvedGlobalConfig, String> {
     let raw = fs::read_to_string(root.join("lasagna.yaml"))
         .map_err(|err| format!("cannot read lasagna.yaml ({}): {err}", root.display()))?;
+    enforce_yaml_strict(&raw, "lasagna.yaml")?;
     serde_yml::from_str(&raw).map_err(|err| format!("lasagna.yaml failed schema validation: {err}"))
 }
-
 fn layer_kind_of(name: &str) -> Option<LayerKind> {
     Some(match name {
         "flow" => LayerKind::Flow,
@@ -93,7 +160,6 @@ fn layer_kind_of(name: &str) -> Option<LayerKind> {
         _ => return None,
     })
 }
-
 fn unit_kind_of(root: &str) -> UnitKind {
     match root {
         "domains" => UnitKind::Domain,
@@ -105,7 +171,6 @@ fn unit_kind_of(root: &str) -> UnitKind {
         _ => UnitKind::Infra,
     }
 }
-
 fn topology_of(manifest: &DomainManifest) -> TopologyLayout {
     match &manifest.layout {
         Some(LayoutOverride::Uniform(kernel_ir::idl::workspace::LayoutStyle::Flat)) => TopologyLayout::Flat,
@@ -125,10 +190,6 @@ fn topology_of(manifest: &DomainManifest) -> TopologyLayout {
         _ => TopologyLayout::Dir,
     }
 }
-
-/// Collect files under a unit-owned directory as REPO-RELATIVE paths
-/// (strip only the workspace root — snapshot file records resolve against
-/// `repo_root` in the pipeline reader).
 fn collect_unit_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     if depth > 3 {
         return;
@@ -145,32 +206,33 @@ fn collect_unit_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: us
         }
     }
 }
-
 fn read_manifest(unit_root: &Path) -> Result<DomainManifest, String> {
     let path = unit_root.join("manifest.yaml");
     let raw = fs::read_to_string(&path)
         .map_err(|err| format!("missing manifest.yaml in {} ({err})", unit_root.display()))?;
+    enforce_yaml_strict(&raw, &path.display().to_string())?;
     serde_yml::from_str(&raw).map_err(|err| format!("{} malformed: {err}", path.display()))
 }
-
-fn source_uri_of(raw: &str) -> SourceUri {
-    if let Some(path) = raw.strip_prefix("local:") {
-        return SourceUri::Local { path: PathBuf::from(path) };
-    }
-    SourceUri::Https { url: raw.to_string(), sha256: [0u8; 32] }
+fn source_uri_of(raw: &str) -> Result<SourceUri, String> {
+    domain_plugin_registry::flow::discover::parse_locked_source_uri(raw)
 }
-
-fn decode_hex32(raw: &str) -> [u8; 32] {
+fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 64 {
+        return Err(format!("malformed sha256 pin `{raw}`: expected 64 hex chars, got {}", bytes.len()));
+    }
     let mut out = [0u8; 32];
-    let chars: Vec<char> = raw.chars().collect();
-    for (i, slot) in out.iter_mut().enumerate() {
-        let lo = chars.get(i * 2).and_then(|c| c.to_digit(16));
-        let hi = chars.get(i * 2 + 1).and_then(|c| c.to_digit(16));
-        *slot = lo.zip(hi).map(|(l, h)| (l * 16 + h) as u8).unwrap_or(0);
+    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+        let high = (pair[0] as char).to_digit(16);
+        let low = (pair[1] as char).to_digit(16);
+        let (high, low) = (high, low);
+        let (Some(high), Some(low)) = (high, low) else {
+            return Err(format!("malformed sha256 pin `{raw}`: non-hex characters"));
+        };
+        *slot = (high * 16 + low) as u8;
     }
-    out
+    Ok(out)
 }
-
 fn hash_bytes(parts: &[&[u8]]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     for part in parts {
@@ -178,11 +240,9 @@ fn hash_bytes(parts: &[&[u8]]) -> [u8; 32] {
     }
     *hasher.finalize().as_bytes()
 }
-
 fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<WorkspaceSnapshot, String> {
     let mut units: BTreeMap<UnitId, UnitState> = BTreeMap::new();
     let mut contracts: BTreeMap<ContractId, ContractState> = BTreeMap::new();
-
     for macro_root in MACRO_ROOTS {
         let base = root.join(macro_root);
         if !base.is_dir() {
@@ -256,8 +316,6 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
                 contract_files.sort_by(|a, b| a.0.cmp(&b.0));
                 let content: Vec<u8> = contract_files.iter().flat_map(|(_, b)| b.iter().copied()).collect();
                 let content_hash = hash_bytes(&[&content]);
-                // Contract identity is the dotted `<macro-root>.<unit>` form
-                // used by every depends_on pin in the workspace.
                 let contract_id = ContractId(format!("contracts.{}", manifest.id.0));
                 let abi_hash = hash_bytes(&[&content, contract_id.0.as_bytes()]);
                 contracts.insert(
@@ -281,7 +339,6 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
             units.insert(unit_id, state);
         }
     }
-
     let mut locked_presets = BTreeMap::new();
     let mut locked_plugins = BTreeMap::new();
     if let Ok(raw) = fs::read_to_string(root.join(&cfg.plugins.lockfile)) {
@@ -291,8 +348,8 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
                     id.clone(),
                     kernel_ir::idl::workspace::LockedPreset {
                         id,
-                        source: source_uri_of(&entry.source),
-                        sha256: decode_hex32(&entry.sha256),
+                        source: source_uri_of(&entry.source)?,
+                        sha256: decode_hex32(&entry.sha256)?,
                     },
                 );
             }
@@ -301,8 +358,8 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
                     id.clone(),
                     kernel_ir::idl::workspace::LockedPlugin {
                         id,
-                        source: source_uri_of(&entry.source),
-                        sha256: decode_hex32(&entry.sha256),
+                        source: source_uri_of(&entry.source)?,
+                        sha256: decode_hex32(&entry.sha256)?,
                         commit_sha: entry.commit_sha,
                         hooks: entry.hooks,
                         capabilities: entry.capabilities,
@@ -312,7 +369,6 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
             }
         }
     }
-
     let cfg_bytes = serde_json::to_vec(cfg).map_err(|err| format!("config serialize: {err}"))?;
     let mut contract_bytes: Vec<u8> = Vec::new();
     for contract in contracts.values() {
@@ -338,23 +394,11 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
         unmapped_files: Vec::new(),
     })
 }
-
-fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String> {
-    let path = root.join(SNAPSHOT_CACHE_REL);
-    let bytes = serde_json::to_vec(snap).map_err(|err| format!("snapshot serialize: {err}"))?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
-    }
-    fs::write(&path, bytes).map_err(|err| format!("write {}: {err}", path.display()))
-}
-
 fn prepare(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), String> {
     let cfg = load_config(root)?;
     let snap = assemble_snapshot(root, &cfg)?;
-    persist_snapshot(root, &snap)?;
     Ok((cfg, snap))
 }
-
 fn format_str(cfg: &ResolvedGlobalConfig, cli_format: Option<&str>) -> String {
     match cli_format {
         Some(f) => f.to_string(),
@@ -365,10 +409,6 @@ fn format_str(cfg: &ResolvedGlobalConfig, cli_format: Option<&str>) -> String {
         },
     }
 }
-
-/// Emit a rendered report: stdout, or an atomic file write guarded by the
-/// `allow_out_of_scope` sink rule (exit 6 on out-of-dir targets, 7 on IO
-/// faults). Returns the exit code to fail with, or `None` on success.
 fn write_report(
     cfg: &ResolvedGlobalConfig,
     rendered: &str,
@@ -401,7 +441,6 @@ fn write_report(
         }
     }
 }
-
 fn mounted_hooks<'a>(
     cfg: &ResolvedGlobalConfig,
     telemetry: &'a JsonlTelemetrySink,
@@ -420,11 +459,6 @@ fn mounted_hooks<'a>(
         contract_diff: Some(contract_diff),
     }
 }
-
-// ---------------------------------------------------------------------------
-// check
-// ---------------------------------------------------------------------------
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_check_command(
     root: &Path, scope: ExecutionScope, fail_fast: bool, strict: bool, base_ref: Option<String>,
@@ -432,7 +466,7 @@ pub fn run_check_command(
     all: bool, units_page: u32, cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool, page: u32, limit: Option<u32>,
 ) -> ExitCode {
-    let (cfg, _snap) = match prepare(root) {
+    let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
         Err(err) => return die(EXIT_USAGE, &err),
     };
@@ -440,10 +474,9 @@ pub fn run_check_command(
     let runner = OsDelegateRunner;
     let cst_pool = RayonTreeSitterPool;
     let writer = FsWorkspaceWriter;
-    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer));
+    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer), Some(snap));
     let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
     let scope_hook = ContainmentScopeHook;
-
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 1] = [&LangRustPlugin];
     let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 3] =
         [&RuleTopologyPlugin, &RuleDagPurityPlugin, &CtxBpePlugin];
@@ -451,7 +484,6 @@ pub fn run_check_command(
     let contract_diff = RuleDagPurityPlugin;
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let hooks = mounted_hooks(&cfg, &telemetry, &languages, &rules, &lifecycle, &contract_diff);
-
     let format = format_str(&cfg, cli_format);
     let opts = CheckOptions {
         scope,
@@ -471,7 +503,6 @@ pub fn run_check_command(
         prune_reason,
         hard_control_locks: cfg.containment.hard_control_locks.clone(),
     };
-
     match execute_check_full(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
         Ok(report) => {
             let screen = match &opts.scope {
@@ -510,11 +541,6 @@ pub fn run_check_command(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// ctx
-// ---------------------------------------------------------------------------
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_ctx_command(
     root: &Path, unit: Option<&str>, contracts_all: bool, app: Option<&str>, layer: Option<&str>, tier: &str,
@@ -573,11 +599,6 @@ pub fn run_ctx_command(
         Err(err) => die(EXIT_FAULT, &format!("ctx-bpe serialize fault: {} ({})", err.message, err.code)),
     }
 }
-
-// ---------------------------------------------------------------------------
-// promote / demote
-// ---------------------------------------------------------------------------
-
 fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
     let mut nodes: Vec<DomainId> = Vec::new();
     let mut edges: Vec<kernel_ir::idl::module_ir::DomainGraphEdge> = Vec::new();
@@ -594,9 +615,6 @@ fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
     }
     DomainGraph { nodes, edges }
 }
-
-/// Resolve the effective lifecycle schema (preset + phase_overrides) onto
-/// the snapshot the same way the check pipeline does before transitions.
 fn resolve_lifecycle_schema(snap: &mut WorkspaceSnapshot) -> Result<(), String> {
     let lifecycle = LifecycleSddPlugin;
     let cfg_value = serde_json::to_value(&snap.config).map_err(|err| format!("config serialize: {err}"))?;
@@ -606,7 +624,6 @@ fn resolve_lifecycle_schema(snap: &mut WorkspaceSnapshot) -> Result<(), String> 
     snap.lifecycle_schema = schema;
     Ok(())
 }
-
 fn containment_exit(err: domain_containment::flow::guard_scope::ContainmentError) -> (u8, String) {
     use domain_containment::flow::guard_scope::ContainmentError as E;
     match err {
@@ -616,7 +633,7 @@ fn containment_exit(err: domain_containment::flow::guard_scope::ContainmentError
         E::LiveSourceOutputForbidden(p) => (1, format!("live-source output target {}", p.display())),
         E::LiveSourceOutputTarget(p) => (1, format!("live-source output target {}", p.display())),
         E::InvalidFilenameTemplate(t) => (1, format!("invalid filename template {t}")),
-        E::DirtyTreeRequiresForce => (6, "dirty tree requires --force".into()),
+        E::DirtyTreeRequiresForce => (2, "dirty tree requires --force".into()),
         E::GateBlocked(diags) => {
             let first = diags.first().map(|d| d.message.clone()).unwrap_or_default();
             (2, format!("gate blocked: {first}"))
@@ -637,7 +654,6 @@ fn containment_exit(err: domain_containment::flow::guard_scope::ContainmentError
         E::LockBusy => (7, "containment lock busy".into()),
     }
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_promote_command(
     root: &Path, unit_id: Option<&str>, phase: Option<&str>, wave: Option<&str>, dry_run: bool,
@@ -663,7 +679,6 @@ pub fn run_promote_command(
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let opts = PromoteOpts { wave: wave.map(|w| PhaseId(w.to_string())), dry_run };
-
     let result = if wave.is_some() {
         execute_promote_wave(
             root, &lock_path, &target, &opts, sign, sig.map(Path::new), &lifecycle, &graph, &snap,
@@ -695,7 +710,6 @@ pub fn run_promote_command(
             ))
         })
     };
-
     match result {
         Ok(Some((unit, from, to, signed))) => {
             let signature = if signed { " (signed approval satisfied)" } else { "" };
@@ -714,7 +728,6 @@ pub fn run_promote_command(
         }
     }
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_demote_command(
     root: &Path, unit_id: &str, phase: &str, reason: &str, soft: bool, cascade: bool, forced: bool,
@@ -762,7 +775,6 @@ pub fn run_demote_command(
         }
     }
 }
-
 fn emit_transition_output(
     cfg: &ResolvedGlobalConfig, body: String, command: &str, cli_format: Option<&str>,
     output_path: Option<&str>, allow_out_of_scope: bool,
@@ -778,11 +790,6 @@ fn emit_transition_output(
     }
     ExitCode::from(0)
 }
-
-// ---------------------------------------------------------------------------
-// sweep
-// ---------------------------------------------------------------------------
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_sweep_command(
     root: &Path, scope: ExecutionScope, restore: Option<&str>, force: bool, reason: Option<&str>,
@@ -830,11 +837,6 @@ pub fn run_sweep_command(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// plugin / external
-// ---------------------------------------------------------------------------
-
 pub fn run_plugin_command(
     root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
@@ -886,8 +888,12 @@ pub fn run_plugin_command(
         other => die(EXIT_USAGE, &format!("unknown plugin subcommand `{other}` (list|doctor|add)")),
     }
 }
-
-pub fn run_external_command(root: &Path, args: &[String]) -> ExitCode {
+pub fn run_external_command(
+    root: &Path,
+    args: &[String],
+    scope: ExecutionScope,
+    output_path: Option<&str>,
+) -> ExitCode {
     let Some(verb) = args.first() else {
         return die(EXIT_USAGE, "external command requires a verb");
     };
@@ -913,6 +919,18 @@ pub fn run_external_command(root: &Path, args: &[String]) -> ExitCode {
     let _ = lock;
     match route_external_command(&index, verb) {
         Some(spec) => {
+            if output_path.is_some() && !spec.supports_report {
+                return die(
+                    EXIT_USAGE,
+                    &format!("command `{verb}` does not opt into --output (supports_report: false)"),
+                );
+            }
+            if !matches!(scope, ExecutionScope::Global) && !spec.supports_scope {
+                return die(
+                    EXIT_USAGE,
+                    &format!("command `{verb}` does not opt into --scope (supports_scope: false)"),
+                );
+            }
             let _ = spec;
             let binary = root.join(&cfg.plugins.remote.download_dir).join(verb);
             if !binary.exists() {
@@ -933,11 +951,6 @@ pub fn run_external_command(root: &Path, args: &[String]) -> ExitCode {
         None => die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna plugin list`")),
     }
 }
-
-// ---------------------------------------------------------------------------
-// P2-backed verbs: honest refusals (ARCH §10.3 boot slice)
-// ---------------------------------------------------------------------------
-
 fn p2_refusal(plugin: &str, command: &str) -> ExitCode {
     die(
         EXIT_FAULT,
@@ -947,7 +960,6 @@ fn p2_refusal(plugin: &str, command: &str) -> ExitCode {
         ),
     )
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_init_command(
     _root: &Path, _args: &[String], _yes: bool, _is_tty: bool, _cli_format: Option<&str>,
@@ -955,28 +967,24 @@ pub fn run_init_command(
 ) -> ExitCode {
     p2_refusal("plugins/cmd-scaffolder", "lasagna init")
 }
-
 pub fn run_scaffold_command(
     _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>,
     _allow_out_of_scope: bool,
 ) -> ExitCode {
     p2_refusal("plugins/cmd-scaffolder", "lasagna scaffold")
 }
-
 pub fn run_domain_command(
     _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>,
     _allow_out_of_scope: bool,
 ) -> ExitCode {
     p2_refusal("plugins/cmd-scaffolder", "lasagna domain")
 }
-
 pub fn run_preset_command(
     _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>,
     _allow_out_of_scope: bool,
 ) -> ExitCode {
     p2_refusal("plugins/lifecycle-sdd preset + plugins/cmd-scaffolder", "lasagna preset")
 }
-
 pub fn run_contract_command(
     root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
@@ -1013,8 +1021,6 @@ pub fn run_contract_command(
         other => die(EXIT_USAGE, &format!("unknown contract subcommand `{other}` (diff|pin)")),
     }
 }
-
 pub fn run_mcp_command(_stdio: bool, _sse: Option<&str>) -> ExitCode {
     p2_refusal("apps/mcp-server", "lasagna mcp")
 }
-

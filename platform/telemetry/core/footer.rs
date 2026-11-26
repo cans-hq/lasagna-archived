@@ -1,10 +1,3 @@
-//! Pure render + pagination logic for the LASAGNA telemetry unit.
-//!
-//! Purity contract (P3): this module performs no filesystem, network, clock,
-//! or environment access, no panicking or infallible-extraction calls, no
-//! `unsafe` blocks, and no print macros — all variability flows in via the
-//! typed report structs, so every renderer here is byte-deterministic.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: renderer family; split hud/envelope/screen renderers at P4 approved_by: p3-boot-slice
 use kernel_ir::idl::config::PaginationConfig;
 use kernel_ir::idl::reports::{
@@ -18,34 +11,7 @@ use kernel_ir::idl::telemetry::{
     ScreenOccurrence, Severity,
 };
 use kernel_ir::idl::workspace::{UnitId, UnitKind};
-
-/// Envelope schema version pinned by `docs/examples/screens/screen-envelope.schema.json`.
 const SCREEN_ENVELOPE_SCHEMA_VERSION: &str = "1.0";
-
-// ---------------------------------------------------------------------------
-// Exit-code / footer-status mapping (§9.3 of docs/lasagna-cli.architecture.md)
-// ---------------------------------------------------------------------------
-
-/// Map the deterministic exit-code table onto `FooterStatus`.
-///
-/// Meaning-based mapping of the eight governed codes (precedence
-/// `7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`):
-///
-/// | code | subsystem                                    | status                 |
-/// |------|----------------------------------------------|------------------------|
-/// | 0    | Pass                                         | `Pass`                 |
-/// | 1    | Spatial topology / nominal type / manifest   | `ScopeViolation`       |
-/// | 2    | Lifecycle / contract / approval gates        | `GateBlocked`          |
-/// | 3    | Dependency / purity / AST (incl. ABI pins)   | `BreakingContractDrift`|
-/// | 4    | Token budget / stub ceiling / slop           | `TokenCapBreached`     |
-/// | 5    | Compiler / test / zombie failure             | `CompilerFault`        |
-/// | 6    | Scope / git containment violation            | `ContainmentFault`     |
-/// | 7    | Plugin / sandbox / lockfile / disk fault     | `InternalFault`        |
-///
-/// `PhaseIncomplete` is deliberately not produced here: it is a flow-level
-/// posture (set by lifecycle/promote evaluation), not an exit-code artifact.
-/// Unknown codes (`>= 8`) degrade to `InternalFault` so the footer can never
-/// claim a false pass for an unclassified exit.
 pub fn status_for_exit_code(exit_code: u8) -> FooterStatus {
     match exit_code {
         0 => FooterStatus::Pass,
@@ -59,8 +25,6 @@ pub fn status_for_exit_code(exit_code: u8) -> FooterStatus {
         _ => FooterStatus::InternalFault,
     }
 }
-
-/// Exit-precedence rank: lower rank wins (matches `7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`).
 fn exit_precedence_rank(exit_code: u8) -> u8 {
     match exit_code {
         7 => 0,
@@ -74,22 +38,6 @@ fn exit_precedence_rank(exit_code: u8) -> u8 {
         _ => 8,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Pagination policy (§4.0.2)
-// ---------------------------------------------------------------------------
-
-/// Resolve pagination policy: effective limit (default + clamp), bypass rules
-/// for SARIF / file sinks, and out-of-range page warnings.
-///
-/// Bypass semantics (per `reporting.pagination`):
-/// * `bypass_for_sarif` + `--format sarif` → single flat full report,
-///   `bypass_reason: Sarif`.
-/// * `bypass_on_file_output` + file sink → full diffable artifact,
-///   `bypass_reason: FileOutput`.
-///
-/// All `WARN` side conditions are returned as deterministic strings in
-/// `warnings` so the adapter layer can route them to stderr (core stays pure).
 pub fn resolve_pagination_policy(
     page: u32,
     requested_limit: Option<u32>,
@@ -100,15 +48,10 @@ pub fn resolve_pagination_policy(
     cfg: &PaginationConfig,
 ) -> PaginationResolution {
     let mut warnings: Vec<String> = Vec::new();
-
-    // Defensive ceilings: L1 config validation rejects 0, but never trust it.
     let max_size = if cfg.max_page_size == 0 { 1 } else { cfg.max_page_size };
     let default_size = if cfg.default_page_size == 0 { 1 } else { cfg.default_page_size };
-
-    // Effective limit: explicit request, else default page size; clamped to ceiling.
     let mut effective_limit = requested_limit.unwrap_or(default_size);
     if effective_limit == 0 {
-        // Parse-time rejects `--limit 0`; defensively fall back to the default.
         effective_limit = default_size;
     }
     if effective_limit > max_size {
@@ -117,14 +60,10 @@ pub fn resolve_pagination_policy(
         ));
         effective_limit = max_size;
     }
-
-    // total_pages is 1-indexed per the envelope schema (minimum 1).
     let normalized_total_pages = if total_pages == 0 { 1 } else { total_pages };
-
     let sarif_bypass = cfg.bypass_for_sarif && format.trim().eq_ignore_ascii_case("sarif");
     let file_bypass = cfg.bypass_on_file_output && is_file_sink;
     let explicit_window = requested_limit.is_some() || page != 1;
-
     if sarif_bypass || file_bypass {
         if explicit_window && sarif_bypass {
             warnings.push(
@@ -147,10 +86,8 @@ pub fn resolve_pagination_policy(
             warnings,
         };
     }
-
     let mut page = page;
     if page == 0 {
-        // Parse-time rejects `--page 0`; defensively normalize to first page.
         page = 1;
     }
     if page > normalized_total_pages {
@@ -158,7 +95,6 @@ pub fn resolve_pagination_policy(
             "--page {page} beyond total_pages {normalized_total_pages} (empty items emitted)"
         ));
     }
-
     let next_argv = if page < normalized_total_pages {
         Some(vec![
             "--page".to_string(),
@@ -169,7 +105,6 @@ pub fn resolve_pagination_policy(
     } else {
         None
     };
-
     PaginationResolution {
         page,
         effective_limit,
@@ -181,13 +116,6 @@ pub fn resolve_pagination_policy(
         warnings,
     }
 }
-
-/// Apply a resolved pagination policy onto a `PaginationState` slot.
-///
-/// * `None` / `PageLimit` / `None`-variant states are (re)written from the
-///   resolution as a `page_limit` projection.
-/// * An active `Cursor` state is preserved untouched: cursor flows (`ctx`)
-///   advance via `next_cursor`, never via page/limit windows.
 pub fn apply_pagination_state(state: &mut Option<PaginationState>, res: &PaginationResolution) {
     if matches!(state.as_ref(), Some(PaginationState::Cursor { .. })) {
         return;
@@ -202,9 +130,6 @@ pub fn apply_pagination_state(state: &mut Option<PaginationState>, res: &Paginat
         next_argv: res.next_argv.clone(),
     });
 }
-
-/// Strip ANSI escape sequences (CSI parameter/intermediate/final bytes, OSC
-/// payloads, and two-byte escapes) so file artifacts stay plain and diffable.
 pub fn strip_ansi_escapes(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -214,8 +139,6 @@ pub fn strip_ansi_escapes(input: &str) -> String {
         if b == 0x1b {
             match bytes.get(i + 1) {
                 Some(b'[') => {
-                    // CSI: consume parameter/intermediate bytes up to the final
-                    // byte in 0x40..=0x7E (inclusive).
                     i += 2;
                     while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
                         i += 1;
@@ -225,7 +148,6 @@ pub fn strip_ansi_escapes(input: &str) -> String {
                     }
                 }
                 Some(b']') => {
-                    // OSC: consume until BEL (0x07) or string terminator ESC \.
                     i += 2;
                     while i < bytes.len() {
                         if bytes[i] == 0x07 {
@@ -240,11 +162,9 @@ pub fn strip_ansi_escapes(input: &str) -> String {
                     }
                 }
                 Some(_) => {
-                    // Other two-byte escape sequences.
                     i += 2;
                 }
                 None => {
-                    // Trailing lone ESC byte.
                     i += 1;
                 }
             }
@@ -253,17 +173,8 @@ pub fn strip_ansi_escapes(input: &str) -> String {
             i += 1;
         }
     }
-    // We only removed whole ASCII-lead escape sequences from valid UTF-8, so
-    // the lossy conversion is exact; lossy keeps the function total (no panic).
     String::from_utf8_lossy(&out).into_owned()
 }
-
-// ---------------------------------------------------------------------------
-// TTY renderers (deterministic, ANSI-free, compact)
-// ---------------------------------------------------------------------------
-
-/// Render the `< 250` token `CheckStateFooter` line: exit code, status label,
-/// optional token budget, and executable next actions.
 pub fn render_tty_footer(footer: &CheckStateFooter) -> String {
     let mut line = format!("EXIT {} · {}", footer.exit_code, status_label(footer.status));
     if footer.token_count > 0 {
@@ -279,27 +190,19 @@ pub fn render_tty_footer(footer: &CheckStateFooter) -> String {
     }
     line
 }
-
-/// Serialize a `LasagnaAgentScreenEnvelope` as pretty agent-json.
 pub fn render_agent_json(
     envelope: &LasagnaAgentScreenEnvelope,
 ) -> Result<String, kernel_ir::idl::telemetry::TelemetryError> {
     serde_json::to_string_pretty(envelope)
         .map_err(|e| kernel_ir::idl::telemetry::TelemetryError::SerializationFault(e.to_string()))
 }
-
-/// Render the paginated Phase HUD for a `CheckReport` (six compact zones:
-/// telemetry header, engine badges, posture, units, diagnostics, footer).
 pub fn render_tty_hud(report: &CheckReport) -> String {
     let mut lines: Vec<String> = Vec::new();
-
     let total_pages = if report.diagnostics_page.total_pages == 0 {
         1
     } else {
         report.diagnostics_page.total_pages
     };
-
-    // Zone 1 — telemetry header.
     let mut header = format!("LASAGNA CHECK · {}", scope_label(&report.scope));
     if let (Some(git_ref), Some(git_sha)) = (&report.git_ref, &report.git_sha) {
         header.push_str(&format!(" · {git_ref} @ {git_sha}"));
@@ -313,7 +216,6 @@ pub fn render_tty_hud(report: &CheckReport) -> String {
     }
     header.push_str(&format!(" · p{}/{}", report.diagnostics_page.page, total_pages));
     lines.push(header);
-
     let errors = report
         .diagnostics_page
         .items
@@ -335,8 +237,6 @@ pub fn render_tty_hud(report: &CheckReport) -> String {
         report.diagnostics_page.total_diagnostics,
         trace_short(&report.trace_id)
     ));
-
-    // Zone 2 — phase posture strip.
     if !report.phase_posture.is_empty() {
         let posture: Vec<String> = report
             .phase_posture
@@ -345,8 +245,6 @@ pub fn render_tty_hud(report: &CheckReport) -> String {
             .collect();
         lines.push(format!("posture: {}", posture.join(" ")));
     }
-
-    // Zone 3 — unit posture (summary + compact per-unit rows).
     if let Some(summary) = &report.unit_summary {
         lines.push(format!(
             "units: {} total · {} failing · {} drifting · {} nominal hidden",
@@ -364,8 +262,6 @@ pub fn render_tty_hud(report: &CheckReport) -> String {
             u.warnings.unwrap_or(0)
         ));
     }
-
-    // Zone 4 — cross-phase couplings.
     if !report.cross_phase_edges.is_empty() {
         let mismatches = report
             .cross_phase_edges
@@ -378,8 +274,6 @@ pub fn render_tty_hud(report: &CheckReport) -> String {
             mismatches
         ));
     }
-
-    // Zone 5 — hygiene + paginated diagnostics sorted by exit precedence.
     let h = &report.hygiene;
     lines.push(format!(
         "hygiene: {} hot files · {} pragmas · {} debt · frozen {} · {} dirty · {} scope leaks · {} hard-lock · {} zero-loc",
@@ -403,13 +297,9 @@ pub fn render_tty_hud(report: &CheckReport) -> String {
             lines.push(diagnostic_line(d));
         }
     }
-
-    // Zone 6 — state footer.
     lines.push(render_tty_footer(&report.footer));
     lines.join("\n")
 }
-
-/// Render any `ScreenPayload` variant as its compact deterministic TTY screen.
 pub fn render_tty_screen(screen: &ScreenPayload<'_>) -> String {
     match screen {
         ScreenPayload::Check(r) => render_tty_hud(r),
@@ -424,12 +314,8 @@ pub fn render_tty_screen(screen: &ScreenPayload<'_>) -> String {
         ScreenPayload::ActionReceipt(r) => render_receipt_screen(r),
     }
 }
-
-/// Render a `LasagnaAgentScreenEnvelope` back into a compact TTY screen
-/// (the human mirror of the agent-json contract).
 pub fn render_tty_envelope(envelope: &LasagnaAgentScreenEnvelope) -> String {
     let mut lines: Vec<String> = Vec::new();
-
     let mut header = format!(
         "LASAGNA {} · cmd: {} · {}",
         screen_id_label(&envelope.screen_id),
@@ -439,7 +325,6 @@ pub fn render_tty_envelope(envelope: &LasagnaAgentScreenEnvelope) -> String {
     header.push_str(&format!(" · trace: {}", envelope.trace_id));
     header.push_str(&format!(" · exit: {}", envelope.exit_code));
     lines.push(header);
-
     if let Some(health) = &envelope.layer_health {
         lines.push(format!("engine: {}", layer_badges(health)));
     }
@@ -491,14 +376,6 @@ pub fn render_tty_envelope(envelope: &LasagnaAgentScreenEnvelope) -> String {
     }
     lines.join("\n")
 }
-
-// ---------------------------------------------------------------------------
-// Envelope conversions (CheckReport / ScreenPayload → LasagnaAgentScreenEnvelope)
-// ---------------------------------------------------------------------------
-
-/// Convert a `CheckReport` into the uniform agent-json envelope, mapping the
-/// current diagnostics page into `items` (sorted by exit precedence) and
-/// carrying posture, units, couplings, hygiene, pagination, and footer.
 pub fn check_report_to_envelope(
     report: &CheckReport,
     command: &str,
@@ -528,11 +405,6 @@ pub fn check_report_to_envelope(
         footer: Some(report.footer.clone()),
     }
 }
-
-/// Map any `ScreenPayload` variant into the uniform agent-json envelope.
-/// Non-check screens carry no footer (per the screen registry: footers are
-/// required only for `check.global` / `check.scoped`); their next actions are
-/// surfaced by the TTY renderers and by per-item `actions`.
 pub fn screen_to_envelope(
     screen: &ScreenPayload<'_>,
     command: &str,
@@ -551,11 +423,6 @@ pub fn screen_to_envelope(
         ScreenPayload::ActionReceipt(r) => receipt_envelope(r, command, screen_id),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Per-screen TTY renderers
-// ---------------------------------------------------------------------------
-
 fn render_ctx_screen(r: &ContextPackReport) -> String {
     let mut lines = vec![
         format!(
@@ -607,7 +474,6 @@ fn render_ctx_screen(r: &ContextPackReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_promote_screen(r: &PromoteReport) -> String {
     let dry_run = if r.dry_run { " · dry-run" } else { "" };
     let mut lines = vec![format!(
@@ -667,7 +533,6 @@ fn render_promote_screen(r: &PromoteReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_demote_screen(r: &DemoteReport) -> String {
     let denied = if r.denied { " · DENIED" } else { "" };
     let mut lines = vec![format!(
@@ -705,7 +570,6 @@ fn render_demote_screen(r: &DemoteReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_sweep_screen(r: &SweepReport) -> String {
     let mut lines = vec![
         format!(
@@ -739,7 +603,6 @@ fn render_sweep_screen(r: &SweepReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_contract_diff_screen(r: &ContractDiffReport) -> String {
     let anchor = r.published_anchor.clone().unwrap_or_else(|| "none".to_string());
     let max = r.max_dependents.map(|m| m.to_string()).unwrap_or_else(|| "unlimited".to_string());
@@ -788,7 +651,6 @@ fn render_contract_diff_screen(r: &ContractDiffReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_codegen_screen(r: &CodegenReport) -> String {
     let mut lines = vec![
         format!(
@@ -821,7 +683,6 @@ fn render_codegen_screen(r: &CodegenReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_init_screen(r: &InitReport) -> String {
     let aborted = if r.aborted { " · ABORTED" } else { "" };
     let low_mass = if r.low_mass_warning { " · low-mass warning" } else { "" };
@@ -864,7 +725,6 @@ fn render_init_screen(r: &InitReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_plugin_doctor_screen(r: &PluginDoctorReport) -> String {
     let mut lines = vec![
         format!(
@@ -894,7 +754,6 @@ fn render_plugin_doctor_screen(r: &PluginDoctorReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
 fn render_receipt_screen(r: &ActionReceiptReport) -> String {
     let mut lines = vec![format!(
         "LASAGNA RECEIPT · {} · {} · trace: {}",
@@ -915,11 +774,6 @@ fn render_receipt_screen(r: &ActionReceiptReport) -> String {
     lines.push(exit_line(r.exit_code, &r.next_actions));
     lines.join("\n")
 }
-
-// ---------------------------------------------------------------------------
-// Per-screen envelope builders
-// ---------------------------------------------------------------------------
-
 fn base_envelope(
     command: &str,
     screen_id: ScreenId,
@@ -952,9 +806,6 @@ fn base_envelope(
         footer: None,
     }
 }
-
-/// Heuristic unit scope: `apps.*` units map to `App`, everything else to
-/// `Domain` (deterministic, derived from the unit id namespace).
 fn unit_scope(unit: &UnitId) -> ExecutionScope {
     if unit.0.starts_with("apps.") {
         ExecutionScope::App { target: unit.0.clone() }
@@ -962,7 +813,6 @@ fn unit_scope(unit: &UnitId) -> ExecutionScope {
         ExecutionScope::Domain { target: unit.0.clone() }
     }
 }
-
 fn ctx_envelope(r: &ContextPackReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(command, screen_id, &r.trace_id, r.elapsed_ms, r.exit_code, r.scope.clone());
     env.items = r
@@ -1005,7 +855,6 @@ fn ctx_envelope(r: &ContextPackReport, command: &str, screen_id: ScreenId) -> La
     });
     env
 }
-
 fn promote_envelope(r: &PromoteReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(
         command,
@@ -1056,7 +905,6 @@ fn promote_envelope(r: &PromoteReport, command: &str, screen_id: ScreenId) -> La
     env.items = items;
     env
 }
-
 fn demote_envelope(r: &DemoteReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(
         command,
@@ -1083,7 +931,6 @@ fn demote_envelope(r: &DemoteReport, command: &str, screen_id: ScreenId) -> Lasa
     env.items = items;
     env
 }
-
 fn sweep_envelope(r: &SweepReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(command, screen_id, &r.trace_id, r.elapsed_ms, r.exit_code, r.scope.clone());
     env.items = r
@@ -1106,7 +953,6 @@ fn sweep_envelope(r: &SweepReport, command: &str, screen_id: ScreenId) -> Lasagn
         .collect();
     env
 }
-
 fn contract_diff_envelope(r: &ContractDiffReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(
         command,
@@ -1151,7 +997,6 @@ fn contract_diff_envelope(r: &ContractDiffReport, command: &str, screen_id: Scre
     env.pagination = Some(r.page.clone());
     env
 }
-
 fn codegen_envelope(r: &CodegenReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(
         command,
@@ -1180,7 +1025,6 @@ fn codegen_envelope(r: &CodegenReport, command: &str, screen_id: ScreenId) -> La
         .collect();
     env
 }
-
 fn init_envelope(r: &InitReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(command, screen_id, &r.trace_id, r.elapsed_ms, r.exit_code, ExecutionScope::Global);
     env.layer_health = Some(r.layer_health);
@@ -1207,7 +1051,6 @@ fn init_envelope(r: &InitReport, command: &str, screen_id: ScreenId) -> LasagnaA
     });
     env
 }
-
 fn plugin_doctor_envelope(r: &PluginDoctorReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(command, screen_id, &r.trace_id, r.elapsed_ms, r.exit_code, ExecutionScope::Global);
     env.offline = Some(r.offline);
@@ -1227,18 +1070,12 @@ fn plugin_doctor_envelope(r: &PluginDoctorReport, command: &str, screen_id: Scre
     env.items = items;
     env
 }
-
 fn receipt_envelope(r: &ActionReceiptReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(command, screen_id, &r.trace_id, r.elapsed_ms, r.exit_code, r.scope.clone());
     env.items = r.items.clone();
     env.pagination = r.pagination.clone();
     env
 }
-
-// ---------------------------------------------------------------------------
-// Shared mapping + label helpers (all pure)
-// ---------------------------------------------------------------------------
-
 fn empty_screen_item() -> ScreenItem {
     ScreenItem {
         item_id: String::new(),
@@ -1262,7 +1099,6 @@ fn empty_screen_item() -> ScreenItem {
         occurrences: Vec::new(),
     }
 }
-
 fn diagnostics_to_items(diagnostics: &[Diagnostic]) -> Vec<ScreenItem> {
     precedence_sorted(diagnostics)
         .into_iter()
@@ -1270,7 +1106,6 @@ fn diagnostics_to_items(diagnostics: &[Diagnostic]) -> Vec<ScreenItem> {
         .map(|(i, d)| diagnostic_to_screen_item(d, i))
         .collect()
 }
-
 fn diagnostic_to_screen_item(d: &Diagnostic, index: usize) -> ScreenItem {
     let occurrences = match &d.span {
         Some(span) => vec![ScreenOccurrence {
@@ -1308,8 +1143,6 @@ fn diagnostic_to_screen_item(d: &Diagnostic, index: usize) -> ScreenItem {
         occurrences,
     }
 }
-
-/// Stable sort by exit precedence, then severity, then rule id (§3.4 HUD law).
 fn precedence_sorted(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
     let mut sorted: Vec<&Diagnostic> = diagnostics.iter().collect();
     sorted.sort_by(|a, b| {
@@ -1320,7 +1153,6 @@ fn precedence_sorted(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
     });
     sorted
 }
-
 fn diagnostic_line(d: &Diagnostic) -> String {
     let sev = match d.severity {
         Severity::Error => 'E',
@@ -1347,7 +1179,6 @@ fn diagnostic_line(d: &Diagnostic) -> String {
         d.message
     )
 }
-
 fn screen_item_line(item: &ScreenItem) -> String {
     let mut line = format!("  [{}] {}", item_kind_label(item.kind), item.summary);
     if let Some(rule) = &item.rule_id {
@@ -1373,7 +1204,6 @@ fn screen_item_line(item: &ScreenItem) -> String {
     }
     line
 }
-
 fn pagination_line(p: &PaginationState) -> String {
     match p {
         PaginationState::PageLimit {
@@ -1425,7 +1255,6 @@ fn pagination_line(p: &PaginationState) -> String {
         PaginationState::None => "pagination: none".to_string(),
     }
 }
-
 fn exit_line(exit_code: u8, actions: &[AgentAction]) -> String {
     let mut line = format!("EXIT {exit_code}");
     if !actions.is_empty() {
@@ -1434,7 +1263,6 @@ fn exit_line(exit_code: u8, actions: &[AgentAction]) -> String {
     }
     line
 }
-
 fn layer_badges(health: &[LayerStatus; 7]) -> String {
     let mut s = String::new();
     for (i, status) in health.iter().enumerate() {
@@ -1445,7 +1273,6 @@ fn layer_badges(health: &[LayerStatus; 7]) -> String {
     }
     s
 }
-
 fn scope_label(scope: &ExecutionScope) -> String {
     match scope {
         ExecutionScope::Global => "global".to_string(),
@@ -1454,7 +1281,6 @@ fn scope_label(scope: &ExecutionScope) -> String {
         ExecutionScope::App { target } => format!("app:{target}"),
     }
 }
-
 fn status_label(status: FooterStatus) -> &'static str {
     match status {
         FooterStatus::Pass => "pass",
@@ -1468,7 +1294,6 @@ fn status_label(status: FooterStatus) -> &'static str {
         FooterStatus::BreakingContractDrift => "breaking_contract_drift",
     }
 }
-
 fn layer_status_label(status: LayerStatus) -> &'static str {
     match status {
         LayerStatus::Pass => "pass",
@@ -1477,7 +1302,6 @@ fn layer_status_label(status: LayerStatus) -> &'static str {
         LayerStatus::Skip => "skip",
     }
 }
-
 fn phase_status_label(status: PhaseStatus) -> &'static str {
     match status {
         PhaseStatus::Complete => "complete",
@@ -1485,7 +1309,6 @@ fn phase_status_label(status: PhaseStatus) -> &'static str {
         PhaseStatus::DriftWarn => "drift_warn",
     }
 }
-
 fn severity_label(severity: Severity) -> &'static str {
     match severity {
         Severity::Error => "error",
@@ -1493,7 +1316,6 @@ fn severity_label(severity: Severity) -> &'static str {
         Severity::Info => "info",
     }
 }
-
 fn pipeline_layer_label(layer: PipelineLayer) -> &'static str {
     match layer {
         PipelineLayer::L0 => "L0",
@@ -1505,7 +1327,6 @@ fn pipeline_layer_label(layer: PipelineLayer) -> &'static str {
         PipelineLayer::L6 => "L6",
     }
 }
-
 fn unit_kind_label(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Domain => "domain",
@@ -1519,7 +1340,6 @@ fn unit_kind_label(kind: UnitKind) -> &'static str {
         UnitKind::Infra => "infra",
     }
 }
-
 fn item_kind_label(kind: ScreenItemKind) -> &'static str {
     match kind {
         ScreenItemKind::Diagnostic => "diagnostic",
@@ -1530,14 +1350,12 @@ fn item_kind_label(kind: ScreenItemKind) -> &'static str {
         ScreenItemKind::PluginStatus => "plugin_status",
     }
 }
-
 fn bypass_reason_label(reason: BypassReason) -> &'static str {
     match reason {
         BypassReason::FileOutput => "file_output",
         BypassReason::Sarif => "sarif",
     }
 }
-
 fn sweep_violation_label(kind: kernel_ir::idl::reports::SweepViolationKind) -> &'static str {
     match kind {
         kernel_ir::idl::reports::SweepViolationKind::HardLockTamper => "HARD_LOCK_TAMPER",
@@ -1546,14 +1364,12 @@ fn sweep_violation_label(kind: kernel_ir::idl::reports::SweepViolationKind) -> &
         kernel_ir::idl::reports::SweepViolationKind::AutoPurgeStem => "AUTO_PURGE_STEM",
     }
 }
-
 fn approval_label(policy: kernel_ir::idl::lifecycle::ApprovalPolicy) -> &'static str {
     match policy {
         kernel_ir::idl::lifecycle::ApprovalPolicy::Auto => "auto",
         kernel_ir::idl::lifecycle::ApprovalPolicy::Signed => "signed",
     }
 }
-
 fn screen_id_label(id: &ScreenId) -> &'static str {
     match id {
         ScreenId::InitReceipt => "init.receipt",
@@ -1577,15 +1393,12 @@ fn screen_id_label(id: &ScreenId) -> &'static str {
         ScreenId::PluginDynamicCmd => "plugin.dynamic_cmd",
     }
 }
-
 fn opt_str(value: &Option<String>) -> String {
     value.clone().unwrap_or_else(|| "none".to_string())
 }
-
 fn yes_no(flag: bool) -> &'static str {
     if flag { "yes" } else { "no" }
 }
-
 fn join_or_none(parts: &[String]) -> String {
     if parts.is_empty() {
         "-".to_string()
@@ -1593,9 +1406,7 @@ fn join_or_none(parts: &[String]) -> String {
         parts.join(", ")
     }
 }
-
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
 fn hex_id(bytes: &[u8; 16]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -1604,7 +1415,6 @@ fn hex_id(bytes: &[u8; 16]) -> String {
     }
     s
 }
-
 fn trace_short(bytes: &[u8; 16]) -> String {
     let mut s = String::with_capacity(8);
     for b in &bytes[..4] {

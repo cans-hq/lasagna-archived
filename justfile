@@ -1,24 +1,15 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
-
-# Resource profiles:
-#   LASAGNA_RES=min (default): 1 build job, 1 rayon thread, no debuginfo, no incremental cache (~300MB RAM cap)
-#   LASAGNA_RES=max          : full host cores, standard dev profile
 export LASAGNA_RES := env("LASAGNA_RES", "min")
-
 cargo_profile := if LASAGNA_RES == "min" { "min-res" } else { "dev" }
 cargo_jobs    := if LASAGNA_RES == "min" { "1" } else { "0" }
 rayon_threads := if LASAGNA_RES == "min" { "1" } else { "0" }
 cargo_inc     := if LASAGNA_RES == "min" { "0" } else { "1" }
-
 export CARGO_BUILD_JOBS := cargo_jobs
 export CARGO_INCREMENTAL := cargo_inc
 export RAYON_NUM_THREADS := rayon_threads
-
 default:
     @just --list
-
-# Lint scenario catalog against schema, rules registry, and tree-sitter parsers
 export lint_py := '''
 import json, glob, sys
 with open('docs/test-plan/catalogue.schema.json') as sf: schema = json.load(sf)
@@ -29,12 +20,9 @@ for f in glob.glob('docs/test-plan/scenarios/*.json'):
         assert 'id' in s and 'rule_id' in s and 'steps' in s, f'Malformed scenario {s.get("id")} in {f}'
 print('[test-plan-lint] All scenario files match canonical structure.')
 '''
-
 test-plan-lint:
     @echo "[test-plan] Validating scenario schemas and snippet syntax..."
     @python3 -c "$lint_py"
-
-# Regenerate read-only docs/test-plan/INDEX.md from scenario files
 export index_py := '''
 import json, glob
 lines = ['# LASAGNA Scenario Index\n\n| ID | Title | Rule | Quad | Subsystem | Tier | Lang |\n|---|---|---|---|---|---|---|']
@@ -45,12 +33,9 @@ for f in sorted(glob.glob('docs/test-plan/scenarios/*.json')):
 with open('docs/test-plan/INDEX.md', 'w') as out: out.write('\n'.join(lines) + '\n')
 print('[test-plan-index] INDEX.md regenerated.')
 '''
-
 test-plan-index:
     @echo "[test-plan] Generating docs/test-plan/INDEX.md..."
     @python3 -c "$index_py"
-
-# Phase-aware L1/L3 guardrail until `apps/cli` produces the `lasagna` binary
 [unix]
 bootstrap-verify:
     @just test-plan-lint
@@ -89,7 +74,6 @@ bootstrap-verify:
         echo "FAIL: YAML anchors/aliases banned"; exit 1; \
     fi
     @echo "[bootstrap] PASS (RES={{LASAGNA_RES}})"
-
 [windows]
 bootstrap-verify:
     @Write-Host "[bootstrap] Checking topology, control files, and phase-scoped code rules..."
@@ -111,8 +95,6 @@ bootstrap-verify:
     }
     @foreach ($u in Get-ChildItem -Directory contracts,infra) { if (Test-Path (Join-Path $u.FullName 'AGENT.md')) { throw "FAIL: $($u.FullName) forbids AGENT.md" } }
     @Write-Host "[bootstrap] PASS (RES={{LASAGNA_RES}})"
-
-# Mechanical DAG check via Cargo before `rule-dag-purity` exists
 [unix]
 dag-guard:
     @for f in domains/*/Cargo.toml plugins/*/Cargo.toml; do \
@@ -122,32 +104,23 @@ dag-guard:
         fi; \
     done
     @echo "[dag-guard] PASS"
-
 [windows]
 dag-guard:
     @Get-ChildItem -Path domains/*/Cargo.toml,plugins/*/Cargo.toml | ForEach-Object { \
         if (Select-String -Path $_.FullName -Pattern '(domains/|plugins/)' -Quiet) { throw "FAIL: illegal cross-domain/plugin dep in $($_.FullName)" } \
     }
     @Write-Host "[dag-guard] PASS"
-
-# Build workspace using selected resource profile (active P1+)
 build:
     @echo "[build] profile={{cargo_profile}} jobs={{cargo_jobs}} inc={{cargo_inc}}"
     cargo check --workspace --profile {{cargo_profile}}
-
-# Release build (size/RAM conservative when LASAGNA_RES=min)
 build-release:
     cargo build --release {{ if LASAGNA_RES == "min" { "--profile release-min" } else { "" } }}
-
-# Run tests with bounded parallelism (active P3+ only)
 test:
     @if grep -rqE '^phase:\s*P[34]' contracts/*/manifest.yaml domains/*/manifest.yaml plugins/*/manifest.yaml apps/*/manifest.yaml platform/*/manifest.yaml 2>/dev/null; then \
         cargo test --workspace --profile {{cargo_profile}} -- --test-threads={{ if LASAGNA_RES == "min" { "1" } else { "4" } }}; \
     else \
         echo "[test] skipped (all units <= P2; tests forbidden in P0-P2)"; \
     fi
-
-# Self-hosted LASAGNA governance check (bootstrap gates first, `lasagna` binary once it exists)
 [unix]
 check scope="global":
     @just bootstrap-verify
@@ -156,30 +129,20 @@ check scope="global":
         LASAGNA_BIN=$(command -v lasagna || echo "./target/{{cargo_profile}}/lasagna"); \
         "$LASAGNA_BIN" check --scope {{scope}} --strict; \
     fi
-
 [windows]
 check scope="global":
     @just dag-guard
     @if (Test-Path "./target/{{cargo_profile}}/lasagna.exe") { ./target/{{cargo_profile}}/lasagna.exe check --scope {{scope}} --strict }
-
-# Verify zero cross-domain or cross-plugin crate edges (P1+)
 dag-tree:
     @cargo tree --workspace --depth 2
-
-# Promote unit phase (dry-run preview)
 promote unit phase:
     cargo run --profile {{cargo_profile}} -p app-cli -- promote {{unit}} {{phase}} --dry-run
-
-# Promote unit phase (commit transaction)
 promote-apply unit phase:
     cargo run --profile {{cargo_profile}} -p app-cli -- promote {{unit}} {{phase}}
-
-# Clean cargo artifacts to reclaim disk on min-res runners
 [unix]
 clean-lean:
     cargo clean
     rm -rf .lasagna/cache/*
-
 [windows]
 clean-lean:
     cargo clean

@@ -1,15 +1,6 @@
-//! Pure report-planning core (P3): `CheckReport` assembly (unit statuses,
-//! cross-phase couplings, clusters, pagination, footer), deterministic
-//! `REPO_MAP.md` rendering, and the baseline ratchet / prune helpers.
-//!
-//! Purity: zero fs/net/env/time and zero panicking APIs. Everything here is
-//! derived from the snapshot, the collected diagnostics, and the check
-//! options; time and cache telemetry arrive as pre-measured values.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: report planning; split report/baseline/pagination at P4 approved_by: p3-boot-slice
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-
+use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::{PhaseId, WriteAccess};
 use kernel_ir::idl::reports::{CheckReport, CheckUnitDetail, DiagnosticCluster};
 use kernel_ir::idl::telemetry::{
@@ -20,7 +11,6 @@ use kernel_ir::idl::telemetry::{
 use kernel_ir::idl::workspace::{
     BaselineEntry, BaselineFile, LayerKind, UnitId, UnitKind, WorkspaceSnapshot,
 };
-
 use super::precedence::{
     footer_status_for_exit, highest_exit_code, precedence_contenders,
 };
@@ -28,28 +18,10 @@ use super::stage_plan::{
     effective_phase_spec, layer_of_file_in_unit, layer_segment, path_segments, phase_rank,
     unit_of_path,
 };
-
-/// Units-summary page size: the CLI paginates the unit table when the
-/// workspace exceeds 12 non-nominal units (ARCH §4 command table).
 const UNITS_PAGE_SIZE: u32 = 12;
-
-/// Diagnostic page fallback when neither `--limit` nor config supplies one.
 const DEFAULT_PAGE_SIZE: u32 = 50;
-
-/// Diagnostic page ceiling fallback (mirrors `reporting.pagination
-/// .max_page_size` default).
 const MAX_PAGE_SIZE: u32 = 500;
-
-/// Sample diagnostics kept per cluster.
 const CLUSTER_SAMPLES: usize = 3;
-
-// ---------------------------------------------------------------------------
-// REPO_MAP.md
-// ---------------------------------------------------------------------------
-
-/// Deterministic `REPO_MAP.md` rendering: one row per unit (sorted by unit
-/// root), kind/phase/contract-mode from the manifest, and the manifest
-/// `depends_on` contract ids. The title phase is the highest unit phase.
 pub fn build_repo_map_markdown(snap: &WorkspaceSnapshot) -> String {
     let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
     let mut title_phase = snap
@@ -85,7 +57,6 @@ pub fn build_repo_map_markdown(snap: &WorkspaceSnapshot) -> String {
         rows.push((uid.0.clone(), kind, phase, mode, deps));
     }
     rows.sort();
-
     let mut out = String::new();
     out.push_str(&format!("# REPO_MAP.md (Phase: {title_phase})\n\n"));
     out.push_str("| Unit | Kind | Phase | Mode | Depends On |\n");
@@ -95,7 +66,6 @@ pub fn build_repo_map_markdown(snap: &WorkspaceSnapshot) -> String {
     }
     out
 }
-
 fn unit_kind_str(kind: Option<UnitKind>) -> &'static str {
     match kind {
         Some(UnitKind::Domain) | None => "domain",
@@ -109,79 +79,101 @@ fn unit_kind_str(kind: Option<UnitKind>) -> &'static str {
         Some(UnitKind::Infra) => "infra",
     }
 }
-
-// ---------------------------------------------------------------------------
-// Baseline ratchet / prune
-// ---------------------------------------------------------------------------
-
-/// Segment-normalized path equality (repo-relative and absolute spellings of
-/// the same file compare equal only when their full segment sequences match).
 fn paths_equivalent(a: &Path, b: &Path) -> bool {
     path_segments(a) == path_segments(b)
 }
-
-/// Prune baseline entries that no longer match an active diagnostic: an entry
-/// survives only when no current diagnostic shares its `(rule_id, file)`
-/// identity. Resolved debt disappears so the ratchet can only tighten.
+fn canonical_rule_id(rule_id: &str) -> String {
+    let leaf = rule_id.rsplit('/').next().unwrap_or(rule_id);
+    leaf.chars()
+        .filter_map(|c| match c {
+            'a'..='z' | '0'..='9' => Some(c),
+            'A'..='Z' => Some(c.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+pub(crate) fn blake3_hex(hash: &[u8; 32]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+fn ast_hash_matches(
+    entry: &BaselineEntry,
+    diag_file: &Path,
+    module_hashes: &BTreeMap<PathBuf, String>,
+) -> bool {
+    if entry.normalized_ast_hash.is_empty() {
+        return true;
+    }
+    match module_hashes.get(diag_file) {
+        Some(current) => *current == entry.normalized_ast_hash,
+        None => true,
+    }
+}
 pub fn prune_resolved_baseline(baseline: &BaselineFile, diags: &[Diagnostic]) -> BaselineFile {
     let entries: Vec<BaselineEntry> = baseline
         .entries
         .iter()
         .filter(|entry| {
             !diags.iter().any(|diag| {
-                diag.rule_id == entry.rule_id && paths_equivalent(&diag.file, &entry.file)
+                canonical_rule_id(&diag.rule_id) == canonical_rule_id(&entry.rule_id)
+                    && paths_equivalent(&diag.file, &entry.file)
             })
         })
         .cloned()
         .collect();
     BaselineFile { schema_version: baseline.schema_version, entries }
 }
-
-/// Apply the baseline ratchet: diagnostics whose `(rule_id, file)` already
-/// sits in the baseline pass as pre-existing debt (they are filtered from the
-/// failing set and counted); net-new violations fail immediately. The frozen
-/// flag is raised when the baseline carries entries attributed to units at
-/// phase rank >= 3 (`freeze-baseline` territory — frozen debt cannot grow or
-/// shrink without an explicit signed prune). AST-hash-level matching is the
-/// `freeze-baseline` rule plugin's job; the pipeline ratchet is
-/// `(rule_id, file)`-keyed.
 pub fn apply_baseline_ratchet(
     diags: Vec<Diagnostic>,
     baseline: &BaselineFile,
     snap: &WorkspaceSnapshot,
+    module_hashes: &BTreeMap<PathBuf, String>,
 ) -> (Vec<Diagnostic>, u32, bool) {
     let mut debt: u32 = 0;
-    let remaining: Vec<Diagnostic> = diags
-        .into_iter()
-        .filter(|diag| {
-            let matched = baseline.entries.iter().any(|entry| {
-                entry.rule_id == diag.rule_id && paths_equivalent(&entry.file, &diag.file)
-            });
-            if matched {
-                debt = debt.saturating_add(1);
-            }
-            !matched
-        })
-        .collect();
-
+    let mut net_new_files: Vec<PathBuf> = Vec::new();
+    let mut remaining: Vec<Diagnostic> = Vec::new();
+    for diag in diags {
+        let matched = baseline.entries.iter().any(|entry| {
+            canonical_rule_id(&diag.rule_id) == canonical_rule_id(&entry.rule_id)
+                && paths_equivalent(&diag.file, &entry.file)
+                && ast_hash_matches(entry, &diag.file, module_hashes)
+        });
+        if matched {
+            debt = debt.saturating_add(1);
+        } else {
+            net_new_files.push(diag.file.clone());
+            remaining.push(diag);
+        }
+    }
     let frozen = baseline.entries.iter().any(|entry| {
         unit_of_path(snap, &entry.file)
             .map(|(_, unit)| phase_rank(&unit.manifest.phase).unwrap_or(0) >= 3)
             .unwrap_or(false)
     });
-
+    if frozen && !net_new_files.is_empty() {
+        let first = net_new_files.first().cloned().unwrap_or_default();
+        remaining.push(Diagnostic {
+            rule_id: "rule-topology/freeze-baseline".to_string(),
+            severity: Severity::Error,
+            domain: None,
+            file: first,
+            span: None,
+            message: format!(
+                "BASELINE_FROZEN_ERROR: {} net-new violation(s) under a frozen baseline",
+                net_new_files.len()
+            ),
+            agent_fix_hint: "resolve the violations or prune the baseline with a signed approval"
+                .to_string(),
+            exit_code: 2,
+            pipeline_layer: PipelineLayer::L1,
+            unit: None,
+            phase: None,
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        });
+    }
     (remaining, debt, frozen)
 }
-
-// ---------------------------------------------------------------------------
-// Pagination
-// ---------------------------------------------------------------------------
-
-/// Paginate diagnostics into a `DiagnosticPage`. `limit == 0` falls back to
-/// the default page size; `page == 0` is defensively clamped to 1; a page
-/// beyond the last yields empty items (the CLI warns); `bypass` returns the
-/// full batch on a single page. `next_cursor` carries the next page number
-/// while more pages remain.
 pub fn paginate_diagnostics(diags: &[Diagnostic], page: u32, limit: u32, bypass: bool) -> DiagnosticPage {
     let page = page.max(1);
     let total = diags.len() as u32;
@@ -210,25 +202,6 @@ pub fn paginate_diagnostics(diags: &[Diagnostic], page: u32, limit: u32, bypass:
     let next_cursor = (page < total_pages).then(|| (page + 1).to_string());
     DiagnosticPage { page, total_pages, total_diagnostics: total, items, next_cursor }
 }
-
-/// L1/L2/L3 health summary from a single layer's diagnostics: `Fail` on any
-/// error, `Warn` when only warnings/infos fired, `Pass` when clean. All three
-/// slots carry the same status — callers index the slot matching their layer.
-pub fn split_l1_l2_l3_health(diags: &[Diagnostic]) -> [LayerStatus; 3] {
-    let status = if diags.iter().any(|diag| diag.severity == Severity::Error) {
-        LayerStatus::Fail
-    } else if diags.is_empty() {
-        LayerStatus::Pass
-    } else {
-        LayerStatus::Warn
-    };
-    [status, status, status]
-}
-
-// ---------------------------------------------------------------------------
-// CheckReport assembly
-// ---------------------------------------------------------------------------
-
 fn write_access_str(access: WriteAccess) -> &'static str {
     match access {
         WriteAccess::Writable => "writable",
@@ -237,7 +210,6 @@ fn write_access_str(access: WriteAccess) -> &'static str {
         WriteAccess::Forbidden => "forbidden",
     }
 }
-
 fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -247,7 +219,6 @@ fn hex_encode(bytes: &[u8]) -> String {
     }
     out
 }
-
 fn paginate_action(next_page: u32) -> AgentAction {
     AgentAction {
         id: "check-next-page".to_string(),
@@ -264,7 +235,6 @@ fn paginate_action(next_page: u32) -> AgentAction {
         mcp: None,
     }
 }
-
 fn ctx_action(unit: &str) -> AgentAction {
     AgentAction {
         id: format!("ctx-{unit}"),
@@ -276,12 +246,6 @@ fn ctx_action(unit: &str) -> AgentAction {
         mcp: None,
     }
 }
-
-/// Assemble the final `CheckReport` and its `CheckStateFooter`: precedence
-/// exit code and winner matrix, paginated diagnostics, unit phase-status
-/// table (paginated at 12 non-nominal units unless `--all`), cross-phase
-/// coupling edges, diagnostic clusters, hygiene counts, and the footer with
-/// an estimated token budget (serialized footer bytes / 4).
 #[allow(clippy::too_many_arguments)]
 pub fn build_check_report(
     trace_id: [u8; 16],
@@ -299,8 +263,6 @@ pub fn build_check_report(
 ) -> CheckReport {
     let exit_code = highest_exit_code(diags);
     let footer_status: FooterStatus = footer_status_for_exit(exit_code);
-
-    // Diagnostics pagination (config-bounded).
     let (cfg_default, cfg_max) = snap
         .map(|snapshot| {
             (
@@ -317,19 +279,13 @@ pub fn build_check_report(
         .next_cursor
         .as_deref()
         .and_then(|cursor| cursor.parse::<u32>().ok());
-
-    // Unit posture, summaries, and pagination.
     let (unit_statuses, unit_details, phase_posture, failing, drifting, nominal, nominal_hidden, units_page, units_total_pages, units_hidden_count) =
         match snap {
             Some(snapshot) => unit_table(snapshot, diags, opts),
             None => (Vec::new(), Vec::new(), BTreeMap::new(), 0, 0, 0, 0, 1, 1, 0),
         };
-
-    // Cross-phase couplings (manifest pins vs live contracts).
     let cross_phase_edges = snap.map(cross_phase_couplings).unwrap_or_default();
     let total_couplings_count = cross_phase_edges.len() as u32;
-
-    // Precedence collision matrix.
     let contenders = precedence_contenders(diags);
     let precedence_winner = contenders.first().copied().filter(|_| contenders.len() >= 2);
     let precedence_over: Vec<u8> = if contenders.len() >= 2 {
@@ -337,11 +293,7 @@ pub fn build_check_report(
     } else {
         Vec::new()
     };
-
-    // Clusters.
     let clusters = build_clusters(diags);
-
-    // Footer with deterministic token estimate (bytes/4 of the serialized footer).
     let next_actions: Vec<AgentAction> = more_pages.map(paginate_action).into_iter().collect();
     let mut footer = kernel_ir::idl::telemetry::CheckStateFooter {
         exit_code,
@@ -350,7 +302,6 @@ pub fn build_check_report(
         next_actions,
     };
     footer.token_count = footer_token_estimate(&footer);
-
     let hygiene = HygieneReport {
         token_warn_files: Vec::new(),
         active_pragmas: Vec::new(),
@@ -361,7 +312,6 @@ pub fn build_check_report(
         zero_loc_violations: count_rule_family(diags, &["ZERO_LOC"]),
         scope_violations: count_scope_violations(diags),
     };
-
     let pagination = PaginationState::PageLimit {
         page: diagnostics_page.page,
         limit: resolved_limit,
@@ -378,12 +328,10 @@ pub fn build_check_report(
             ]
         }),
     };
-
     let wave_label = match &opts.scope {
         kernel_ir::idl::telemetry::ExecutionScope::Wave { target } => Some(target.clone()),
         _ => None,
     };
-
     CheckReport {
         trace_id,
         scope: opts.scope.clone(),
@@ -421,21 +369,10 @@ pub fn build_check_report(
         cache_hit_pct,
     }
 }
-
-/// Estimated footer token count: serialized footer bytes divided by four
-/// (the real BPE count is the `ctx-bpe` plugin's measurement; the estimate
-/// only guards the `state_footer` cap deterministically).
 fn footer_token_estimate(footer: &kernel_ir::idl::telemetry::CheckStateFooter) -> u32 {
     let bytes = serde_json::to_vec(footer).map(|vec| vec.len()).unwrap_or(0);
     (bytes as u64 / 4).min(u64::from(u32::MAX)) as u32
 }
-
-/// Build the paginated unit table: statuses, detail rows, phase posture
-/// counts, failing/drifting/nominal totals, and `--all` / `--units-page`
-/// handling (non-nominal units first, nominal hidden unless `--all`).
-///
-/// Resolve the owning unit id for a diagnostic: the `unit` field when it
-/// names a known unit, else the unit whose root contains the evidence file.
 fn diag_owner_id(snap: &WorkspaceSnapshot, diag: &Diagnostic) -> Option<String> {
     if let Some(unit) = diag.unit.as_deref() {
         if snap.units.contains_key(&UnitId(unit.to_string())) {
@@ -444,7 +381,6 @@ fn diag_owner_id(snap: &WorkspaceSnapshot, diag: &Diagnostic) -> Option<String> 
     }
     unit_of_path(snap, &diag.file).map(|(uid, _)| uid.0.clone())
 }
-
 type UnitTable = (
     Vec<UnitPhaseStatus>,
     Vec<CheckUnitDetail>,
@@ -457,14 +393,12 @@ type UnitTable = (
     u32,
     u32,
 );
-
 #[allow(clippy::type_complexity)]
 fn unit_table(
     snap: &WorkspaceSnapshot,
     diags: &[Diagnostic],
     opts: &CheckOptions,
 ) -> UnitTable {
-    // Per-unit error/warning attribution.
     let mut attribution: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     for diag in diags {
         let Some(owner) = diag_owner_id(snap, diag) else { continue };
@@ -474,7 +408,6 @@ fn unit_table(
             Severity::Warning | Severity::Info => entry.1 = entry.1.saturating_add(1),
         }
     }
-
     let mut posture: BTreeMap<PhaseId, u32> = BTreeMap::new();
     let mut failing = 0u32;
     let mut drifting = 0u32;
@@ -492,9 +425,6 @@ fn unit_table(
         }
         rows.push((uid, unit, errors, warnings));
     }
-
-    // Visible rows: all units under `--all`, otherwise non-nominal only,
-    // ordered worst-first.
     let visible: Vec<(&UnitId, &kernel_ir::idl::workspace::UnitState, u32, u32)> = if opts.all {
         rows.clone()
     } else {
@@ -509,7 +439,6 @@ fn unit_table(
             .then_with(|| b.3.cmp(&a.3))
             .then_with(|| a.0.cmp(&b.0))
     });
-
     let units_page = opts.units_page.max(1);
     let units_total_pages = if visible_sorted.is_empty() {
         1
@@ -527,7 +456,6 @@ fn unit_table(
     };
     let units_hidden_count = (visible_sorted.len() - shown.len()) as u32;
     let nominal_hidden = if opts.all { 0 } else { nominal };
-
     let unit_statuses: Vec<UnitPhaseStatus> = shown
         .iter()
         .map(|(uid, unit, errors, warnings)| unit_phase_status(snap, uid, unit, *errors, *warnings, diags))
@@ -536,7 +464,6 @@ fn unit_table(
         .iter()
         .map(|(uid, unit, errors, warnings)| check_unit_detail(uid, unit, *errors, *warnings, diags))
         .collect();
-
     (
         unit_statuses,
         unit_details,
@@ -550,7 +477,6 @@ fn unit_table(
         units_hidden_count,
     )
 }
-
 fn unit_phase_status(
     snap: &WorkspaceSnapshot,
     uid: &UnitId,
@@ -566,7 +492,6 @@ fn unit_phase_status(
     } else {
         PhaseStatus::Complete
     };
-
     let mut layer_health: BTreeMap<LayerKind, LayerHealth> = BTreeMap::new();
     for (layer, files) in &unit.layers {
         let health = if files.is_empty() {
@@ -584,7 +509,6 @@ fn unit_phase_status(
         };
         layer_health.insert(*layer, health);
     }
-
     let boundary_locks: Vec<String> = effective_phase_spec(snap, &unit.manifest.phase)
         .map(|spec| {
             spec.write_rules
@@ -594,7 +518,6 @@ fn unit_phase_status(
                 .collect()
         })
         .unwrap_or_default();
-
     let stubs_illegal = diags
         .iter()
         .filter(|diag| {
@@ -604,7 +527,6 @@ fn unit_phase_status(
                     || layer_of_file_in_unit(unit, &diag.file).is_some())
         })
         .count();
-
     UnitPhaseStatus {
         unit: uid.clone(),
         kind: unit.manifest.kind.unwrap_or(UnitKind::Domain),
@@ -619,7 +541,6 @@ fn unit_phase_status(
         drill_down: Some(ctx_action(&uid.0)),
     }
 }
-
 fn check_unit_detail(
     uid: &UnitId,
     unit: &kernel_ir::idl::workspace::UnitState,
@@ -656,10 +577,6 @@ fn check_unit_detail(
         lock_badge: lock_badge.to_string(),
     }
 }
-
-/// Cross-phase couplings from every unit's `depends_on` pins: pinned ABI hash
-/// vs the live contract `abi_hash` (hex), with quarantine-fake adapters from
-/// the consuming manifest.
 fn cross_phase_couplings(snap: &WorkspaceSnapshot) -> Vec<kernel_ir::idl::telemetry::CrossPhaseCoupling> {
     let mut out = Vec::new();
     for (uid, unit) in &snap.units {
@@ -690,9 +607,6 @@ fn cross_phase_couplings(snap: &WorkspaceSnapshot) -> Vec<kernel_ir::idl::teleme
     }
     out
 }
-
-/// Diagnostic clusters keyed by `(rule_id, exit_code, pipeline_layer)`,
-/// ordered by exit precedence then rule id, with bounded samples.
 fn build_clusters(diags: &[Diagnostic]) -> Vec<DiagnosticCluster> {
     let mut keys: Vec<(String, u8, PipelineLayer)> = diags
         .iter()
@@ -705,7 +619,6 @@ fn build_clusters(diags: &[Diagnostic]) -> Vec<DiagnosticCluster> {
             .cmp(&super::precedence::exit_priority(b.1))
             .then_with(|| a.0.cmp(&b.0))
     });
-
     keys.into_iter()
         .filter_map(|(rule_id, exit_code, pipeline_layer)| {
             let members: Vec<&Diagnostic> = diags
@@ -745,7 +658,6 @@ fn build_clusters(diags: &[Diagnostic]) -> Vec<DiagnosticCluster> {
         })
         .collect()
 }
-
 fn count_rule_family(diags: &[Diagnostic], needles: &[&str]) -> u32 {
     diags
         .iter()
@@ -755,7 +667,6 @@ fn count_rule_family(diags: &[Diagnostic], needles: &[&str]) -> u32 {
         })
         .count() as u32
 }
-
 fn count_scope_violations(diags: &[Diagnostic]) -> u32 {
     diags
         .iter()

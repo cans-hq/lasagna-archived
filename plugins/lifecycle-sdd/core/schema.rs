@@ -1,24 +1,11 @@
-//! Canonical SDD-5 `LifecycleSchema` (preset `sdd-5`, P0..P4) and its
-//! `lasagna.yaml`-style `lifecycle.phase_overrides` merge.
-//!
-//! The preset ladder below mirrors the shipped `lasagna.yaml`
-//! `phase_overrides` block; `merge_sdd_5_schema` then applies config deltas
-//! (monotonic tightening enforced) so repo-local config can only tighten or
-//! equal the builtin preset. All construction is pure — the preset phase
-//! ladder is read from the compile-time `assets/sdd-5.json`.
-
 use std::collections::BTreeMap;
-
 use kernel_ir::idl::config::PhaseSpecDelta;
 use kernel_ir::idl::lifecycle::{
     ApprovalEscalationTrigger, ApprovalPolicy, CiPhasePlan, ConfiguredRule, LifecycleSchema,
     MountPolicy, PhaseId, PhaseSpec, QuarantineSpec, RuleId, WriteAccess, WriteRule,
 };
 use serde_json::{json, Value};
-
-/// The builtin preset id shipped in `assets/sdd-5.json`.
 const PRESET_ID: &str = "sdd-5";
-
 fn preset_phases() -> Vec<String> {
     let raw = include_str!("../assets/sdd-5.json");
     let parsed = serde_json::from_str::<Value>(raw).ok().unwrap_or(Value::Null);
@@ -39,15 +26,12 @@ fn preset_phases() -> Vec<String> {
         phases
     }
 }
-
 fn phase_id(id: &str) -> PhaseId {
     PhaseId(id.to_string())
 }
-
 fn write_rule(target: &str, access: WriteAccess) -> WriteRule {
     WriteRule { target: target.to_string(), access }
 }
-
 fn rule(rule_id: &str, target: &str) -> ConfiguredRule {
     ConfiguredRule {
         rule_id: RuleId(rule_id.to_string()),
@@ -57,26 +41,21 @@ fn rule(rule_id: &str, target: &str) -> ConfiguredRule {
         params: json!({}),
     }
 }
-
 fn rule_non_inheritable(rule_id: &str, target: &str) -> ConfiguredRule {
     ConfiguredRule { non_inheritable: true, ..rule(rule_id, target) }
 }
-
 fn rule_with_params(rule_id: &str, target: &str, params: Value) -> ConfiguredRule {
     ConfiguredRule { params, ..rule(rule_id, target) }
 }
-
 fn quarantine(min_upstream: Option<&str>, allow_fake_fallback: bool) -> QuarantineSpec {
     QuarantineSpec {
         min_upstream_phase: min_upstream.map(phase_id),
         allow_fake_fallback,
     }
 }
-
 fn rank_of(id: &PhaseId) -> u32 {
     id.0.strip_prefix('P').and_then(|digits| digits.parse().ok()).unwrap_or(0)
 }
-
 fn canonical_phase(id: &str, rank: u32, next: &str) -> PhaseSpec {
     let escalate_schema_changed = vec![ApprovalEscalationTrigger::SchemaChanged];
     match rank {
@@ -272,12 +251,6 @@ fn canonical_phase(id: &str, rank: u32, next: &str) -> PhaseSpec {
         },
     }
 }
-
-/// Lenient view of a `lasagna.yaml`-style `lifecycle:` section (the pipeline
-/// serializes the resolved config for `LifecyclePlugin::describe`). Hand-
-/// rolled extraction: the plugin depends only on `serde_json`, so no local
-/// `Deserialize` derive is available — kernel-ir types still round-trip
-/// through `serde_json::from_value` because their impls live in `kernel-ir`.
 #[derive(Debug, Default)]
 struct LifecycleView {
     plugin: Option<String>,
@@ -285,7 +258,6 @@ struct LifecycleView {
     enforce_monotonic_tightening: Option<bool>,
     phase_overrides: BTreeMap<PhaseId, PhaseSpecDelta>,
 }
-
 fn lifecycle_view(cfg: &Value) -> LifecycleView {
     let source = cfg.get("lifecycle").unwrap_or(cfg);
     let obj = source.as_object();
@@ -316,8 +288,6 @@ fn lifecycle_view(cfg: &Value) -> LifecycleView {
         phase_overrides,
     }
 }
-
-/// Construct the canonical sdd-5 P0..P4 `LifecycleSchema`.
 pub fn default_sdd_5_schema() -> LifecycleSchema {
     let phases = preset_phases();
     let mut specs = Vec::new();
@@ -334,10 +304,6 @@ pub fn default_sdd_5_schema() -> LifecycleSchema {
         phases: specs,
     }
 }
-
-/// Merge `lifecycle.phase_overrides` from `cfg` over the canonical sdd-5
-/// schema, enforcing monotonic tightening (phase ranks strictly increasing,
-/// quarantine floors non-decreasing) and rejecting unknown phases.
 pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
     let view = lifecycle_view(cfg);
     if let Some(preset) = &view.preset {
@@ -345,12 +311,10 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
             return Err(format!("unsupported lifecycle preset `{preset}` (expected {PRESET_ID})"));
         }
     }
-
     let mut schema = default_sdd_5_schema();
     if let Some(plugin) = view.plugin {
         schema.plugin_id = plugin;
     }
-
     for (phase_id, delta) in &view.phase_overrides {
         let spec = schema
             .phases
@@ -381,7 +345,6 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
             spec.ci_plan = ci_plan.clone();
         }
     }
-
     schema.phases.sort_by_key(|spec| spec.rank);
     for pair in schema.phases.windows(2) {
         if pair[0].rank >= pair[1].rank {
@@ -391,7 +354,6 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
             ));
         }
     }
-
     if view.enforce_monotonic_tightening.unwrap_or(true) {
         let mut floor_rank: Option<u32> = None;
         for spec in &schema.phases {
@@ -412,6 +374,5 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
             floor_rank = Some(current.max(floor_rank.unwrap_or(0)));
         }
     }
-
     Ok(schema)
 }

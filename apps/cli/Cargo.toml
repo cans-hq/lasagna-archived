@@ -4,34 +4,23 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 autotests = false
-
 [[bin]]
 name = "lasagna"
 path = "cli.routes.rs"
-
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 domain-pipeline = { path = "../../domains/pipeline" }
 domain-containment = { path = "../../domains/containment" }
 domain-plugin-registry = { path = "../../domains/plugin-registry" }
-domain-sandbox = { path = "../../domains/sandbox" }
 platform-cache = { path = "../../platform/cache" }
 platform-telemetry = { path = "../../platform/telemetry" }
 plugin-lang-rust = { path = "../../plugins/lang-rust" }
-plugin-lang-typescript = { path = "../../plugins/lang-typescript" }
-plugin-lang-go = { path = "../../plugins/lang-go" }
-plugin-lang-python = { path = "../../plugins/lang-python" }
 plugin-lifecycle-sdd = { path = "../../plugins/lifecycle-sdd" }
 plugin-rule-topology = { path = "../../plugins/rule-topology" }
 plugin-rule-dag-purity = { path = "../../plugins/rule-dag-purity" }
 plugin-ctx-bpe = { path = "../../plugins/ctx-bpe" }
-plugin-sync-harnesses = { path = "../../plugins/sync-harnesses" }
-plugin-cmd-scaffolder = { path = "../../plugins/cmd-scaffolder" }
-plugin-codegen-idl = { path = "../../plugins/codegen-idl" }
 blake3.workspace = true
 clap.workspace = true
 serde_yml.workspace = true
-crossterm.workspace = true
-ratatui.workspace = true
 serde_json.workspace = true

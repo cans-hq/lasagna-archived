@@ -1,15 +1,7 @@
 use std::path::PathBuf;
-
 use crate::ports::ContractDiffGitPort;
-
-/// Reads blobs at `base_ref` via the gix git oracle.
-///
-/// Uses git's `rev:path` resolution so tree traversal stays in the library.
-/// Paths absent from the base ref are skipped (they are additions, which the
-/// diff core treats as evidence of change).
 #[derive(Debug, Default)]
 pub struct GixContractDiffAdapter;
-
 impl ContractDiffGitPort for GixContractDiffAdapter {
     fn read_base_blobs(&self, base_ref: &str, paths: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
         let repo = gix::open(".").map_err(|e| format!("open repo at cwd: {}", e))?;

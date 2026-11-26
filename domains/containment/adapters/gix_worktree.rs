@@ -1,79 +1,36 @@
-//! System adapters for the containment domain.
-//!
-//! Two collaborators:
-//!
-//! * [`GixWorktreeAdapter`] — in-process `gix` for all read-only inspection
-//!   (status / HEAD / tree walks) plus bounded filesystem mutations: the
-//!   `.lasagna/.lock` create-new lock file transaction, atomic
-//!   tmp→fsync→rename writes, non-destructive quarantine moves, and
-//!   `checkout_restore` implemented as an in-process ODB tree walk (the
-//!   read-only object walk keeps the mutation bounded and hermetic — no
-//!   unbounded system `git` invocation, no shell).
-//! * [`SshSignerAdapter`] — detached OpenSSH signature verification through
-//!   `ssh-keygen -Y verify` against `.lasagna/allowed_signers` (bounded
-//!   subprocess: fixed argv, payload piped over stdin, hard timeout) and
-//!   atomic `manifest.yaml` batch writes. When `ssh-keygen` is missing the
-//!   adapter denies deterministically instead of degrading silently.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: gix oracle breadth; split lock/restore/quarantine adapters at P4 approved_by: p3-boot-slice
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
 use gix::bstr::{ByteSlice, BStr};
 use gix::object::tree::diff::ChangeDetached;
 use gix::status::index_worktree::iter::Item as StatusItem;
 use gix::status::plumbing::index_as_worktree::EntryStatus;
 use kernel_ir::idl::audit::{QuarantineEntry, QuarantineManifest};
 use kernel_ir::idl::workspace::DomainManifest;
-
 use crate::core::quarantine::classify_quarantine_reason;
 use crate::core::scope_guard::{normalize_lexical, path_starts_with_os};
-use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
-
-/// Signature namespace binding `ssh-keygen -Y sign/verify` calls (the
-/// namespace must match on both sides; detached signatures are produced with
-/// `ssh-keygen -Y sign -n lasagna`).
+use crate::ports::git_containment::{ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort};
 const SIGN_NAMESPACE: &str = "lasagna";
-/// Hard wall-clock bound for `ssh-keygen -Y verify` / `ssh-add -L`.
 const VERIFY_TIMEOUT_MS: u64 = 10_000;
-/// Bound for signing (FIDO2 touch prompts legitimately take longer).
-const SIGN_TIMEOUT_MS: u64 = 30_000;
-/// Agent keys tried for the `--sign` flow before falling back to an error.
-const MAX_AGENT_KEYS: usize = 8;
-/// Captured child output is capped to keep subprocess IO bounded.
 const MAX_CHILD_OUTPUT_BYTES: usize = 1 << 20;
-/// Harness fence markers (canonical kernel fence; ARCH §8.2).
 const SYNC_FENCE_BEGIN: &str = "<!-- lasagna:begin -->";
 const SYNC_FENCE_END: &str = "<!-- lasagna:end -->";
-/// Directory recursion bounds for quarantine moves (explicit candidates may
-/// name directories).
 const MAX_SWEEP_TREE_DEPTH: usize = 16;
 const MAX_SWEEP_FILES: usize = 10_000;
-
 #[derive(Debug, Default)]
 pub struct GixWorktreeAdapter;
-
-// ---------------------------------------------------------------------------
-// Small bounded-IO helpers
-// ---------------------------------------------------------------------------
-
 fn git_fault(context: impl std::fmt::Display, err: impl std::fmt::Display) -> ContainmentFault {
     ContainmentFault::GitFault(format!("git {context}: {err}"))
 }
-
 fn io_fault(action: &str, path: &Path, err: &std::io::Error) -> ContainmentFault {
     ContainmentFault::GitFault(format!("{action} {}: {err}", path.display()))
 }
-
 fn open_repo(root: &Path) -> Result<gix::Repository, ContainmentFault> {
     gix::discover(root).map_err(|err| git_fault(format!("discover {}", root.display()), err))
 }
-
-/// Convert a gix repository-relative byte path into a `PathBuf` without
-/// panicking on non-UTF-8 (lossy on platforms without byte-oriented OsStr).
 fn bstr_to_path(path: &BStr) -> PathBuf {
     #[cfg(unix)]
     {
@@ -86,11 +43,6 @@ fn bstr_to_path(path: &BStr) -> PathBuf {
         PathBuf::from(path.to_string_lossy().into_owned())
     }
 }
-
-/// Resolve a writable path: absolute paths pass through; relative paths are
-/// resolved against the enclosing git worktree (falling back to the process
-/// working directory when discovery fails). The flow hands repo-relative
-/// manifest/lock paths, and CLI wiring may run from anywhere inside the repo.
 fn resolve_writable(path: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
@@ -102,7 +54,6 @@ fn resolve_writable(path: &Path) -> PathBuf {
     }
     path.to_path_buf()
 }
-
 fn hex_string(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -112,7 +63,6 @@ fn hex_string(bytes: &[u8]) -> String {
     }
     out
 }
-
 fn unique_suffix() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -120,10 +70,26 @@ fn unique_suffix() -> String {
         .unwrap_or(0);
     format!("{}-{}", std::process::id(), nanos)
 }
-
-/// `tmp → write → fsync → rename` atomic replace, creating parent directories
-/// as needed. The temporary file is a dot-prefixed sibling cleaned up on
-/// failure.
+fn rename_with_backoff(src: &Path, dst: &Path) -> std::io::Result<()> {
+    const ATTEMPTS: usize = 5;
+    let mut delay_ms = 10u64;
+    for attempt in 0..ATTEMPTS {
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let retryable = cfg!(windows)
+                    && err.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt + 1 < ATTEMPTS;
+                if !retryable {
+                    return Err(err);
+                }
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                delay_ms = delay_ms.saturating_mul(2);
+            }
+        }
+    }
+    Err(std::io::Error::other("atomic rename retry exhausted"))
+}
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -140,18 +106,21 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, path)
+        rename_with_backoff(&tmp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
 }
-
-/// Move a file, falling back to a streaming copy + remove for cross-device
-/// renames (EXDEV on unix). Parent directories of the destination are
-/// created as needed.
 fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fn is_cross_device(err: &std::io::Error) -> bool {
+        if cfg!(windows) {
+            err.raw_os_error() == Some(17)
+        } else {
+            err.raw_os_error() == Some(18)
+        }
+    }
     if let Some(parent) = dst.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -159,8 +128,7 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
-        #[cfg(unix)]
-        Err(err) if err.raw_os_error() == Some(18) => {
+        Err(err) if is_cross_device(&err) => {
             let mut reader = fs::File::open(src)?;
             let mut writer = fs::File::create(dst)?;
             std::io::copy(&mut reader, &mut writer)?;
@@ -169,15 +137,9 @@ fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
             drop(reader);
             fs::remove_file(src)
         }
-        #[cfg(unix)]
-        Err(err) => Err(err),
-        #[cfg(not(unix))]
         Err(err) => Err(err),
     }
 }
-
-/// Streaming blake3 of a regular file (64 KiB chunks — never buffers the
-/// whole file).
 fn blake3_file(path: &Path) -> Result<[u8; 32], ContainmentFault> {
     let mut file = fs::File::open(path).map_err(|err| io_fault("open for hash", path, &err))?;
     let mut hasher = blake3::Hasher::new();
@@ -193,23 +155,16 @@ fn blake3_file(path: &Path) -> Result<[u8; 32], ContainmentFault> {
     }
     Ok(*hasher.finalize().as_bytes())
 }
-
 fn is_safe_component(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
-
-// ---------------------------------------------------------------------------
-// Bounded subprocess execution (ssh-keygen / ssh-add)
-// ---------------------------------------------------------------------------
-
 struct ProcOutcome {
     success: bool,
     stdout: Vec<u8>,
 }
-
 fn read_capped(mut reader: impl Read) -> Vec<u8> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -227,11 +182,6 @@ fn read_capped(mut reader: impl Read) -> Vec<u8> {
     }
     out
 }
-
-/// Run a fixed-argv subprocess with piped stdio, a small stdin payload and a
-/// hard timeout (the child is killed and reaped past the deadline). No shell
-/// is involved and captured output is size-capped, keeping process IO
-/// bounded. A missing binary is reported as a deterministic fault.
 fn run_bounded(
     command: &mut Command,
     stdin_payload: Option<&[u8]>,
@@ -287,19 +237,15 @@ fn run_bounded(
     let _stderr = read_capped(stderr_pipe);
     Ok(ProcOutcome { success: status.success(), stdout })
 }
-
-// ---------------------------------------------------------------------------
-// Dirty-tree collection (read-only gix status)
-// ---------------------------------------------------------------------------
-
-/// Content-dirty index→worktree statuses (`NeedsUpdate` is a stat-only
-/// refresh with equal content — not a mutation).
 fn is_content_dirty<T, U>(status: &EntryStatus<T, U>) -> bool {
     !matches!(status, EntryStatus::NeedsUpdate(_))
 }
-
-fn collect_dirty(repo: &gix::Repository, include_untracked: bool) -> Result<Vec<PathBuf>, ContainmentFault> {
+fn collect_dirty(
+    repo: &gix::Repository,
+    include_untracked: bool,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ContainmentFault> {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut added: Vec<PathBuf> = Vec::new();
     let platform = repo
         .status(gix::progress::Discard)
         .map_err(|err| git_fault("status platform", err))?;
@@ -321,7 +267,9 @@ fn collect_dirty(repo: &gix::Repository, include_untracked: bool) -> Result<Vec<
             }
             StatusItem::DirectoryContents { entry, .. } => {
                 if matches!(entry.status, gix::dir::entry::Status::Untracked) {
-                    paths.push(bstr_to_path(item.rela_path()));
+                    let path = bstr_to_path(item.rela_path());
+                    paths.push(path.clone());
+                    added.push(path);
                 }
             }
             StatusItem::Rewrite { source, dirwalk_entry, .. } => {
@@ -330,25 +278,24 @@ fn collect_dirty(repo: &gix::Repository, include_untracked: bool) -> Result<Vec<
             }
         }
     }
-    collect_staged(repo, &mut paths)?;
+    collect_staged(repo, &mut paths, &mut added)?;
     paths.sort();
     paths.dedup();
-    Ok(paths)
+    added.sort();
+    added.dedup();
+    Ok((paths, added))
 }
-
-/// HEAD→index (staged) additions and modifications: gix's status iterator
-/// compares index↔worktree only, so staged tampering (e.g. `git add` on a
-/// locked file) is detected by comparing every index entry against the HEAD
-/// tree. Staged deletions of still-existing worktree files surface through
-/// the index↔worktree pass.
-fn collect_staged(repo: &gix::Repository, paths: &mut Vec<PathBuf>) -> Result<(), ContainmentFault> {
+fn collect_staged(
+    repo: &gix::Repository,
+    paths: &mut Vec<PathBuf>,
+    added: &mut Vec<PathBuf>,
+) -> Result<(), ContainmentFault> {
     let index = repo
         .index_or_empty()
         .map_err(|err| git_fault("index open", err))?;
     let state: &gix::index::State = &index;
     let head_tree = match repo.head_tree() {
         Ok(tree) => tree,
-        // Unborn HEAD: nothing staged can be compared against an anchor.
         Err(_) => return Ok(()),
     };
     for entry in state.entries() {
@@ -359,17 +306,15 @@ fn collect_staged(repo: &gix::Repository, paths: &mut Vec<PathBuf>) -> Result<()
                     paths.push(path);
                 }
             }
-            Ok(None) => paths.push(path),
+            Ok(None) => {
+                paths.push(path.clone());
+                added.push(path);
+            }
             Err(err) => return Err(git_fault("head tree lookup", err)),
         }
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Anchor tree resolution & in-process checkout-restore
-// ---------------------------------------------------------------------------
-
 fn anchor_tree<'a>(repo: &'a gix::Repository, anchor_sha: &str) -> Result<gix::Tree<'a>, ContainmentFault> {
     let id = repo
         .rev_parse_single(anchor_sha)
@@ -384,8 +329,6 @@ fn anchor_tree<'a>(repo: &'a gix::Repository, anchor_sha: &str) -> Result<gix::T
         .tree()
         .map_err(|err| git_fault(format!("anchor tree `{anchor_sha}`"), err))
 }
-
-/// Write a single blob entry from the ODB into the worktree.
 fn write_blob_file(repo: &gix::Repository, oid: &gix::hash::oid, disk: &Path, mode: gix::objs::tree::EntryMode) -> Result<(), ContainmentFault> {
     let object = repo
         .find_object(oid.to_owned())
@@ -404,7 +347,6 @@ fn write_blob_file(repo: &gix::Repository, oid: &gix::hash::oid, disk: &Path, mo
     let _ = mode;
     Ok(())
 }
-
 #[cfg(unix)]
 fn write_symlink(repo: &gix::Repository, oid: &gix::hash::oid, disk: &Path) -> Result<(), ContainmentFault> {
     let object = repo
@@ -421,21 +363,30 @@ fn write_symlink(repo: &gix::Repository, oid: &gix::hash::oid, disk: &Path) -> R
     }
     std::os::unix::fs::symlink(target, disk).map_err(|err| io_fault("symlink create", disk, &err))
 }
-
 #[cfg(not(unix))]
 fn write_symlink(_repo: &gix::Repository, _oid: &gix::hash::oid, _disk: &Path) -> Result<(), ContainmentFault> {
-    // Symlink restore is unix-only; other platforms skip link entries.
     Ok(())
 }
-
-/// Recursively materialize a git tree under `disk_dir` (git
-/// `checkout <sha> -- <path>` semantics: files from the anchor are restored;
-/// worktree-only files are left for the sweeper). Submodule anchors are
-/// skipped; depth is bounded.
+struct RestoredEntry {
+    rel: PathBuf,
+    oid: gix::ObjectId,
+    mode: gix::index::entry::Mode,
+}
+fn index_mode_of(mode: &gix::object::tree::EntryMode) -> gix::index::entry::Mode {
+    if mode.is_link() {
+        gix::index::entry::Mode::SYMLINK
+    } else if mode.is_executable() {
+        gix::index::entry::Mode::FILE_EXECUTABLE
+    } else {
+        gix::index::entry::Mode::FILE
+    }
+}
 fn write_tree_to_worktree(
     repo: &gix::Repository,
     tree: &gix::Tree<'_>,
     disk_dir: &Path,
+    rel_dir: &Path,
+    restored: &mut Vec<RestoredEntry>,
     depth: usize,
 ) -> Result<(), ContainmentFault> {
     if depth > MAX_SWEEP_TREE_DEPTH {
@@ -448,31 +399,95 @@ fn write_tree_to_worktree(
         .decode()
         .map_err(|err| git_fault("tree decode", err))?;
     for entry in tree_ref.entries {
-        let child = disk_dir.join(bstr_to_path(entry.filename));
+        let name = bstr_to_path(entry.filename);
+        let child = disk_dir.join(&name);
+        let child_rel = rel_dir.join(&name);
         if entry.mode.is_tree() {
             fs::create_dir_all(&child).map_err(|err| io_fault("checkout mkdir", &child, &err))?;
             let subtree = repo
                 .find_tree(entry.oid.to_owned())
                 .map_err(|err| git_fault("subtree read", err))?;
-            write_tree_to_worktree(repo, &subtree, &child, depth + 1)?;
+            write_tree_to_worktree(repo, &subtree, &child, &child_rel, restored, depth + 1)?;
         } else if entry.mode.is_commit() {
-            // Submodule gitlink anchors are not restored into the worktree.
         } else if entry.mode.is_link() {
             write_symlink(repo, entry.oid, &child)?;
+            restored.push(RestoredEntry { rel: child_rel, oid: entry.oid.to_owned(), mode: index_mode_of(&entry.mode) });
         } else {
             write_blob_file(repo, entry.oid, &child, entry.mode)?;
+            restored.push(RestoredEntry { rel: child_rel, oid: entry.oid.to_owned(), mode: index_mode_of(&entry.mode) });
         }
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Harness fence injection
-// ---------------------------------------------------------------------------
-
-/// Replace the fenced region of a harness file with `fence_body`, appending a
-/// new fenced block at EOF when markers are missing (ARCH §8.2: user content
-/// outside the fence is never touched).
+fn sync_index_to_worktree(
+    repo: &gix::Repository,
+    restored: &[RestoredEntry],
+) -> Result<(), ContainmentFault> {
+    if restored.is_empty() {
+        return Ok(());
+    }
+    let workdir = repo
+        .work_dir()
+        .ok_or_else(|| ContainmentFault::GitFault("worktree dir unavailable".into()))?
+        .to_path_buf();
+    let snapshot = repo
+        .index_or_empty()
+        .map_err(|err| git_fault("index open", err))?;
+    let mut index: gix::index::File = (**snapshot).clone();
+    for entry in restored {
+        let rel_bstr = gix::bstr::ByteSlice::as_bstr(entry.rel.as_os_str().as_encoded_bytes());
+        let disk = workdir.join(&entry.rel);
+        let stat = worktree_stat(&disk)?;
+        match index.entry_index_by_path_and_stage(
+            rel_bstr,
+            gix::index::entry::Stage::Unconflicted,
+        ) {
+            Some(position) => {
+                let slot = &mut index.entries_mut()[position];
+                slot.id = entry.oid;
+                slot.mode = entry.mode;
+                slot.stat = stat;
+            }
+            None => {
+                index.dangerously_push_entry(
+                    stat,
+                    entry.oid,
+                    gix::index::entry::Flags::empty(),
+                    entry.mode,
+                    rel_bstr,
+                );
+            }
+        }
+    }
+    index.sort_entries();
+    index
+        .write(gix::index::write::Options {
+            extensions: gix::index::write::Extensions::None,
+            skip_hash: false,
+        })
+        .map_err(|err| git_fault("index write", err))?;
+    Ok(())
+}
+fn worktree_stat(disk: &Path) -> Result<gix::index::entry::Stat, ContainmentFault> {
+    let metadata = fs::metadata(disk)
+        .map_err(|err| io_fault("restored stat", disk, &err))?;
+    let (secs, nsecs) = metadata
+        .modified()
+        .ok()
+        .and_then(|stamp| stamp.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| (duration.as_secs() as u32, duration.subsec_nanos()))
+        .unwrap_or((0, 0));
+    let time = gix::index::entry::stat::Time { secs, nsecs };
+    Ok(gix::index::entry::Stat {
+        mtime: time,
+        ctime: time,
+        dev: 0,
+        ino: 0,
+        uid: 0,
+        gid: 0,
+        size: metadata.len() as u32,
+    })
+}
 fn inject_fence(existing: Option<&str>, fence_body: &str) -> String {
     let fenced_block = format!("{SYNC_FENCE_BEGIN}\n{fence_body}\n{SYNC_FENCE_END}\n");
     match existing {
@@ -498,13 +513,6 @@ fn inject_fence(existing: Option<&str>, fence_body: &str) -> String {
         },
     }
 }
-
-// ---------------------------------------------------------------------------
-// Quarantine moves
-// ---------------------------------------------------------------------------
-
-/// Quarantine one candidate (file, symlink or directory tree) preserving the
-/// repo-relative layout inside the quarantine root.
 fn quarantine_candidate(
     root: &Path,
     rel: &Path,
@@ -514,7 +522,6 @@ fn quarantine_candidate(
     let src = root.join(rel);
     let metadata = match fs::symlink_metadata(&src) {
         Ok(metadata) => metadata,
-        // Already moved or removed: sweep stays idempotent.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(io_fault("quarantine stat", &src, &err)),
     };
@@ -525,14 +532,12 @@ fn quarantine_candidate(
     }
     Ok(())
 }
-
 fn quarantine_file(
     src: &Path,
     rel: &Path,
     quarantine_root: &Path,
     entries: &mut Vec<QuarantineEntry>,
 ) -> Result<(), ContainmentFault> {
-    // Symlinks hash their target path bytes (never follows the link).
     let (pre_blake3, bytes) = if src.symlink_metadata()
         .map(|meta| meta.file_type().is_symlink())
         .unwrap_or(false)
@@ -557,7 +562,6 @@ fn quarantine_file(
     });
     Ok(())
 }
-
 fn quarantine_tree(
     src_dir: &Path,
     rel_dir: &Path,
@@ -593,16 +597,7 @@ fn quarantine_tree(
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// WorktreePort — gix-backed worktree containment
-// ---------------------------------------------------------------------------
-
 impl WorktreePort for GixWorktreeAdapter {
-    /// Acquire the `.lasagna/.lock` transaction lock with an atomic
-    /// `create_new` (O_EXCL). An existing lock file means a concurrent
-    /// kernel transaction → `LockBusy`. The file auto-releases on process
-    /// death; holders remove it via [`WorktreePort::release_lock`].
     fn acquire_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
         let target = resolve_writable(lock_path);
         if let Some(parent) = target.parent() {
@@ -625,9 +620,6 @@ impl WorktreePort for GixWorktreeAdapter {
             Err(err) => Err(io_fault("lock create", &target, &err)),
         }
     }
-
-    /// Release the transaction lock; a missing file is a benign no-op
-    /// (idempotent release after partial failures).
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
         let target = resolve_writable(lock_path);
         match fs::remove_file(&target) {
@@ -636,7 +628,6 @@ impl WorktreePort for GixWorktreeAdapter {
             Err(err) => Err(io_fault("lock release", &target, &err)),
         }
     }
-
     fn head_sha(&self, root: &Path) -> Result<String, ContainmentFault> {
         let repo = open_repo(root)?;
         let commit = repo
@@ -644,26 +635,15 @@ impl WorktreePort for GixWorktreeAdapter {
             .map_err(|err| git_fault("HEAD resolve", err))?;
         Ok(commit.id().to_hex().to_string())
     }
-
-    /// Repo-relative dirty set: index→worktree modifications (incl. removals
-    /// and conflicts), untracked files, rewrites (both sides), staged
-    /// additions and staged modifications (HEAD→index). Sorted and deduped.
-    fn dirty_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
+    fn dirty_state(&self, root: &Path) -> Result<DirtyState, ContainmentFault> {
         let repo = open_repo(root)?;
-        collect_dirty(&repo, true)
+        let (dirty, added) = collect_dirty(&repo, true)?;
+        Ok(DirtyState { dirty, added })
     }
-
-    /// Clean tree = no tracked modifications and no staged changes; untracked
-    /// files do not block a checkout-restore.
     fn is_clean(&self, root: &Path) -> Result<bool, ContainmentFault> {
         let repo = open_repo(root)?;
-        Ok(collect_dirty(&repo, false)?.is_empty())
+        Ok(collect_dirty(&repo, false)?.0.is_empty())
     }
-
-    /// Deterministic pre-restore forensic hash: blake3 over the anchor SHA,
-    /// the HEAD SHA and, for every path differing between anchor↔HEAD trees
-    /// plus every dirty worktree path, the current worktree bytes (or
-    /// `<absent>` markers). Binds the diff to the exact pre-checkout state.
     fn hash_diff(&self, root: &Path, anchor_sha: &str) -> Result<[u8; 32], ContainmentFault> {
         let repo = open_repo(root)?;
         let anchor_tree = anchor_tree(&repo, anchor_sha)?;
@@ -676,7 +656,7 @@ impl WorktreePort for GixWorktreeAdapter {
             .id()
             .to_hex()
             .to_string();
-        let mut changed = collect_dirty(&repo, true)?;
+        let mut changed = collect_dirty(&repo, true)?.0;
         let tree_changes = repo
             .diff_tree_to_tree(Some(&anchor_tree), Some(&head_tree), None)
             .map_err(|err| git_fault("tree diff", err))?;
@@ -724,13 +704,6 @@ impl WorktreePort for GixWorktreeAdapter {
         }
         Ok(*hasher.finalize().as_bytes())
     }
-
-    /// Non-destructive sweep: hash each violating file (`pre_blake3`, symlink
-    /// targets hash their link path), move it under
-    /// `<quarantine_dir>/<q_id>/<repo-relative-path>`, then persist the
-    /// manifest as `manifest.json` inside the quarantine directory. Never
-    /// hard-deletes; candidates inside the quarantine directory itself are
-    /// skipped (the sweeper must not quarantine its own evidence).
     fn move_to_quarantine(
         &self,
         root: &Path,
@@ -792,10 +765,6 @@ impl WorktreePort for GixWorktreeAdapter {
             .map_err(|err| io_fault("quarantine manifest write", &manifest_path, &err))?;
         Ok(manifest)
     }
-
-    /// Undo a sweep: read `<quarantine_dir>/<id>/manifest.json`, move every
-    /// entry back to its original path, and return the manifest for report
-    /// rendering. The quarantine id is sanitized (flat identifier only).
     fn restore_from_quarantine(
         &self,
         root: &Path,
@@ -825,11 +794,6 @@ impl WorktreePort for GixWorktreeAdapter {
         }
         Ok(manifest)
     }
-
-    /// In-process `git checkout <anchor_sha> -- <unit_root>`: resolve the
-    /// anchor commit, walk the tree at the unit-root prefix and restore every
-    /// blob (mode-aware) and symlink below it. Worktree-only files are left
-    /// for the sweeper; a path absent from the anchor is a no-op.
     fn checkout_restore(
         &self,
         root: &Path,
@@ -849,6 +813,7 @@ impl WorktreePort for GixWorktreeAdapter {
             return Ok(());
         };
         let disk = root.join(&rel);
+        let mut restored: Vec<RestoredEntry> = Vec::new();
         if entry.mode().is_tree() {
             let subtree = entry
                 .object()
@@ -856,19 +821,17 @@ impl WorktreePort for GixWorktreeAdapter {
                 .try_into_tree()
                 .map_err(|err| git_fault("anchor entry not a tree", err))?;
             fs::create_dir_all(&disk).map_err(|err| io_fault("checkout mkdir", &disk, &err))?;
-            write_tree_to_worktree(&repo, &subtree, &disk, 0)?;
+            write_tree_to_worktree(&repo, &subtree, &disk, &rel, &mut restored, 0)?;
         } else if entry.mode().is_link() {
             write_symlink(&repo, entry.oid(), &disk)?;
+            restored.push(RestoredEntry { rel: rel.clone(), oid: entry.oid().to_owned(), mode: index_mode_of(&entry.mode()) });
         } else if entry.mode().is_blob() {
             write_blob_file(&repo, entry.oid(), &disk, entry.mode())?;
+            restored.push(RestoredEntry { rel: rel.clone(), oid: entry.oid().to_owned(), mode: index_mode_of(&entry.mode()) });
         }
+        sync_index_to_worktree(&repo, &restored)?;
         Ok(())
     }
-
-    /// Fenced harness sync: for each target the provided fence body replaces
-    /// the content strictly inside the `<!-- lasagna:begin/end -->` markers
-    /// (appended at EOF when markers are missing) and the result is written
-    /// atomically. User-authored text outside the fence is preserved.
     fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
         for (path, fence_body) in updates {
             let target = resolve_writable(path);
@@ -883,8 +846,6 @@ impl WorktreePort for GixWorktreeAdapter {
         }
         Ok(())
     }
-
-    /// Atomic REPO_MAP.md refresh (full-content write: tmp → fsync → rename).
     fn write_repo_map_atomic(&self, path: &Path, content: &str) -> Result<(), ContainmentFault> {
         let target = resolve_writable(path);
         if let Some(parent) = target.parent() {
@@ -897,13 +858,6 @@ impl WorktreePort for GixWorktreeAdapter {
             .map_err(|err| io_fault("repo-map write", &target, &err))
     }
 }
-
-// ---------------------------------------------------------------------------
-// SignerVerifyPort — ssh-keygen -Y verify + atomic manifest writes
-// ---------------------------------------------------------------------------
-
-/// Extract the principals authorized by an allowed_signers file
-/// (`<principals> <keytype> <key> [comment]`, comma-separated principals).
 fn parse_allowed_principals(signers: &str) -> Vec<String> {
     let mut principals: Vec<String> = Vec::new();
     for line in signers.lines() {
@@ -923,10 +877,15 @@ fn parse_allowed_principals(signers: &str) -> Vec<String> {
     }
     principals
 }
-
-/// Verify a detached signature against the allowed_signers file, trying every
-/// authorized principal (the kernel is identity-blind). The payload is piped
-/// over stdin; a missing `ssh-keygen` denies deterministically.
+fn ssh_keygen_program() -> &'static str {
+    if cfg!(windows) {
+        let system_ssh = Path::new("C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe");
+        if system_ssh.is_file() {
+            return "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
+        }
+    }
+    "ssh-keygen"
+}
 fn verify_detached(
     signers_path: &Path,
     sig_path: &Path,
@@ -934,7 +893,7 @@ fn verify_detached(
     principals: &[String],
 ) -> Result<String, ContainmentFault> {
     for principal in principals {
-        let mut command = Command::new("ssh-keygen");
+        let mut command = Command::new(ssh_keygen_program());
         command
             .arg("-Y")
             .arg("verify")
@@ -958,109 +917,10 @@ fn verify_detached(
         signers_path.display()
     )))
 }
-
-/// `--sign` flow: enumerate the ssh-agent's resident keys (`ssh-add -L`),
-/// sign the payload with each (bounded), and verify the fresh signature
-/// against allowed_signers. Returns the verified principal. When no agent or
-/// no matching key is available the caller is directed to `--sig`.
-fn sign_via_agent_then_verify(
-    signers_path: &Path,
-    payload: &[u8],
-    principals: &[String],
-) -> Result<String, ContainmentFault> {
-    let mut list = Command::new("ssh-add");
-    list.arg("-L");
-    let listing = match run_bounded(&mut list, None, VERIFY_TIMEOUT_MS) {
-        Ok(outcome) => outcome,
-        Err(ContainmentFault::GitFault(detail)) => {
-            return Err(ContainmentFault::SignatureRequired(format!(
-                "ssh-agent unavailable for `--sign` ({detail}); pass a detached `--sig <path>` instead"
-            )));
-        }
-        Err(fault) => return Err(fault),
-    };
-    if !listing.success {
-        return Err(ContainmentFault::SignatureRequired(
-            "no ssh-agent keys available (`ssh-add -L` failed); pass a detached `--sig <path>` instead"
-                .to_string(),
-        ));
-    }
-    let keys: Vec<&str> = std::str::from_utf8(&listing.stdout)
-        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).collect())
-        .unwrap_or_default();
-    let keys: Vec<&str> = keys.into_iter().take(MAX_AGENT_KEYS).collect();
-    if keys.is_empty() {
-        return Err(ContainmentFault::SignatureRequired(
-            "ssh-agent reported no keys; pass a detached `--sig <path>` instead".to_string(),
-        ));
-    }
-    let scratch = std::env::temp_dir().join(format!("lasagna-sign-{}", unique_suffix()));
-    for key in keys {
-        let _cleanup = TempScratch::new(scratch.clone());
-        let key_path = scratch.join("agent.pub");
-        let payload_path = scratch.join("payload");
-        let mut key_line = String::from(key);
-        key_line.push('\n');
-        if let Err(fault) = write_scratch(&key_path, key_line.as_bytes())
-            .and_then(|()| write_scratch(&payload_path, payload))
-        {
-            return Err(fault);
-        }
-        let mut command = Command::new("ssh-keygen");
-        command
-            .arg("-Y")
-            .arg("sign")
-            .arg("-n")
-            .arg(SIGN_NAMESPACE)
-            .arg("-f")
-            .arg(&key_path)
-            .arg(&payload_path);
-        let signed = run_bounded(&mut command, None, SIGN_TIMEOUT_MS);
-        if let Ok(outcome) = signed {
-            if outcome.success {
-                let sig_path = scratch.join("payload.sig");
-                if let Ok(principal) = verify_detached(signers_path, &sig_path, payload, principals) {
-                    return Ok(principal);
-                }
-            }
-        }
-    }
-    Err(ContainmentFault::SignatureInvalid(format!(
-        "no ssh-agent key produced a signature matching {} (namespace `{SIGN_NAMESPACE}`)",
-        signers_path.display()
-    )))
-}
-
-fn write_scratch(path: &Path, bytes: &[u8]) -> Result<(), ContainmentFault> {
-    fs::write(path, bytes).map_err(|err| io_fault("sign scratch write", path, &err))
-}
-
-/// Best-effort scratch directory removal on scope exit.
-struct TempScratch(PathBuf);
-
-impl TempScratch {
-    fn new(path: PathBuf) -> Self {
-        let _ = fs::create_dir_all(&path);
-        Self(path)
-    }
-}
-
-impl Drop for TempScratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Serialize a `DomainManifest` for `manifest.yaml`. JSON is a strict subset
-/// of YAML 1.2, so the pretty-printed JSON round-trips through any YAML
-/// loader — this keeps manifest writes machine-compatible without adding a
-/// YAML emitter dependency to the crate (comment round-tripping is out of
-/// scope for kernel-generated manifests).
 fn serialize_manifest(manifest: &DomainManifest) -> Result<Vec<u8>, ContainmentFault> {
     serde_json::to_vec_pretty(manifest)
         .map_err(|err| ContainmentFault::GitFault(format!("manifest serialize: {err}")))
 }
-
 fn manifest_tmp_path(target: &Path) -> PathBuf {
     let parent = match target.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -1072,22 +932,9 @@ fn manifest_tmp_path(target: &Path) -> PathBuf {
         .unwrap_or_default();
     parent.join(format!(".{file_name}.{}.tmp", unique_suffix()))
 }
-
 #[derive(Debug, Default)]
 pub struct SshSignerAdapter;
-
 impl SignerVerifyPort for SshSignerAdapter {
-    /// Verify the detached signature over `payload` against
-    /// `.lasagna/allowed_signers` and return the verified principal.
-    ///
-    /// * `sig_path` `Some` — `ssh-keygen -Y verify` with the payload on
-    ///   stdin, trying each authorized principal until one verifies.
-    /// * `sig_path` `None` (`--sign`) — enumerate agent keys via
-    ///   `ssh-add -L`, sign the payload with each and verify the fresh
-    ///   signature.
-    ///
-    /// Missing `ssh-keygen`/`ssh-add` binaries and unreadable signers files
-    /// deny deterministically (never silently pass).
     fn verify_signature(
         &self,
         allowed_signers: &Path,
@@ -1112,10 +959,12 @@ impl SignerVerifyPort for SshSignerAdapter {
             Some(sig_path) => {
                 verify_detached(&signers_path, &resolve_writable(sig_path), payload, &principals)
             }
-            None => sign_via_agent_then_verify(&signers_path, payload, &principals),
+            None => Err(ContainmentFault::SignatureRequired(
+                "verification is read-only: a detached signature path is required \
+(produce one with `ssh-keygen -Y sign` and pass `--sig <path>`)".to_string(),
+            )),
         }
     }
-
     fn write_manifest_atomic(
         &self,
         manifest_path: &Path,
@@ -1126,12 +975,6 @@ impl SignerVerifyPort for SshSignerAdapter {
             &[(manifest_path.to_path_buf(), manifest.clone())],
         )
     }
-
-    /// Two-phase batch write: serialize and stage every manifest to a
-    /// dot-prefixed sibling temp file (fsynced), then rename all of them into
-    /// place. Staging failures roll the temp files back; a rename failure
-    /// mid-batch propagates (already-swapped manifests are restored by the
-    /// flow's `rollback_manifests`, which rewrites the snapshot state).
     fn write_manifests_batch(
         &self,
         updates: &[(PathBuf, DomainManifest)],
@@ -1161,9 +1004,19 @@ impl SignerVerifyPort for SshSignerAdapter {
                 }
                 staged.push((tmp, target));
             }
-            for (tmp, target) in &staged {
-                fs::rename(tmp, target)
-                    .map_err(|err| io_fault("manifest swap", target, &err))?;
+            let originals: Vec<(PathBuf, Option<Vec<u8>>)> = staged
+                .iter()
+                .map(|(_, target)| (target.clone(), fs::read(target).ok()))
+                .collect();
+            for (idx, (tmp, target)) in staged.iter().enumerate() {
+                if let Err(err) = rename_with_backoff(tmp, target) {
+                    for (done_target, original) in originals.iter().take(idx) {
+                        if let Some(bytes) = original {
+                            let _ = fs::write(done_target, bytes);
+                        }
+                    }
+                    return Err(io_fault("manifest swap", target, &err));
+                }
             }
             Ok(())
         })();

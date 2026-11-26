@@ -1,12 +1,6 @@
-//! Behavioral contract suite for `plugin-abi` wire + hook surfaces.
-//!
-//! P3 gate: real serde roundtrips of the JSON-RPC 2.0 stdio payload families
-//! and the hook data types — no fakes, no mocks, no `adapters/fakes/*`.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: wire family roundtrips in one suite; split by payload family at P4 approved_by: p3-boot-slice
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-
 use kernel_ir::idl::lifecycle::{CapabilitySpec, PhaseId};
 use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge};
 use kernel_ir::idl::reports::{GateCheckItem, MutabilityShift};
@@ -23,7 +17,6 @@ use plugin_abi::idl::wire::{
     PluginManifest, TransitionEventRequest,
 };
 use serde_json::{json, Value};
-
 fn roundtrip<T>(value: &T) -> T
 where
     T: serde::Serialize + serde::de::DeserializeOwned,
@@ -34,7 +27,6 @@ where
     assert_eq!(bytes, bytes_again, "wire roundtrip must be byte-stable");
     back
 }
-
 #[test]
 fn json_rpc_2_0_envelope_roundtrips() {
     let request = JsonRpcRequest {
@@ -46,7 +38,6 @@ fn json_rpc_2_0_envelope_roundtrips() {
     let doc = serde_json::to_value(&request).expect("serialize");
     assert_eq!(doc.get("jsonrpc").and_then(Value::as_str), Some("2.0"));
     roundtrip(&request);
-
     let response = JsonRpcResponse {
         jsonrpc: "2.0".into(),
         id: json!(1),
@@ -55,7 +46,6 @@ fn json_rpc_2_0_envelope_roundtrips() {
     };
     roundtrip(&response);
 }
-
 #[test]
 fn init_request_and_manifest_roundtrip() {
     let init = InitRequest {
@@ -65,7 +55,6 @@ fn init_request_and_manifest_roundtrip() {
         active_domains: vec![DomainId("pipeline".into())],
     };
     roundtrip(&init);
-
     let manifest = PluginManifest {
         id: "rule-dag-purity".into(),
         abi_version: "1".into(),
@@ -89,7 +78,6 @@ fn init_request_and_manifest_roundtrip() {
     assert!(!back.requested_caps.net);
     assert_eq!(back.commands.len(), 1);
 }
-
 fn diagnostic(rule_id: &str) -> Diagnostic {
     Diagnostic {
         rule_id: rule_id.into(),
@@ -108,7 +96,6 @@ fn diagnostic(rule_id: &str) -> Diagnostic {
         actions: vec![],
     }
 }
-
 fn parsed_module() -> kernel_ir::idl::module_ir::ParsedModule {
     kernel_ir::idl::module_ir::ParsedModule {
         path: "domains/pipeline/core/stage_plan.rs".into(),
@@ -124,7 +111,6 @@ fn parsed_module() -> kernel_ir::idl::module_ir::ParsedModule {
         captures: BTreeMap::new(),
     }
 }
-
 #[test]
 fn batch_rule_eval_payload_roundtrips() {
     let request = BatchRuleEvalRequest {
@@ -134,12 +120,10 @@ fn batch_rule_eval_payload_roundtrips() {
     let back = roundtrip(&request);
     assert_eq!(back.modules.len(), 1);
     assert_eq!(back.modules[0].bpe_tokens, 64);
-
     let response = BatchRuleEvalResponse { diagnostics: vec![diagnostic("rule-dag-purity/zero-stubs")] };
     let back = roundtrip(&response);
     assert_eq!(back.diagnostics[0].exit_code, 3);
 }
-
 #[test]
 fn command_exec_payload_roundtrips() {
     let request = CommandExecRequest { command: "scaffold".into(), args: vec!["init".into()] };
@@ -148,7 +132,6 @@ fn command_exec_payload_roundtrips() {
     let back = roundtrip(&response);
     assert_eq!(back.exit_code, 0);
 }
-
 fn transition_plan() -> TransitionPlan {
     TransitionPlan {
         unit: kernel_ir::idl::workspace::UnitId("pipeline".into()),
@@ -175,14 +158,12 @@ fn transition_plan() -> TransitionPlan {
         ledger: vec![],
     }
 }
-
 #[test]
 fn plan_promote_response_roundtrips_result_variants() {
     let ok = PlanPromoteResponse { result: Ok(transition_plan()) };
     let back = roundtrip(&ok);
     assert!(back.result.is_ok());
     assert_eq!(back.result.as_ref().expect("plan").stages.len(), 7);
-
     let blocked = PromoteBlocked {
         plan: transition_plan(),
         blockers: vec![diagnostic("rule-dag-purity/zero-stubs")],
@@ -194,7 +175,6 @@ fn plan_promote_response_roundtrips_result_variants() {
     assert_eq!(blocked.exit_code, 3);
     assert_eq!(blocked.blockers.len(), 1);
 }
-
 #[test]
 fn plan_demote_request_response_roundtrip() {
     let request = PlanDemoteRequest {
@@ -218,7 +198,6 @@ fn plan_demote_request_response_roundtrip() {
     let back = roundtrip(&request);
     assert_eq!(back.opts.reason, "rollback bad wave");
     assert!(matches!(back.opts.mode, DemoteMode::Soft { cascade: true }));
-
     let plan = DemotionPlan {
         unit: kernel_ir::idl::workspace::UnitId("pipeline".into()),
         from_phase: PhaseId("P3".into()),
@@ -240,7 +219,6 @@ fn plan_demote_request_response_roundtrip() {
     let blocked = DemoteBlocked { plan: recovered.expect("plan"), blockers: vec![], exit_code: 2 };
     roundtrip(&PlanDemoteResponse { result: Err(blocked) });
 }
-
 fn workspace_snapshot() -> kernel_ir::idl::workspace::WorkspaceSnapshot {
     kernel_ir::idl::workspace::WorkspaceSnapshot {
         schema_version: 1,
@@ -262,7 +240,6 @@ fn workspace_snapshot() -> kernel_ir::idl::workspace::WorkspaceSnapshot {
         unmapped_files: vec![],
     }
 }
-
 fn minimal_config() -> kernel_ir::idl::config::ResolvedGlobalConfig {
     serde_json::from_value(json!({
         "schema_version": 1,
@@ -322,7 +299,6 @@ fn minimal_config() -> kernel_ir::idl::config::ResolvedGlobalConfig {
     }))
     .expect("minimal config must satisfy schema")
 }
-
 #[test]
 fn language_grammar_roundtrips_with_queries() {
     let grammar = LanguageGrammar {
@@ -334,7 +310,6 @@ fn language_grammar_roundtrips_with_queries() {
     assert_eq!(back.language_id, "rust");
     assert!(back.queries_scm.contains_key("imports"));
 }
-
 #[test]
 fn compiler_spec_roundtrips() {
     let spec = CompilerSpec {
@@ -345,7 +320,6 @@ fn compiler_spec_roundtrips() {
     };
     roundtrip(&spec);
 }
-
 #[test]
 fn transition_event_request_roundtrips() {
     let request = TransitionEventRequest {
@@ -359,14 +333,12 @@ fn transition_event_request_roundtrips() {
     let back = roundtrip(&request);
     assert_eq!(back.event.anchor_sha, "aeda259");
 }
-
 #[test]
 fn build_manifests_response_roundtrips() {
     let response = BuildManifestsResponse { updates: vec![(PathBuf::from("domains/pipeline/manifest.yaml"), minimal_manifest())] };
     let back = roundtrip(&response);
     assert_eq!(back.updates.len(), 1);
 }
-
 fn minimal_manifest() -> kernel_ir::idl::workspace::DomainManifest {
     kernel_ir::idl::workspace::DomainManifest {
         id: DomainId("pipeline".into()),
@@ -397,11 +369,8 @@ fn minimal_manifest() -> kernel_ir::idl::workspace::DomainManifest {
         phase_anchors: BTreeMap::new(),
     }
 }
-
 #[test]
 fn manifest_tolerates_unknown_fields_for_additive_abi_growth() {
-    // The P1 stdio freeze mandates additive ABI evolution: manifests must
-    // tolerate unknown fields so newer plugins handshake with older hosts.
     let manifest = PluginManifest {
         id: "ctx-bpe".into(),
         abi_version: "1".into(),

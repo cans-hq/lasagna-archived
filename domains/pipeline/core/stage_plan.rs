@@ -1,15 +1,6 @@
-//! Pure stage-planning core (P3): affected-unit closure, execution scoping,
-//! `DomainGraph` assembly, effective `PhaseSpec` resolution (with inheritable
-//! lower-phase rules), rule-plugin configuration snapshots, worker bounds,
-//! token budgets, and frozen-lockfile validation.
-//!
-//! Purity: zero fs/net/env/time side effects and zero panicking APIs — every
-//! input arrives as snapshot data and every output is derived deterministically.
-
 // lasagna:waive ctx-bpe/token-budget until:P4 reason: stage planning; split scope/graph/phase helpers at P4 approved_by: p3-boot-slice
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
 use kernel_ir::idl::lifecycle::{
     ApprovalPolicy, CiPhasePlan, ConfiguredRule, MountPolicy, PhaseId, PhaseSpec, QuarantineSpec,
 };
@@ -19,20 +10,9 @@ use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, PipelineLayer, Sever
 use kernel_ir::idl::workspace::{
     ContractId, DomainId, LayerKind, UnitId, UnitState, WorkspaceSnapshot,
 };
-
-// ---------------------------------------------------------------------------
-// Shared path / phase helpers
-// ---------------------------------------------------------------------------
-
-/// Repo-relative view of `path` (absolute paths under `root` are rebased;
-/// already-relative paths pass through unchanged).
 fn repo_relative<'a>(root: &Path, path: &'a Path) -> &'a Path {
     path.strip_prefix(root).unwrap_or(path)
 }
-
-/// Longest-prefix unit ownership lookup for a file path. Both the file and the
-/// unit roots are normalized against the snapshot repo root so absolute and
-/// repo-relative spellings resolve to the same unit.
 pub(crate) fn unit_of_path<'a>(
     snap: &'a WorkspaceSnapshot,
     path: &Path,
@@ -56,9 +36,6 @@ pub(crate) fn unit_of_path<'a>(
     }
     best.map(|(uid, unit, _)| (uid, unit))
 }
-
-/// `LayerKind` for a canonical layer directory segment (topology vocabulary,
-/// not language syntax).
 pub(crate) fn layer_of_segment(segment: &str) -> Option<LayerKind> {
     match segment {
         "flow" => Some(LayerKind::Flow),
@@ -79,8 +56,6 @@ pub(crate) fn layer_of_segment(segment: &str) -> Option<LayerKind> {
         _ => None,
     }
 }
-
-/// `/`-separated non-empty path segments (Windows separators normalized).
 pub(crate) fn path_segments(path: &Path) -> Vec<String> {
     path.to_string_lossy()
         .replace('\\', "/")
@@ -89,10 +64,6 @@ pub(crate) fn path_segments(path: &Path) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
-
-/// `LayerKind` of a file inside a unit: the first path segment under the
-/// unit root (`flow`, `core`, …). Handles absolute and repo-relative file
-/// spellings via component-aligned matching.
 pub(crate) fn layer_of_file_in_unit(unit: &UnitState, file: &Path) -> Option<LayerKind> {
     let file_str = file.to_str()?;
     let root_str = unit.root_dir.to_str()?;
@@ -112,8 +83,6 @@ pub(crate) fn layer_of_file_in_unit(unit: &UnitState, file: &Path) -> Option<Lay
     }
     None
 }
-
-/// Numeric rank of a `P<n>` phase id (`None` when unparsable).
 pub(crate) fn phase_rank(phase: &PhaseId) -> Option<u32> {
     let digits = phase.0.strip_prefix('P')?;
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -121,8 +90,6 @@ pub(crate) fn phase_rank(phase: &PhaseId) -> Option<u32> {
     }
     digits.parse::<u32>().ok()
 }
-
-/// Short lowercase layer name (mirrors the topology segment vocabulary).
 pub(crate) fn layer_segment(layer: LayerKind) -> &'static str {
     match layer {
         LayerKind::Flow => "flow",
@@ -142,7 +109,6 @@ pub(crate) fn layer_segment(layer: LayerKind) -> &'static str {
         LayerKind::Charts => "charts",
     }
 }
-
 fn diagnostic(
     rule_id: &str,
     severity: Severity,
@@ -169,17 +135,7 @@ fn diagnostic(
         actions: Vec::new(),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Affected-unit closure (reverse topological over the manifest dependency DAG)
-// ---------------------------------------------------------------------------
-
-/// Reverse topological closure over the unit dependency graph: seed with every
-/// unit owning a dirty path, then add every unit depending (transitively) on a
-/// seed unit. Dependencies come from `manifest.depends_on` / `manifest
-/// .implements` contract pins resolved through `snap.contracts` owner domains.
 pub fn compute_affected_units(snap: &WorkspaceSnapshot, dirty: &[String]) -> Vec<String> {
-    // dependency unit -> dependents (reverse edges).
     let mut dependents: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (uid, unit) in &snap.units {
         let dependent = uid.0.clone();
@@ -197,7 +153,6 @@ pub fn compute_affected_units(snap: &WorkspaceSnapshot, dirty: &[String]) -> Vec
             }
         }
     }
-
     let mut affected: BTreeSet<String> = BTreeSet::new();
     for dirty_path in dirty {
         let path = Path::new(dirty_path);
@@ -210,8 +165,6 @@ pub fn compute_affected_units(snap: &WorkspaceSnapshot, dirty: &[String]) -> Vec
             }
         }
     }
-
-    // Breadth-first closure over dependents (bounded by unit count).
     let mut queue: Vec<String> = affected.iter().cloned().collect();
     while let Some(current) = queue.pop() {
         if let Some(next) = dependents.get(&current) {
@@ -222,19 +175,8 @@ pub fn compute_affected_units(snap: &WorkspaceSnapshot, dirty: &[String]) -> Vec
             }
         }
     }
-
     affected.into_iter().collect()
 }
-
-// ---------------------------------------------------------------------------
-// Execution scoping
-// ---------------------------------------------------------------------------
-
-/// Units selected by an `ExecutionScope`: `Global` = all units, `Wave` = all
-/// units at the target phase, `Domain`/`App` = the unit with the matching id
-/// (app targets resolve regardless of declared kind so non-`apps/*` roots
-/// like `crates/api` still scope correctly; the `app:<id>` spelling is
-/// validated upstream by the CLI parser).
 pub fn scoped_unit_ids(snap: &WorkspaceSnapshot, scope: &ExecutionScope) -> BTreeSet<UnitId> {
     match scope {
         ExecutionScope::Global => snap.units.keys().cloned().collect(),
@@ -252,14 +194,6 @@ pub fn scoped_unit_ids(snap: &WorkspaceSnapshot, scope: &ExecutionScope) -> BTre
             .collect(),
     }
 }
-
-/// Keep diagnostics visible under the active scope while preserving
-/// cross-unit violations: a diagnostic survives when its evidence file
-/// belongs to a scoped unit, when its `unit` field names a scoped unit (the
-/// flagged side of a cross-unit violation), or when it is repo-level (no
-/// owning unit — governance locks, legacy roots, containment). Unattributed
-/// diagnostics on out-of-scope units are dropped. `strict` escalates
-/// surviving severities (`Info -> Warning -> Error`).
 pub fn filter_diagnostics_by_scope(
     diags: Vec<Diagnostic>,
     snap: &WorkspaceSnapshot,
@@ -291,14 +225,6 @@ pub fn filter_diagnostics_by_scope(
     }
     kept
 }
-
-/// Diagnostics belonging to a single `UnitState`: matched by the `unit` /
-/// `domain` diagnostic fields, by the evidence file living under the unit
-/// root (component-aligned, so absolute and repo-relative spellings match),
-/// or by the unit's declared root files.
-///
-/// Consumed by the per-unit semantic evaluation chain and the apps/cli
-/// promote/demote wiring.
 #[allow(dead_code)]
 pub fn filter_unit_diagnostics(diags: &[Diagnostic], unit: &UnitState) -> Vec<Diagnostic> {
     diags
@@ -311,10 +237,6 @@ pub fn filter_unit_diagnostics(diags: &[Diagnostic], unit: &UnitState) -> Vec<Di
         .cloned()
         .collect()
 }
-
-/// Component-aligned containment of `file` under the unit root: handles both
-/// `file.starts_with(root)` and the absolute-file / repo-relative-root mix
-/// (the root components must appear as a contiguous aligned prefix).
 #[allow(dead_code)]
 fn path_in_unit(file: &Path, unit: &UnitState) -> bool {
     let root = &unit.root_dir;
@@ -335,15 +257,6 @@ fn path_in_unit(file: &Path, unit: &UnitState) -> bool {
     (0..=file_comps.len() - root_comps.len())
         .any(|offset| file_comps[offset..].starts_with(&root_comps))
 }
-
-// ---------------------------------------------------------------------------
-// Domain graph
-// ---------------------------------------------------------------------------
-
-/// `DomainGraph` from resolved `ImportEdge`s: nodes are every unit domain in
-/// the snapshot; an edge `from -> to` aggregates the source files of every
-/// import whose `dst_domain` resolves to a known unit. Self-edges and edges
-/// touching unknown domains are dropped.
 pub fn build_domain_graph(snap: &WorkspaceSnapshot, edges: &[ImportEdge]) -> DomainGraph {
     let nodes: BTreeSet<String> = snap.units.values().map(|u| u.manifest.id.0.clone()).collect();
     let mut by_pair: BTreeMap<(String, String), BTreeSet<PathBuf>> = BTreeMap::new();
@@ -372,14 +285,6 @@ pub fn build_domain_graph(snap: &WorkspaceSnapshot, edges: &[ImportEdge]) -> Dom
             .collect(),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Effective phase resolution (preset schema + monotonic overrides + inheritance)
-// ---------------------------------------------------------------------------
-
-/// Base `PhaseSpec` from the resolved `lifecycle_schema` with the repo-local
-/// `phase_overrides` delta applied field-by-field (deltas replace whole
-/// fields; the lifecycle plugin already enforced monotonic tightening).
 fn merged_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option<PhaseSpec> {
     let mut spec = snap
         .lifecycle_schema
@@ -412,13 +317,6 @@ fn merged_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option<PhaseS
     }
     Some(spec)
 }
-
-/// Resolve the effective `PhaseSpec` for a phase: schema + override delta, and
-/// — when `lifecycle.inherit_lower_phase_rules` is active — the union of
-/// inheritable rules and lexical bans of every strictly-lower phase
-/// (`P_k` enforces the cumulative `P_0..P_k` rule set; `non_inheritable`
-/// rules apply only at their declaring phase; a same-id rule declared at the
-/// target phase supersedes the inherited declaration).
 pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option<PhaseSpec> {
     let mut spec = merged_phase_spec(snap, phase)?;
     if !snap.config.lifecycle.inherit_lower_phase_rules {
@@ -427,7 +325,6 @@ pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option
     let target_rank = phase_rank(&spec.id).unwrap_or(spec.rank);
     let mut inherited_rules: Vec<ConfiguredRule> = Vec::new();
     let mut inherited_bans: Vec<(kernel_ir::idl::lifecycle::LayerGlob, Vec<String>)> = Vec::new();
-    // Ascending rank: later (tighter) declarations replace earlier ones.
     let mut lower: Vec<&kernel_ir::idl::lifecycle::PhaseSpec> = snap
         .lifecycle_schema
         .phases
@@ -456,7 +353,6 @@ pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option
             }
         }
     }
-    // Target-phase declarations win over inherited ones with the same rule id.
     for own in &spec.rules {
         inherited_rules.retain(|inherited| inherited.rule_id != own.rule_id);
     }
@@ -466,10 +362,6 @@ pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option
     spec.lexical_bans.append(&mut inherited_bans);
     Some(spec)
 }
-
-/// Fallback `PhaseSpec` for units whose phase has no schema entry: stage
-/// planning stays conservative (no L4/L5 stages, no test globs, forbidden
-/// app mounts) instead of failing closed on the whole pipeline.
 fn fallback_phase_spec(phase: &PhaseId) -> PhaseSpec {
     PhaseSpec {
         id: phase.clone(),
@@ -489,16 +381,11 @@ fn fallback_phase_spec(phase: &PhaseId) -> PhaseSpec {
         },
     }
 }
-
-/// Whether the effective `ci_plan.stages` for the unit's phase enables the
-/// given pipeline stage (0..=6).
 pub fn unit_stage_enabled(snap: &WorkspaceSnapshot, unit: &UnitState, stage: u8) -> bool {
     effective_phase_spec(snap, &unit.manifest.phase)
         .map(|spec| spec.ci_plan.stages.contains(&stage))
         .unwrap_or(false)
 }
-
-/// `UnitScopeSpec`s (unit, root, effective phase) for the L6 containment guard.
 pub fn unit_scope_specs(snap: &WorkspaceSnapshot) -> Vec<UnitScopeSpec> {
     snap.units
         .iter()
@@ -510,18 +397,11 @@ pub fn unit_scope_specs(snap: &WorkspaceSnapshot) -> Vec<UnitScopeSpec> {
         })
         .collect()
 }
-
-// ---------------------------------------------------------------------------
-// Rule-plugin configuration snapshot
-// ---------------------------------------------------------------------------
-
-/// Single-batch rule-evaluation configuration: the serialized
-/// `WorkspaceSnapshot` (units with manifests/layers/phase, contracts, locked
-/// pins, `lifecycle_schema`, full `ResolvedGlobalConfig` under `config`) plus
-/// a top-level `graph` (`{nodes, edges:[{from,to,via_files}]}`) and `lifecycle`
-/// / `phase_overrides` mirrors so tolerant rule plugins resolve phase
-/// schedules from either nesting.
-pub fn global_rule_config(snap: &WorkspaceSnapshot, graph: &DomainGraph) -> serde_json::Value {
+pub fn global_rule_config(
+    snap: &WorkspaceSnapshot,
+    graph: &DomainGraph,
+    import_edges: &[ImportEdge],
+) -> serde_json::Value {
     let snapshot_value = serde_json::to_value(snap).unwrap_or(serde_json::Value::Null);
     let mut root = if snapshot_value.is_object() {
         snapshot_value
@@ -533,6 +413,19 @@ pub fn global_rule_config(snap: &WorkspaceSnapshot, graph: &DomainGraph) -> serd
             "graph".to_string(),
             serde_json::to_value(graph).unwrap_or(serde_json::Value::Null),
         );
+        let edges_value = serde_json::Value::Array(
+            import_edges
+                .iter()
+                .map(|edge| {
+                    serde_json::json!({
+                        "src_file": edge.src_file.display().to_string(),
+                        "dst_file": edge.dst_file.display().to_string(),
+                        "dst_domain": edge.dst_domain.as_ref().map(|d| d.0.as_str()),
+                    })
+                })
+                .collect(),
+        );
+        obj.insert("import_edges".to_string(), edges_value);
         let lifecycle =
             serde_json::to_value(&snap.config.lifecycle).unwrap_or(serde_json::Value::Null);
         obj.insert("lifecycle".to_string(), lifecycle);
@@ -542,16 +435,6 @@ pub fn global_rule_config(snap: &WorkspaceSnapshot, graph: &DomainGraph) -> serd
     }
     root
 }
-
-// ---------------------------------------------------------------------------
-// Worker bounds
-// ---------------------------------------------------------------------------
-
-/// Parse `pipeline.l4_l5_max_workers`: `"1"`, an integer, or `"num_cpus/2"`.
-/// The result is always bounded `>= 1` (unparsable specs degrade to serial
-/// execution rather than spawning an unbounded pool). CPU discovery uses
-/// `std::thread::available_parallelism` — a pure OS scheduling query with no
-/// environment-variable or filesystem mutation.
 pub fn resolve_max_workers(spec: &str) -> usize {
     let trimmed = spec.trim();
     let lowered = trimmed.to_ascii_lowercase();
@@ -567,13 +450,6 @@ pub fn resolve_max_workers(spec: &str) -> usize {
     }
     1
 }
-
-// ---------------------------------------------------------------------------
-// Contract selection
-// ---------------------------------------------------------------------------
-
-/// Contracts with a `published_anchor` (cryptographically published `P4`
-/// surfaces); semantic evaluation must never fake these.
 pub fn extract_published_contracts(snap: &WorkspaceSnapshot) -> BTreeSet<ContractId> {
     snap.contracts
         .values()
@@ -581,11 +457,6 @@ pub fn extract_published_contracts(snap: &WorkspaceSnapshot) -> BTreeSet<Contrac
         .map(|contract| contract.id.clone())
         .collect()
 }
-
-/// Contract ids owned by or depended on by active units (`scoped` intersected
-/// with `affected` when affected pruning is active).
-///
-/// Consumed by the apps/cli contract-diff and promote wiring (P4).
 #[allow(dead_code)]
 pub fn active_contract_ids(
     snap: &WorkspaceSnapshot,
@@ -612,37 +483,19 @@ pub fn active_contract_ids(
     }
     out
 }
-
-/// Active `PhaseSpec.ci_plan.test_globs` for a unit (empty when the phase has
-/// no entry — no tests run for unknown phases).
 pub fn unit_test_globs(snap: &WorkspaceSnapshot, unit: &UnitState) -> Vec<String> {
     effective_phase_spec(snap, &unit.manifest.phase)
         .map(|spec| spec.ci_plan.test_globs)
         .unwrap_or_default()
 }
-
-/// The unit's active `PhaseId` — the manifest is the single source of truth.
-/// Consumed by the apps/cli transition wiring.
 #[allow(dead_code)]
 pub fn unit_phase<'a>(_snap: &'a WorkspaceSnapshot, unit: &'a UnitState) -> &'a PhaseId {
     &unit.manifest.phase
 }
-
-// ---------------------------------------------------------------------------
-// Lifecycle describe / frozen validation
-// ---------------------------------------------------------------------------
-
-/// Serialized `lifecycle` section (plugin, preset, monotonic tightening flags,
-/// `phase_overrides` deltas) handed to `LifecyclePlugin::describe`.
 pub fn lifecycle_describe_config(snap: &WorkspaceSnapshot) -> serde_json::Value {
     let lifecycle = serde_json::to_value(&snap.config.lifecycle).unwrap_or(serde_json::Value::Null);
     serde_json::json!({ "lifecycle": lifecycle })
 }
-
-/// `--frozen` lockfile parity validation (L0, exit 7): preset/plugin pins must
-/// carry non-zero digests, every `external_enabled` plugin must be locked, and
-/// remote stdio plugins must carry offline `platform_binaries` when the
-/// offline runtime is enforced.
 pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let offline_enforced = snap.config.plugins.remote.enforce_offline_runtime;
@@ -701,16 +554,6 @@ pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
     }
     diags
 }
-
-// ---------------------------------------------------------------------------
-// Token budgets
-// ---------------------------------------------------------------------------
-
-/// `--tokens` breakdown diagnostics: per-file violations against
-/// `token_budget.caps.per_file` (unit manifest `token_budget.per_file`
-/// overrides win when tighter-or-equal and non-zero) at the configured
-/// `warn_threshold`, plus per-unit informational totals (exit `0` — the
-/// breakdown never fails a run by itself).
 pub fn build_token_budget_diagnostics(
     snap: &WorkspaceSnapshot,
     modules: &[ParsedModule],
@@ -718,7 +561,6 @@ pub fn build_token_budget_diagnostics(
     let caps = &snap.config.token_budget.caps;
     let warn_threshold = snap.config.token_budget.warn_threshold;
     let mut diags = Vec::new();
-
     let mut unit_totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for module in modules {
         let owner = unit_of_path(snap, &module.path);
@@ -754,7 +596,6 @@ pub fn build_token_budget_diagnostics(
             "split the module or move code down a layer to fit the per-file cap",
         ));
     }
-
     for (unit_id, (tokens, files)) in unit_totals {
         if files == 0 {
             continue;
@@ -772,18 +613,8 @@ pub fn build_token_budget_diagnostics(
             "no action required (informational token breakdown)",
         ));
     }
-
     diags
 }
-
-// ---------------------------------------------------------------------------
-// Contract-diff projection
-// ---------------------------------------------------------------------------
-
-/// Project `ContractDiffReport` violations onto L3 pipeline diagnostics:
-/// cloned verbatim with `pipeline_layer` normalized to L3 and a deterministic
-/// (file, rule, exit-code) ordering. Consumed by the apps/cli
-/// `lasagna contract diff` wiring.
 #[allow(dead_code)]
 pub fn contract_diff_diagnostics(report: &ContractDiffReport) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = report

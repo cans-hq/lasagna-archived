@@ -3,10 +3,8 @@ name = "plugin-abi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
 [lib]
 path = "lib.rs"
-
 [dependencies]
 kernel-ir = { path = "../kernel-ir" }
 serde.workspace = true
