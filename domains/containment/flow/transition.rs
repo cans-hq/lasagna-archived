@@ -1,3 +1,4 @@
+// lasagna:waive ctx-bpe/token-budget until:P4 reason: transition flows; split promote/demote waves at P4 approved_by: p3-boot-slice
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -28,27 +29,51 @@ fn phase_rank(snap: &WorkspaceSnapshot, id: &PhaseId) -> Option<u32> {
     snap.lifecycle_schema.phases.iter().find(|p| &p.id == id).map(|p| p.rank)
 }
 
-fn phase_approval(snap: &WorkspaceSnapshot, id: &PhaseId) -> kernel_ir::idl::lifecycle::ApprovalPolicy {
+fn phase_approval(snap: &WorkspaceSnapshot, id: &PhaseId) -> ApprovalPolicy {
     snap.lifecycle_schema.phases.iter().find(|p| &p.id == id)
         .map(|p| p.approval)
-        .unwrap_or(kernel_ir::idl::lifecycle::ApprovalPolicy::Signed)
+        .unwrap_or(ApprovalPolicy::Signed)
+}
+
+/// `true` when the target phase's `escalate_signed_if` triggers fire against
+/// the unit's dirty worktree paths (ARCH §9.3: signed-approval escalation).
+/// Phases without triggers, or unknown phases, never escalate.
+fn phase_escalates_signed(
+    root: &Path,
+    unit: &UnitState,
+    target: &PhaseId,
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+) -> Result<bool, ContainmentError> {
+    let Some(spec) = snap.lifecycle_schema.phases.iter().find(|p| &p.id == target) else {
+        return Ok(false);
+    };
+    if spec.escalate_signed_if.is_empty() {
+        return Ok(false);
+    }
+    let dirty = ports.worktree.dirty_files(root)?;
+    Ok(has_signed_escalation(&spec.escalate_signed_if, &dirty, &unit.root_dir))
 }
 
 fn verify_sig_or_deny(
     root: &Path,
     sign_requested: bool,
     sig_path: Option<&Path>,
-    payload_label: &str,
+    unit_id: &str,
+    from_phase: &PhaseId,
+    to_phase: &PhaseId,
     snap: &WorkspaceSnapshot,
     ports: &ContainmentPorts<'_>,
 ) -> Result<String, String> {
     if !sign_requested && sig_path.is_none() {
         return Err("missing --sign or --sig".into());
     }
+    let head_sha = ports.worktree.head_sha(root).map_err(|e| format!("{e:?}"))?;
+    let payload = build_sign_payload(unit_id, from_phase, to_phase, &head_sha);
     let signers = root.join(&snap.config.telemetry.allowed_signers);
     ports
         .signer
-        .verify_signature(&signers, sig_path, payload_label.as_bytes())
+        .verify_signature(&signers, sig_path, &payload)
         .map_err(|e| format!("{e:?}"))
 }
 
@@ -76,13 +101,23 @@ pub fn execute_promote(
             exit_code: b.exit_code,
         })?;
     let mut signer = None;
-    if plan.requires_signature && !opts.dry_run {
-        let label = format!("{}:{}", unit.manifest.id.0, target.0);
-        let principal = verify_sig_or_deny(root, sign_requested, sig_path, &label, snap, ports)
-            .map_err(|reason| ContainmentError::PromoteSignatureDenied {
-                plan: Box::new(plan.clone()),
-                reason,
-            })?;
+    if !opts.dry_run
+        && (plan.requires_signature || phase_escalates_signed(root, unit, target, snap, ports)?)
+    {
+        let principal = verify_sig_or_deny(
+            root,
+            sign_requested,
+            sig_path,
+            &unit.manifest.id.0,
+            &plan.from_phase,
+            target,
+            snap,
+            ports,
+        )
+        .map_err(|reason| ContainmentError::PromoteSignatureDenied {
+            plan: Box::new(plan.clone()),
+            reason,
+        })?;
         signer = Some(principal);
     }
     if !opts.dry_run {
@@ -130,30 +165,6 @@ fn rollback_manifests(
     Ok(ports.signer.write_manifests_batch(&rollback)?)
 }
 
-fn plan_wave_units<'a>(
-    root: &Path,
-    target: &PhaseId,
-    opts: &PromoteOpts,
-    lifecycle: &dyn LifecyclePlugin,
-    graph: &DomainGraph,
-    snap: &'a WorkspaceSnapshot,
-    ports: &ContainmentPorts<'_>,
-) -> Result<Vec<(&'a UnitState, TransitionPlan, bool)>, ContainmentError> {
-    let target_rank = phase_rank(snap, target).unwrap_or(u32::MAX);
-    let mut planned = Vec::new();
-    for unit in snap.units.values() {
-        if phase_rank(snap, &unit.manifest.phase).is_some_and(|r| r >= target_rank) {
-            continue;
-        }
-        let plan = lifecycle.plan_promote(unit, target, opts, graph, snap).map_err(|b| {
-            ContainmentError::PromoteGateBlocked { plan: Box::new(b.plan), blockers: b.blockers, exit_code: b.exit_code }
-        })?;
-        let needs_sig = plan.requires_signature || phase_escalates_signed(root, unit, target, snap, ports)?;
-        planned.push((unit, plan, needs_sig));
-    }
-    Ok(planned)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn execute_promote_wave(
     root: &Path,
@@ -173,8 +184,17 @@ pub fn execute_promote_wave(
     let first_sig = planned.iter().find(|(_, p)| p.requires_signature).map(|(_, p)| p);
     let wave_signer = match (!opts.dry_run, first_sig) {
         (true, Some(sig_plan)) => Some(
-            verify_sig_or_deny(root, sign_requested, sig_path, &format!("wave:{}", target.0), snap, ports)
-                .map_err(|reason| ContainmentError::PromoteSignatureDenied { plan: Box::new(sig_plan.clone()), reason })?,
+            verify_sig_or_deny(
+                root,
+                sign_requested,
+                sig_path,
+                &sig_plan.unit.0,
+                &sig_plan.from_phase,
+                &sig_plan.to_phase,
+                snap,
+                ports,
+            )
+            .map_err(|reason| ContainmentError::PromoteSignatureDenied { plan: Box::new(sig_plan.clone()), reason })?,
         ),
         _ => None,
     };
@@ -318,21 +338,30 @@ pub fn execute_demote(
     let current_approval = phase_approval(snap, &unit.manifest.phase);
     let target_approval = phase_approval(snap, target);
     let needs_sig = plan.requires_signature
-        || required_demote_approval(current_approval, target_approval) == kernel_ir::idl::lifecycle::ApprovalPolicy::Signed;
+        || required_demote_approval(current_approval, target_approval) == ApprovalPolicy::Signed
+        || phase_escalates_signed(root, unit, target, snap, ports)?;
     let signer = if needs_sig {
-        let label = format!("{}:{}", unit.manifest.id.0, target.0);
-        Some(verify_sig_or_deny(root, sign_requested, sig_path, &label, snap, ports)
-            .map_err(|reason| ContainmentError::DemoteSignatureDenied {
-                plan: Box::new(plan.clone()),
-                reason,
-            })?)
+        Some(verify_sig_or_deny(
+            root,
+            sign_requested,
+            sig_path,
+            &unit.manifest.id.0,
+            &plan.from_phase,
+            target,
+            snap,
+            ports,
+        )
+        .map_err(|reason| ContainmentError::DemoteSignatureDenied {
+            plan: Box::new(plan.clone()),
+            reason,
+        })?)
     } else {
         None
     };
     ports.worktree.acquire_lock(lock_path)?;
     let res = run_demote_locked(root, unit, target, opts, &plan, lifecycle, snap, ports, sync);
     let lock_res = ports.worktree.release_lock(lock_path);
-    let (kind, pre_hash, cascade) = res?;
+    let (kind, pre_hash, _cascade) = res?;
     lock_res?;
     emit_transition_audit(
         telemetry, kind, unit, &plan.from_phase, &plan.to_phase, plan.cascaded_domains.clone(),

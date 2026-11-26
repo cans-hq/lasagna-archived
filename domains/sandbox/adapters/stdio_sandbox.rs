@@ -2,7 +2,6 @@ use std::path::Path;
 
 use kernel_ir::idl::lifecycle::CapabilitySpec;
 use kernel_ir::idl::workspace::PluginHookKind;
-use kernel_ir::idl::lifecycle::CapabilitySpec;
 use plugin_abi::idl::wire::{
     BatchRuleEvalRequest, BatchRuleEvalResponse, CommandExecRequest, CommandExecResponse,
     InitRequest, PluginManifest,
@@ -18,7 +17,6 @@ pub struct OsStdioSandbox;
 impl StdioProcessPort for OsStdioSandbox {
     fn dispatch_rule_batch(
         &self,
-        _granted_caps: &CapabilitySpec,
         _bin_path: &Path,
         _granted_caps: &CapabilitySpec,
         _expected_hooks: &[PluginHookKind],
@@ -35,7 +33,6 @@ impl StdioProcessPort for OsStdioSandbox {
         _bin_path: &Path,
         _granted_caps: &CapabilitySpec,
         _expected_hooks: &[PluginHookKind],
-        _granted_caps: &CapabilitySpec,
         _env_scrub: &[String],
         _timeout_ms: u64,
         _init: &InitRequest,

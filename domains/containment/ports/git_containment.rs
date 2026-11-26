@@ -4,14 +4,33 @@ use kernel_ir::idl::audit::QuarantineManifest;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::DomainManifest;
 
+/// Port-level containment fault. Declared `pub` so the (crate-private) port
+/// traits can mention it in `pub` adapter method signatures without tripping
+/// the `private_interfaces` lint; the `ports` module itself stays
+/// crate-private, so the type never escapes the crate boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ContainmentFault {
+pub enum ContainmentFault {
+    /// Reserved policy-deferral channel (no P3 adapter defers today).
+    #[allow(dead_code)]
     NotImplemented,
+    /// Reserved lockfile-tamper channel for ports that detect tamper
+    /// directly; flow-level detection constructs the flow error today.
+    #[allow(dead_code)]
     HardLockTamper(PathBuf),
+    /// Reserved out-of-scope-write channel for ports that enforce scope
+    /// directly; flow-level detection constructs the flow error today.
+    #[allow(dead_code)]
     ScopeViolation(PathBuf),
+    /// Reserved dirty-tree channel for ports that gate restores directly;
+    /// flow-level `DirtyTreeRequiresForce` is constructed today.
+    #[allow(dead_code)]
     DirtyTreeRequiresForce,
+    /// Reserved gate-blocked channel for ports that surface lifecycle gate
+    /// diagnostics directly; flow-level `*GateBlocked` errors are constructed
+    /// today.
+    #[allow(dead_code)]
     GateBlocked(Vec<Diagnostic>),
-    SignatureRequired,
+    SignatureRequired(String),
     SignatureInvalid(String),
     GitFault(String),
     LockBusy,

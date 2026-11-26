@@ -5,10 +5,21 @@ use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar};
 
+/// Port-level IO error. Declared `pub` so the (crate-private) port traits can
+/// mention it in `pub` method signatures without tripping the
+/// `private_interfaces` lint; the `ports` module itself stays crate-private,
+/// so the type never escapes the crate boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WorkspaceIoError {
+pub enum WorkspaceIoError {
+    /// Reserved channel for adapters whose behavior is deliberately
+    /// policy-deferred (surfaced as `PipelineError::NotImplemented`); no P3
+    /// adapter currently defers.
+    #[allow(dead_code)]
     NotImplemented,
     SnapshotFault(String),
+    /// Reserved channel for lockfile tamper detection (L0 git-anchored
+    /// verification lives in the containment scope guard, not the IO ports).
+    #[allow(dead_code)]
     LockTamper(String),
     RepoMapDrift(String),
     DelegateFault(String),

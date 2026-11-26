@@ -31,7 +31,7 @@ pub enum ContainmentError {
     PromoteSignatureDenied { plan: Box<TransitionPlan>, reason: String },
     DemoteGateBlocked { plan: Box<DemotionPlan>, blockers: Vec<Diagnostic>, exit_code: u8 },
     DemoteSignatureDenied { plan: Box<DemotionPlan>, reason: String },
-    SignatureRequired,
+    SignatureRequired(String),
     SignatureInvalid(String),
     GitFault(String),
     LockBusy,
@@ -45,7 +45,7 @@ impl From<ContainmentFault> for ContainmentError {
             ContainmentFault::ScopeViolation(p) => Self::ScopeViolation(p),
             ContainmentFault::DirtyTreeRequiresForce => Self::DirtyTreeRequiresForce,
             ContainmentFault::GateBlocked(d) => Self::GateBlocked(d),
-            ContainmentFault::SignatureRequired => Self::SignatureRequired,
+            ContainmentFault::SignatureRequired(reason) => Self::SignatureRequired(reason),
             ContainmentFault::SignatureInvalid(s) => Self::SignatureInvalid(s),
             ContainmentFault::GitFault(s) => Self::GitFault(s),
             ContainmentFault::LockBusy => Self::LockBusy,
@@ -85,17 +85,29 @@ fn repo_relative_lexical(target: &Path, root: &Path) -> PathBuf {
     norm_target.strip_prefix(&norm_root).map(PathBuf::from).unwrap_or(norm_target)
 }
 
+/// Report-sink output guard (ARCH §4.0.3 / §9.3 sink table):
+/// * `filename_template` must only use allowed variables (Exit 1 at load);
+/// * a target landing inside a live unit source tree is rejected (Exit 1,
+///   belt-and-suspenders with the reporting layer — `live_unit_files` may be
+///   exact files or unit roots, both are matched by prefix containment);
+/// * hard-control locks outside `output_dir` are `HARD_LOCK_TAMPER` (Exit 6);
+/// * anything outside `output_dir` requires `allow_out_of_scope` (Exit 6).
 pub fn check_out_of_scope_output(
     root: &Path,
     target: &Path,
     output_dir: &Path,
     hard_locks: &[String],
     live_unit_files: &[PathBuf],
+    filename_template: &str,
     allow_out_of_scope: bool,
 ) -> Result<(), ContainmentError> {
+    validate_filename_template(filename_template)
+        .map_err(ContainmentError::InvalidFilenameTemplate)?;
     let rel_target = repo_relative_lexical(target, root);
     let rel_out = repo_relative_lexical(output_dir, root);
-    if live_unit_files.iter().any(|f| repo_relative_lexical(f, root) == rel_target) {
+    let guarded_roots: Vec<PathBuf> =
+        live_unit_files.iter().map(|f| repo_relative_lexical(f, root)).collect();
+    if is_live_unit_target(&rel_target, &guarded_roots) {
         return Err(ContainmentError::LiveSourceOutputTarget(rel_target));
     }
     if hard_locks.iter().any(|l| {

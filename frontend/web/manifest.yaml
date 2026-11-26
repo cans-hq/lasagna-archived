@@ -11,6 +11,6 @@ owns:
   - workspace-hud-ui
 depends_on:
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "c40c556a9119809ca996ce0f774761dd3573185d3c83853443931394d50ec554"
+    pinned_abi_hash: "14cebe70510eeff7552718210f34fde2c1a511f66b87bf929f94680106185c78"
 quarantined_fakes: {}
-phase_anchors: {}
+phase_anchors: {P0: "13496185994271083d2fff43097489de43a95835"}

@@ -266,7 +266,7 @@ fn run_static_stages(
     } else {
         (light, None)
     };
-    let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap, opts.base_ref.as_deref())?;
+    let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
     health[3] = split_l1_l2_l3_health(&l3_diags)[2];
     all_diags.extend(l3_diags);
     let stop = (opts.fail_fast && has_errors(all_diags)).then_some(PipelineLayer::L3);

@@ -33,33 +33,6 @@ fn run_init_flow(
     if report.aborted { ExitCode(1) } else { ExitCode(0) }
 }
 
-fn run_init_flow(
-    args: &[String],
-    snap: &WorkspaceSnapshot,
-    report_sink: Option<&dyn ReportSink>,
-    port: &dyn ScaffoldIoPort,
-) -> ExitCode {
-    if port.acquire_lock(&snap.repo_root).is_err() {
-        return ExitCode(7);
-    }
-    let code = match repo_map::build_init_report(args, snap) {
-        Ok(report) => write_init_report(&report, report_sink),
-        Err(_) => ExitCode(1),
-    };
-    port.release_lock(&snap.repo_root);
-    code
-}
-
-fn write_init_report(report: &kernel_ir::idl::telemetry::InitReport, sink: Option<&dyn ReportSink>) -> ExitCode {
-    if let Some(s) = sink {
-        let Ok(bytes) = serde_json::to_vec(report) else { return ExitCode(7) };
-        if s.write_report(&bytes).is_err() {
-            return ExitCode(7);
-        }
-    }
-    if report.aborted { ExitCode(1) } else { ExitCode(0) }
-}
-
 fn plan_subcommand_writes(args: &[String], snap: &WorkspaceSnapshot) -> Result<Vec<(std::path::PathBuf, String)>, ExitCode> {
     match args.first().map(String::as_str) {
         Some("domain") => repo_map::plan_domain_add(&args[1..], snap),

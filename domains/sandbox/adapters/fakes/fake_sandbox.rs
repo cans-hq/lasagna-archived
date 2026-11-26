@@ -19,7 +19,6 @@ pub struct FakeStdioSandbox {
 }
 
 impl StdioProcessPort for FakeStdioSandbox {
-        _granted_caps: &CapabilitySpec,
     fn dispatch_rule_batch(
         &self,
         _bin_path: &Path,
@@ -38,7 +37,6 @@ impl StdioProcessPort for FakeStdioSandbox {
         _bin_path: &Path,
         _granted_caps: &CapabilitySpec,
         _expected_hooks: &[PluginHookKind],
-        _granted_caps: &CapabilitySpec,
         _env_scrub: &[String],
         _timeout_ms: u64,
         _init: &InitRequest,

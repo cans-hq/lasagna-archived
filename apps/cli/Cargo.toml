@@ -29,7 +29,9 @@ plugin-ctx-bpe = { path = "../../plugins/ctx-bpe" }
 plugin-sync-harnesses = { path = "../../plugins/sync-harnesses" }
 plugin-cmd-scaffolder = { path = "../../plugins/cmd-scaffolder" }
 plugin-codegen-idl = { path = "../../plugins/codegen-idl" }
+blake3.workspace = true
 clap.workspace = true
+serde_yml.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
 serde_json.workspace = true

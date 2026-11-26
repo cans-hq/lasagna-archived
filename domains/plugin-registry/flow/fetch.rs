@@ -7,7 +7,7 @@ use crate::core::uri_guard::{
     expected_plugin_sha256, host_platform_triple, parse_immutable_uri, resolve_plugin_binary_uri,
     validate_source_uri,
 };
-use crate::flow::discover::{resolve_expected_sha256, RegistryError, RegistryPorts};
+use crate::flow::discover::{RegistryError, RegistryPorts};
 
 pub fn parse_and_validate_uris(raw: &[String]) -> Result<Vec<SourceUri>, RegistryError> {
     raw.iter()

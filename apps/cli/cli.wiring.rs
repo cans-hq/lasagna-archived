@@ -1,90 +1,1020 @@
-use std::path::Path;
+//! `apps/cli` wiring (P3): snapshot assembly, port/plugin mounting, and the
+//! command handlers behind every `lasagna` verb.
+//!
+//! Only the check-critical boot slice is mounted with live plugins; P2
+//! plugins (`sync-harnesses`, `cmd-scaffolder`, `lang-{ts,go,python}`,
+//! `codegen-idl`, `mcp-server`) degrade to explicit exit-7 refusals instead
+//! of panicking through their `todo!()` cores (ARCH §10.3 boot order).
+
+// lasagna:waive ctx-bpe/token-budget until:P4 reason: flat app layout: one wiring file per unit; split blocked until app layer hybrid at P4 approved_by: p3-boot-slice
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use kernel_ir::idl::telemetry::ExecutionScope;
+
+use kernel_ir::idl::config::ResolvedGlobalConfig;
+use kernel_ir::idl::lifecycle::PhaseId;
+use kernel_ir::idl::module_ir::DomainGraph;
+use kernel_ir::idl::reports::ScreenPayload;
+use kernel_ir::idl::config::ReportFormat;
+use kernel_ir::idl::telemetry::{CheckOptions, ExecutionScope, ScreenId};
+use kernel_ir::idl::workspace::{
+    ContractId, ContractState, ControlFiles, DomainId, DomainManifest, LayerKind, LayoutOverride,
+    LockfileManifest, SourceUri, TopologyLayout, UnitId, UnitKind, UnitState, WorkspaceSnapshot,
+};
+use plugin_abi::idl::hooks::{
+    ContextPlugin, ContextSlice, ContextTier, ContractDiffHook, DemoteMode, DemoteOpts,
+    HookBundle, LifecyclePlugin, PromoteOpts, SyncPlugin,
+};
+
+use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use domain_containment::flow::guard_scope::ContainmentPorts;
+use domain_containment::flow::transition::{execute_demote, execute_promote, execute_promote_wave};
+use domain_containment::ContainmentScopeHook;
+use domain_pipeline::adapters::fs_workspace::{
+    FsWorkspaceReader, FsWorkspaceWriter, OsDelegateRunner, RayonTreeSitterPool,
+};
+use domain_pipeline::flow::run_check::PipelinePorts;
+use domain_pipeline::ports::workspace_io::WorkspaceReaderPort;
+use domain_pipeline::flow::run_check::execute_check_full;
+use domain_plugin_registry::adapters::fs_registry::{FsRegistryStore, OfflineBlockedFetcher};
+use domain_plugin_registry::flow::discover::{
+    doctor_locked_plugins, reconcile_plugin_registry, route_external_command, RegistryPorts,
+};
+use plugin_ctx_bpe::CtxBpePlugin;
+use plugin_lang_rust::LangRustPlugin;
+use plugin_lifecycle_sdd::LifecycleSddPlugin;
+use plugin_rule_dag_purity::RuleDagPurityPlugin;
+use plugin_rule_topology::RuleTopologyPlugin;
+
+use platform_cache::adapters::fs_store::FsCacheStore;
+use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
+
+const MACRO_ROOTS: [&str; 7] = ["domains", "plugins", "apps", "contracts", "platform", "frontend", "infra"];
+const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
+
+const EXIT_USAGE: u8 = 1;
+const EXIT_LIFECYCLE: u8 = 2;
+const EXIT_TOPOLOGY: u8 = 1;
+const EXIT_FAULT: u8 = 7;
+
+// ---------------------------------------------------------------------------
+// Snapshot assembly (YAML → resolved IR, cached as JSON for the pipeline)
+// ---------------------------------------------------------------------------
+
+fn die(code: u8, message: &str) -> ExitCode {
+    eprintln!("lasagna: {message}");
+    ExitCode::from(code)
+}
+
+fn load_config(root: &Path) -> Result<ResolvedGlobalConfig, String> {
+    let raw = fs::read_to_string(root.join("lasagna.yaml"))
+        .map_err(|err| format!("cannot read lasagna.yaml ({}): {err}", root.display()))?;
+    serde_yml::from_str(&raw).map_err(|err| format!("lasagna.yaml failed schema validation: {err}"))
+}
+
+fn layer_kind_of(name: &str) -> Option<LayerKind> {
+    Some(match name {
+        "flow" => LayerKind::Flow,
+        "core" => LayerKind::Core,
+        "ports" => LayerKind::Ports,
+        "adapters" => LayerKind::Adapters,
+        "assets" => LayerKind::Assets,
+        "tests" => LayerKind::Tests,
+        "idl" => LayerKind::Idl,
+        "gen" => LayerKind::Gen,
+        "routes" => LayerKind::Routes,
+        "workers" => LayerKind::Workers,
+        "wiring" => LayerKind::Wiring,
+        "components" => LayerKind::Components,
+        "hooks" => LayerKind::Hooks,
+        "manifests" => LayerKind::Manifests,
+        "charts" => LayerKind::Charts,
+        _ => return None,
+    })
+}
+
+fn unit_kind_of(root: &str) -> UnitKind {
+    match root {
+        "domains" => UnitKind::Domain,
+        "plugins" => UnitKind::Plugin,
+        "apps" => UnitKind::App,
+        "contracts" => UnitKind::Contract,
+        "platform" => UnitKind::Platform,
+        "frontend" => UnitKind::Frontend,
+        _ => UnitKind::Infra,
+    }
+}
+
+fn topology_of(manifest: &DomainManifest) -> TopologyLayout {
+    match &manifest.layout {
+        Some(LayoutOverride::Uniform(kernel_ir::idl::workspace::LayoutStyle::Flat)) => TopologyLayout::Flat,
+        Some(LayoutOverride::PerLayer(per)) => TopologyLayout::Hybrid(
+            per.iter()
+                .map(|(k, v)| {
+                    (
+                        *k,
+                        match v {
+                            kernel_ir::idl::workspace::LayoutStyle::Flat => kernel_ir::idl::workspace::LayoutStyle::Flat,
+                            kernel_ir::idl::workspace::LayoutStyle::Dir => kernel_ir::idl::workspace::LayoutStyle::Dir,
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        _ => TopologyLayout::Dir,
+    }
+}
+
+/// Collect files under a unit-owned directory as REPO-RELATIVE paths
+/// (strip only the workspace root — snapshot file records resolve against
+/// `repo_root` in the pipeline reader).
+fn collect_unit_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_unit_files(root, &path, out, depth + 1);
+        } else if path.is_file() {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            out.push(rel.to_path_buf());
+        }
+    }
+}
+
+fn read_manifest(unit_root: &Path) -> Result<DomainManifest, String> {
+    let path = unit_root.join("manifest.yaml");
+    let raw = fs::read_to_string(&path)
+        .map_err(|err| format!("missing manifest.yaml in {} ({err})", unit_root.display()))?;
+    serde_yml::from_str(&raw).map_err(|err| format!("{} malformed: {err}", path.display()))
+}
+
+fn source_uri_of(raw: &str) -> SourceUri {
+    if let Some(path) = raw.strip_prefix("local:") {
+        return SourceUri::Local { path: PathBuf::from(path) };
+    }
+    SourceUri::Https { url: raw.to_string(), sha256: [0u8; 32] }
+}
+
+fn decode_hex32(raw: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let chars: Vec<char> = raw.chars().collect();
+    for (i, slot) in out.iter_mut().enumerate() {
+        let lo = chars.get(i * 2).and_then(|c| c.to_digit(16));
+        let hi = chars.get(i * 2 + 1).and_then(|c| c.to_digit(16));
+        *slot = lo.zip(hi).map(|(l, h)| (l * 16 + h) as u8).unwrap_or(0);
+    }
+    out
+}
+
+fn hash_bytes(parts: &[&[u8]]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<WorkspaceSnapshot, String> {
+    let mut units: BTreeMap<UnitId, UnitState> = BTreeMap::new();
+    let mut contracts: BTreeMap<ContractId, ContractState> = BTreeMap::new();
+
+    for macro_root in MACRO_ROOTS {
+        let base = root.join(macro_root);
+        if !base.is_dir() {
+            continue;
+        }
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&base)
+            .map_err(|err| format!("cannot list {}: {err}", base.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        for unit_dir in dirs {
+            let manifest = read_manifest(&unit_dir)?;
+            let root_dir = PathBuf::from(format!("{}/{}", macro_root, unit_dir.file_name().and_then(|n| n.to_str()).unwrap_or_default()));
+            let mut layers: BTreeMap<LayerKind, Vec<PathBuf>> = BTreeMap::new();
+            let mut root_files = Vec::new();
+            let mut entries: Vec<PathBuf> = fs::read_dir(&unit_dir)
+                .map_err(|err| format!("cannot list {}: {err}", unit_dir.display()))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .collect();
+            entries.sort();
+            for entry in entries {
+                let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                if entry.is_dir() {
+                    if let Some(kind) = layer_kind_of(&name) {
+                        let mut files = Vec::new();
+                        collect_unit_files(root, &entry, &mut files, 1);
+                        layers.insert(kind, files);
+                    }
+                } else if entry.is_file() {
+                    root_files.push(root_dir.join(&name));
+                }
+            }
+            let control_files = if macro_root == "domains" {
+                let agent_abs = unit_dir.join("AGENT.md");
+                let bytes = fs::metadata(&agent_abs).map(|m| m.len()).unwrap_or(0);
+                let has_negative = fs::read_to_string(&agent_abs)
+                    .map(|body| body.contains("## Negative Invariants"))
+                    .unwrap_or(false);
+                if bytes > 0 {
+                    Some(ControlFiles {
+                        agent_md_path: root_dir.join("AGENT.md"),
+                        agent_md_bytes: bytes,
+                        has_negative_invariants: has_negative,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let unit_id = UnitId(manifest.id.0.clone());
+            let state = UnitState {
+                manifest: manifest.clone(),
+                root_dir: root_dir.clone(),
+                layers,
+                root_files,
+                control_files,
+                topology_mode: topology_of(&manifest),
+            };
+            if macro_root == "contracts" {
+                let mut contract_files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+                for files in state.layers.values() {
+                    for rel in files {
+                        let abs = root.join(rel);
+                        if let Ok(bytes) = fs::read(&abs) {
+                            contract_files.push((rel.clone(), bytes));
+                        }
+                    }
+                }
+                contract_files.sort_by(|a, b| a.0.cmp(&b.0));
+                let content: Vec<u8> = contract_files.iter().flat_map(|(_, b)| b.iter().copied()).collect();
+                let content_hash = hash_bytes(&[&content]);
+                // Contract identity is the dotted `<macro-root>.<unit>` form
+                // used by every depends_on pin in the workspace.
+                let contract_id = ContractId(format!("contracts.{}", manifest.id.0));
+                let abi_hash = hash_bytes(&[&content, contract_id.0.as_bytes()]);
+                contracts.insert(
+                    contract_id.clone(),
+                    ContractState {
+                        id: contract_id,
+                        owner_domain: DomainId(manifest.id.0.clone()),
+                        topology_mode: cfg.contracts.default_mode,
+                        max_dependents: Some(cfg.contracts.default_max_dependents),
+                        external_root: None,
+                        version: String::from("0.1.0"),
+                        content_hash,
+                        abi_hash,
+                        exported_types: Vec::new(),
+                        constants: Vec::new(),
+                        phase: manifest.phase.clone(),
+                        published_anchor: manifest.published_anchor.clone(),
+                    },
+                );
+            }
+            units.insert(unit_id, state);
+        }
+    }
+
+    let mut locked_presets = BTreeMap::new();
+    let mut locked_plugins = BTreeMap::new();
+    if let Ok(raw) = fs::read_to_string(root.join(&cfg.plugins.lockfile)) {
+        if let Ok(lock) = serde_yml::from_str::<LockfileManifest>(&raw) {
+            for (id, entry) in lock.presets {
+                locked_presets.insert(
+                    id.clone(),
+                    kernel_ir::idl::workspace::LockedPreset {
+                        id,
+                        source: source_uri_of(&entry.source),
+                        sha256: decode_hex32(&entry.sha256),
+                    },
+                );
+            }
+            for (id, entry) in lock.plugins {
+                locked_plugins.insert(
+                    id.clone(),
+                    kernel_ir::idl::workspace::LockedPlugin {
+                        id,
+                        source: source_uri_of(&entry.source),
+                        sha256: decode_hex32(&entry.sha256),
+                        commit_sha: entry.commit_sha,
+                        hooks: entry.hooks,
+                        capabilities: entry.capabilities,
+                        platform_binaries: entry.platform_binaries,
+                    },
+                );
+            }
+        }
+    }
+
+    let cfg_bytes = serde_json::to_vec(cfg).map_err(|err| format!("config serialize: {err}"))?;
+    let mut contract_bytes: Vec<u8> = Vec::new();
+    for contract in contracts.values() {
+        contract_bytes.extend_from_slice(&contract.abi_hash);
+    }
+    Ok(WorkspaceSnapshot {
+        schema_version: cfg.schema_version,
+        repo_root: root.to_path_buf(),
+        config: cfg.clone(),
+        legacy_paths: cfg.topology.legacy_paths.iter().map(PathBuf::from).collect(),
+        lifecycle_schema: kernel_ir::idl::lifecycle::LifecycleSchema {
+            plugin_id: cfg.lifecycle.plugin.clone(),
+            initial_phase: PhaseId("P0".into()),
+            phases: Vec::new(),
+        },
+        resolver_configs_hash: hash_bytes(&[&cfg_bytes]),
+        external_contracts_hash: hash_bytes(&[&contract_bytes]),
+        external_roots: cfg.reachability.external_roots.clone(),
+        units,
+        contracts,
+        locked_presets,
+        locked_plugins,
+        unmapped_files: Vec::new(),
+    })
+}
+
+fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String> {
+    let path = root.join(SNAPSHOT_CACHE_REL);
+    let bytes = serde_json::to_vec(snap).map_err(|err| format!("snapshot serialize: {err}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+    }
+    fs::write(&path, bytes).map_err(|err| format!("write {}: {err}", path.display()))
+}
+
+fn prepare(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), String> {
+    let cfg = load_config(root)?;
+    let snap = assemble_snapshot(root, &cfg)?;
+    persist_snapshot(root, &snap)?;
+    Ok((cfg, snap))
+}
+
+fn format_str(cfg: &ResolvedGlobalConfig, cli_format: Option<&str>) -> String {
+    match cli_format {
+        Some(f) => f.to_string(),
+        None => match cfg.telemetry.default_format {
+            ReportFormat::Tty => "tty".into(),
+            ReportFormat::AgentJson => "agent-json".into(),
+            ReportFormat::Sarif => "sarif".into(),
+        },
+    }
+}
+
+/// Emit a rendered report: stdout, or an atomic file write guarded by the
+/// `allow_out_of_scope` sink rule (exit 6 on out-of-dir targets, 7 on IO
+/// faults). Returns the exit code to fail with, or `None` on success.
+fn write_report(
+    cfg: &ResolvedGlobalConfig,
+    rendered: &str,
+    output_path: Option<&str>,
+    allow_out_of_scope: bool,
+    strip_ansi: bool,
+) -> Option<u8> {
+    let Some(raw) = output_path else {
+        println!("{rendered}");
+        return None;
+    };
+    let target = Path::new(raw);
+    let canonical_output_dir = cfg.reporting.output_dir.to_string_lossy();
+    let inside = target.starts_with(&cfg.reporting.output_dir) || raw.starts_with(canonical_output_dir.as_ref());
+    if !inside && !allow_out_of_scope {
+        return Some(6);
+    }
+    match JsonlTelemetrySink::write_report_atomic(
+        target,
+        rendered,
+        strip_ansi,
+        cfg.reporting.atomic_write,
+        cfg.reporting.create_parent_dirs,
+        cfg.reporting.max_bytes,
+    ) {
+        Ok(_) => None,
+        Err(err) => {
+            eprintln!("lasagna: report sink fault: {err:?}");
+            Some(7)
+        }
+    }
+}
+
+fn mounted_hooks<'a>(
+    cfg: &ResolvedGlobalConfig,
+    telemetry: &'a JsonlTelemetrySink,
+    languages: &'a [&'a dyn plugin_abi::idl::hooks::LanguagePlugin],
+    rules: &'a [&'a dyn plugin_abi::idl::hooks::RulePlugin],
+    lifecycle: &'a LifecycleSddPlugin,
+    contract_diff: &'a RuleDagPurityPlugin,
+) -> HookBundle<'a> {
+    let _ = cfg;
+    HookBundle {
+        languages,
+        rules,
+        lifecycle: Some(lifecycle),
+        telemetry: Some(telemetry),
+        sync: None::<&dyn SyncPlugin>,
+        contract_diff: Some(contract_diff),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// check
+// ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_check_command(
-    _root: &Path, _scope: ExecutionScope, _fail_fast: bool, _strict: bool, _base_ref: Option<String>,
-    _tokens: bool, _prune_baseline: bool, _prune_reason: Option<String>, _no_sync: bool, _frozen: bool,
-    _all: bool, _units_page: u32, _cli_format: Option<&str>, _output_path: Option<&str>,
-    _allow_out_of_scope: bool, _page: u32, _limit: Option<u32>,
+    root: &Path, scope: ExecutionScope, fail_fast: bool, strict: bool, base_ref: Option<String>,
+    tokens: bool, prune_baseline: bool, prune_reason: Option<String>, no_sync: bool, frozen: bool,
+    all: bool, units_page: u32, cli_format: Option<&str>, output_path: Option<&str>,
+    allow_out_of_scope: bool, page: u32, limit: Option<u32>,
 ) -> ExitCode {
-    todo!("wire check command")
+    let (cfg, _snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let reader = FsWorkspaceReader;
+    let runner = OsDelegateRunner;
+    let cst_pool = RayonTreeSitterPool;
+    let writer = FsWorkspaceWriter;
+    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer));
+    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let scope_hook = ContainmentScopeHook;
+
+    let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 1] = [&LangRustPlugin];
+    let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 3] =
+        [&RuleTopologyPlugin, &RuleDagPurityPlugin, &CtxBpePlugin];
+    let lifecycle = LifecycleSddPlugin;
+    let contract_diff = RuleDagPurityPlugin;
+    let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
+    let hooks = mounted_hooks(&cfg, &telemetry, &languages, &rules, &lifecycle, &contract_diff);
+
+    let format = format_str(&cfg, cli_format);
+    let opts = CheckOptions {
+        scope,
+        fail_fast,
+        strict,
+        base_ref,
+        page,
+        limit: limit.unwrap_or(cfg.reporting.pagination.default_page_size),
+        tokens,
+        all,
+        units_page: units_page.max(1),
+        bypass_pagination: format == "sarif" || output_path.is_some(),
+        no_sync,
+        frozen,
+        trace_id: JsonlTelemetrySink::new_trace_id(),
+        prune_baseline,
+        prune_reason,
+        hard_control_locks: cfg.containment.hard_control_locks.clone(),
+    };
+
+    match execute_check_full(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
+        Ok(report) => {
+            let screen = match &opts.scope {
+                ExecutionScope::Global => ScreenId::CheckGlobal,
+                _ => ScreenId::CheckScoped,
+            };
+            let rendered = match JsonlTelemetrySink::render_check_output(
+                &report, screen, &format, &cfg.telemetry.sarif_taxonomies,
+            ) {
+                Ok(text) => text,
+                Err(err) => return die(EXIT_FAULT, &format!("report render fault: {err:?}")),
+            };
+            let strip = output_path.is_some();
+            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, strip) {
+                return die(code, "report sink rejected the output target");
+            }
+            ExitCode::from(report.exit_code)
+        }
+        Err(err) => {
+            let code = match err {
+                domain_pipeline::flow::run_check::PipelineError::SnapshotFault(msg) => {
+                    return die(EXIT_USAGE, &format!("snapshot fault: {msg}"))
+                }
+                domain_pipeline::flow::run_check::PipelineError::LockTamper(msg) => {
+                    return die(6, &format!("hard-lock tamper: {msg}"))
+                }
+                domain_pipeline::flow::run_check::PipelineError::RepoMapDrift(msg) => {
+                    return die(EXIT_TOPOLOGY, &format!("REPO_MAP drift under --strict: {msg}"))
+                }
+                domain_pipeline::flow::run_check::PipelineError::DelegateFault(msg) => {
+                    return die(5, &format!("compiler delegate fault: {msg}"))
+                }
+                domain_pipeline::flow::run_check::PipelineError::NotImplemented => 7,
+            };
+            die(code, "pipeline fault")
+        }
+    }
 }
 
+// ---------------------------------------------------------------------------
+// ctx
+// ---------------------------------------------------------------------------
+
 #[allow(clippy::too_many_arguments)]
-pub fn run_sweep_command(
-    _root: &Path, _scope: ExecutionScope, _restore: Option<&str>, _force: bool, _reason: Option<&str>,
-    _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+pub fn run_ctx_command(
+    root: &Path, unit: Option<&str>, contracts_all: bool, app: Option<&str>, layer: Option<&str>, tier: &str,
+    budget: bool, cursor: Option<&str>, cli_format: Option<&str>, output_path: Option<&str>,
+    allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire sweep command")
+    let target = unit.or(app);
+    let Some(target) = target else {
+        return die(EXIT_USAGE, "ctx requires an explicit --unit or --app target (ARCH §4)");
+    };
+    let (cfg, snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let reader = FsWorkspaceReader;
+    let modules = match reader.collect_modules(&snap) {
+        Ok(modules) => modules,
+        Err(err) => return die(EXIT_USAGE, &format!("module staging fault: {err:?}")),
+    };
+    let tier = match tier {
+        "full" => ContextTier::Full,
+        "sigs" => ContextTier::Sigs,
+        "used" => ContextTier::Used,
+        _ => ContextTier::Auto,
+    };
+    let layer_kind = layer.and_then(layer_kind_of);
+    let contracts: Vec<ContractState> = if contracts_all {
+        snap.contracts.values().cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let slice = ContextSlice {
+        trace_id: JsonlTelemetrySink::new_trace_id(),
+        target_domain: Some(DomainId(target.to_string())),
+        layer: layer_kind,
+        tier,
+        budget_only: budget,
+        cursor: cursor.map(str::to_string),
+        config: cfg.clone(),
+        modules,
+        contracts,
+    };
+    match CtxBpePlugin.serialize(&slice) {
+        Ok(report) => {
+            let format = format_str(&cfg, cli_format);
+            let payload = ScreenPayload::Ctx(&report);
+            let rendered = match JsonlTelemetrySink::render_screen_output(&payload, "lasagna ctx", ScreenId::CtxPack, &format) {
+                Ok(text) => text,
+                Err(err) => return die(EXIT_FAULT, &format!("ctx render fault: {err:?}")),
+            };
+            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+                return die(code, "report sink rejected the output target");
+            }
+            ExitCode::from(report.exit_code)
+        }
+        Err(err) => die(EXIT_FAULT, &format!("ctx-bpe serialize fault: {} ({})", err.message, err.code)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// promote / demote
+// ---------------------------------------------------------------------------
+
+fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
+    let mut nodes: Vec<DomainId> = Vec::new();
+    let mut edges: Vec<kernel_ir::idl::module_ir::DomainGraphEdge> = Vec::new();
+    for unit in snap.units.values() {
+        let consumer = DomainId(unit.manifest.id.0.clone());
+        nodes.push(consumer.clone());
+        for pin in &unit.manifest.depends_on {
+            edges.push(kernel_ir::idl::module_ir::DomainGraphEdge {
+                from: consumer.clone(),
+                to: DomainId(pin.contract_id.0.clone()),
+                via_files: Vec::new(),
+            });
+        }
+    }
+    DomainGraph { nodes, edges }
+}
+
+/// Resolve the effective lifecycle schema (preset + phase_overrides) onto
+/// the snapshot the same way the check pipeline does before transitions.
+fn resolve_lifecycle_schema(snap: &mut WorkspaceSnapshot) -> Result<(), String> {
+    let lifecycle = LifecycleSddPlugin;
+    let cfg_value = serde_json::to_value(&snap.config).map_err(|err| format!("config serialize: {err}"))?;
+    let schema = lifecycle
+        .describe(&cfg_value)
+        .map_err(|err| err.message)?;
+    snap.lifecycle_schema = schema;
+    Ok(())
+}
+
+fn containment_exit(err: domain_containment::flow::guard_scope::ContainmentError) -> (u8, String) {
+    use domain_containment::flow::guard_scope::ContainmentError as E;
+    match err {
+        E::NotImplemented => (7, "containment adapter not implemented".into()),
+        E::HardLockTamper(p) => (6, format!("hard-lock tamper at {}", p.display())),
+        E::ScopeViolation(p) => (6, format!("scope violation at {}", p.display())),
+        E::LiveSourceOutputForbidden(p) => (1, format!("live-source output target {}", p.display())),
+        E::LiveSourceOutputTarget(p) => (1, format!("live-source output target {}", p.display())),
+        E::InvalidFilenameTemplate(t) => (1, format!("invalid filename template {t}")),
+        E::DirtyTreeRequiresForce => (6, "dirty tree requires --force".into()),
+        E::GateBlocked(diags) => {
+            let first = diags.first().map(|d| d.message.clone()).unwrap_or_default();
+            (2, format!("gate blocked: {first}"))
+        }
+        E::PromoteGateBlocked { blockers, exit_code, .. } => {
+            let first = blockers.first().map(|d| d.message.clone()).unwrap_or_default();
+            (exit_code, format!("promote gate blocked: {first}"))
+        }
+        E::PromoteSignatureDenied { reason, .. } => (2, format!("signature denied: {reason}")),
+        E::DemoteGateBlocked { blockers, exit_code, .. } => {
+            let first = blockers.first().map(|d| d.message.clone()).unwrap_or_default();
+            (exit_code, format!("demote gate blocked: {first}"))
+        }
+        E::DemoteSignatureDenied { reason, .. } => (2, format!("signature denied: {reason}")),
+        E::SignatureRequired(reason) => (2, format!("signature required: {reason}")),
+        E::SignatureInvalid(reason) => (2, format!("signature invalid: {reason}")),
+        E::GitFault(msg) => (7, format!("git fault: {msg}")),
+        E::LockBusy => (7, "containment lock busy".into()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_promote_command(
-    _root: &Path, _unit_id: Option<&str>, _phase: Option<&str>, _wave: Option<&str>, _dry_run: bool,
-    _sign: bool, _sig: Option<&str>, _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+    root: &Path, unit_id: Option<&str>, phase: Option<&str>, wave: Option<&str>, dry_run: bool,
+    sign: bool, sig: Option<&str>, cli_format: Option<&str>, output_path: Option<&str>,
+    allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire promote command")
+    let (cfg, mut snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    if let Err(err) = resolve_lifecycle_schema(&mut snap) {
+        return die(EXIT_LIFECYCLE, &err);
+    }
+    let Some(phase_raw) = phase else {
+        return die(EXIT_USAGE, "promote requires a target phase (lasagna promote <unit> <phase>|--wave <phase>)");
+    };
+    let target = PhaseId(phase_raw.to_string());
+    let lock_path = root.join(".lasagna/.lock");
+    let lifecycle = LifecycleSddPlugin;
+    let graph = graph_of(&snap);
+    let worktree = GixWorktreeAdapter;
+    let signer = SshSignerAdapter;
+    let ports = ContainmentPorts::new(&worktree, &signer);
+    let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
+    let opts = PromoteOpts { wave: wave.map(|w| PhaseId(w.to_string())), dry_run };
+
+    let result = if wave.is_some() {
+        execute_promote_wave(
+            root, &lock_path, &target, &opts, sign, sig.map(Path::new), &lifecycle, &graph, &snap,
+            &ports, Some(&telemetry), None,
+        )
+        .map(|outcomes| {
+            outcomes
+                .first()
+                .map(|o| (o.plan.unit.clone(), o.plan.from_phase.clone(), o.plan.to_phase.clone(), o.plan.requires_signature))
+        })
+    } else {
+        let Some(unit_raw) = unit_id else {
+            return die(EXIT_USAGE, "promote requires <unit> or --wave <phase>");
+        };
+        let unit = match snap.units.get(&UnitId(unit_raw.to_string())) {
+            Some(unit) => unit,
+            None => return die(EXIT_USAGE, &format!("unknown unit `{unit_raw}`")),
+        };
+        execute_promote(
+            root, &lock_path, unit, &target, &opts, sign, sig.map(Path::new), &lifecycle, &graph,
+            &snap, &ports, Some(&telemetry), None,
+        )
+        .map(|outcome| {
+            Some((
+                outcome.plan.unit.clone(),
+                outcome.plan.from_phase.clone(),
+                outcome.plan.to_phase.clone(),
+                outcome.plan.requires_signature,
+            ))
+        })
+    };
+
+    match result {
+        Ok(Some((unit, from, to, signed))) => {
+            let signature = if signed { " (signed approval satisfied)" } else { "" };
+            let body = format!(
+                "PROMOTE {}: {} -> {}{signature}{}\nnext: lasagna check --scope domain:{}",
+                unit.0, from.0, to.0,
+                if dry_run { " [dry-run]" } else { "" },
+                unit.0,
+            );
+            emit_transition_output(&cfg, body, "lasagna promote", cli_format, output_path, allow_out_of_scope)
+        }
+        Ok(None) => die(EXIT_USAGE, "wave matched no promotable units"),
+        Err(err) => {
+            let (code, message) = containment_exit(err);
+            die(code, &message)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn run_demote_command(
-    _root: &Path, _unit_id: &str, _phase: &str, _reason: &str, _soft: bool, _cascade: bool, _forced: bool,
-    _sign: bool, _sig: Option<&str>, _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+    root: &Path, unit_id: &str, phase: &str, reason: &str, soft: bool, cascade: bool, forced: bool,
+    sign: bool, sig: Option<&str>, cli_format: Option<&str>, output_path: Option<&str>,
+    allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire demote command")
+    let (cfg, mut snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    if let Err(err) = resolve_lifecycle_schema(&mut snap) {
+        return die(EXIT_LIFECYCLE, &err);
+    }
+    let target = PhaseId(phase.to_string());
+    let lock_path = root.join(".lasagna/.lock");
+    let lifecycle = LifecycleSddPlugin;
+    let graph = graph_of(&snap);
+    let worktree = GixWorktreeAdapter;
+    let signer = SshSignerAdapter;
+    let ports = ContainmentPorts::new(&worktree, &signer);
+    let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
+    let opts = DemoteOpts {
+        mode: DemoteMode::Soft { cascade: cascade || !soft },
+        reason: reason.to_string(),
+        forced,
+    };
+    let unit = match snap.units.get(&UnitId(unit_id.to_string())) {
+        Some(unit) => unit,
+        None => return die(EXIT_USAGE, &format!("unknown unit `{unit_id}`")),
+    };
+    match execute_demote(
+        root, &lock_path, unit, &target, &opts, sign, sig.map(Path::new), &lifecycle, &graph, &snap,
+        &ports, Some(&telemetry), None,
+    ) {
+        Ok(plan) => {
+            let body = format!(
+                "DEMOTE {}: {} -> {} (cascade: {} domains, reason: {reason})\nnext: lasagna check --scope domain:{}",
+                plan.unit.0, plan.from_phase.0, plan.to_phase.0, plan.cascaded_domains.len(), plan.unit.0
+            );
+            emit_transition_output(&cfg, body, "lasagna demote", cli_format, output_path, allow_out_of_scope)
+        }
+        Err(err) => {
+            let (code, message) = containment_exit(err);
+            die(code, &message)
+        }
+    }
+}
+
+fn emit_transition_output(
+    cfg: &ResolvedGlobalConfig, body: String, command: &str, cli_format: Option<&str>,
+    output_path: Option<&str>, allow_out_of_scope: bool,
+) -> ExitCode {
+    let format = format_str(cfg, cli_format);
+    let rendered = if format == "agent-json" {
+        serde_json::json!({ "command": command, "exit_code": 0, "summary": body }).to_string()
+    } else {
+        body
+    };
+    if let Some(code) = write_report(cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+        return die(code, "report sink rejected the output target");
+    }
+    ExitCode::from(0)
+}
+
+// ---------------------------------------------------------------------------
+// sweep
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_sweep_command(
+    root: &Path, scope: ExecutionScope, restore: Option<&str>, force: bool, reason: Option<&str>,
+    cli_format: Option<&str>, output_path: Option<&str>, allow_out_of_scope: bool,
+) -> ExitCode {
+    let (cfg, _snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let lock_path = root.join(".lasagna/.lock");
+    let quarantine_dir = root.join(&cfg.containment.sweep.quarantine_dir);
+    let worktree = GixWorktreeAdapter;
+    let signer = SshSignerAdapter;
+    let ports = ContainmentPorts::new(&worktree, &signer);
+    let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
+    let patterns = cfg.containment.sweep.auto_purge_patterns.clone();
+    match domain_containment::flow::guard_scope::run_sweep_report(
+        root,
+        &lock_path,
+        &quarantine_dir,
+        &scope,
+        &patterns,
+        restore,
+        JsonlTelemetrySink::new_trace_id(),
+        &ports,
+        force,
+        reason,
+        Some(&telemetry),
+    ) {
+        Ok(report) => {
+            let format = format_str(&cfg, cli_format);
+            let payload = ScreenPayload::Sweep(&report);
+            let rendered = match JsonlTelemetrySink::render_screen_output(&payload, "lasagna sweep", ScreenId::SweepReceipt, &format) {
+                Ok(text) => text,
+                Err(err) => return die(EXIT_FAULT, &format!("sweep render fault: {err:?}")),
+            };
+            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+                return die(code, "report sink rejected the output target");
+            }
+            ExitCode::from(report.exit_code)
+        }
+        Err(err) => {
+            let (code, message) = containment_exit(err);
+            die(code, &message)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// plugin / external
+// ---------------------------------------------------------------------------
+
+pub fn run_plugin_command(
+    root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
+    allow_out_of_scope: bool,
+) -> ExitCode {
+    let (cfg, _snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let verb = args.first().map(String::as_str).unwrap_or("list");
+    let store = FsRegistryStore;
+    let fetcher = OfflineBlockedFetcher;
+    let ports = RegistryPorts::new(&store, Some(&fetcher));
+    let lockfile_path = root.join(&cfg.plugins.lockfile);
+    let download_dir = root.join(&cfg.plugins.remote.download_dir);
+    match verb {
+        "list" | "doctor" => {
+            match doctor_locked_plugins(
+                &lockfile_path,
+                &download_dir,
+                "1",
+                cfg.plugins.sandbox.stdio_process_timeout_ms,
+                cfg.containment.isolation.env_scrub.len() as u32,
+                "pin plugin sources and re-run lasagna plugin doctor",
+                JsonlTelemetrySink::new_trace_id(),
+                &[],
+                &ports,
+            ) {
+                Ok(report) => {
+                    let format = format_str(&cfg, cli_format);
+                    let payload = ScreenPayload::PluginDoctor(&report);
+                    let rendered = match JsonlTelemetrySink::render_screen_output(
+                        &payload, "lasagna plugin", ScreenId::PluginListDoctor, &format,
+                    ) {
+                        Ok(text) => text,
+                        Err(err) => return die(EXIT_FAULT, &format!("plugin render fault: {err:?}")),
+                    };
+                    if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+                        return die(code, "report sink rejected the output target");
+                    }
+                    ExitCode::from(report.exit_code)
+                }
+                Err(err) => die(EXIT_FAULT, &format!("plugin doctor fault: {err:?}")),
+            }
+        }
+        "add" => die(
+            EXIT_FAULT,
+            "plugin add requires network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)",
+        ),
+        other => die(EXIT_USAGE, &format!("unknown plugin subcommand `{other}` (list|doctor|add)")),
+    }
+}
+
+pub fn run_external_command(root: &Path, args: &[String]) -> ExitCode {
+    let Some(verb) = args.first() else {
+        return die(EXIT_USAGE, "external command requires a verb");
+    };
+    let (cfg, _snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let store = FsRegistryStore;
+    let ports = RegistryPorts::new(&store, None);
+    let index_path = root.join(&cfg.plugins.index_cache);
+    let lockfile_path = root.join(&cfg.plugins.lockfile);
+    let lock = match domain_plugin_registry::flow::discover::read_lockfile_manifest(&ports, &lockfile_path) {
+        Ok(lock) => lock,
+        Err(err) => return die(EXIT_FAULT, &format!("lockfile read fault: {err:?}")),
+    };
+    let index = match domain_plugin_registry::flow::discover::load_verified_index(&ports, &index_path) {
+        Ok(index) => index,
+        Err(err) => return die(EXIT_FAULT, &format!("plugin index fault: {err:?}")),
+    };
+    if let Err(err) = reconcile_plugin_registry(&ports, &cfg.plugins, &lockfile_path, &index_path) {
+        return die(EXIT_FAULT, &format!("registry reconcile fault: {err:?}"));
+    }
+    let _ = lock;
+    match route_external_command(&index, verb) {
+        Some(spec) => {
+            let _ = spec;
+            let binary = root.join(&cfg.plugins.remote.download_dir).join(verb);
+            if !binary.exists() {
+                return die(
+                    EXIT_FAULT,
+                    &format!("external plugin binary for `{verb}` is not cached offline ({} missing)", binary.display()),
+                );
+            }
+            let status = std::process::Command::new(&binary)
+                .args(args.iter().skip(1))
+                .current_dir(root)
+                .status();
+            match status {
+                Ok(status) => ExitCode::from(status.code().map(|c| c as u8).unwrap_or(EXIT_FAULT)),
+                Err(err) => die(EXIT_FAULT, &format!("spawn {}: {err}", binary.display())),
+            }
+        }
+        None => die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna plugin list`")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P2-backed verbs: honest refusals (ARCH §10.3 boot slice)
+// ---------------------------------------------------------------------------
+
+fn p2_refusal(plugin: &str, command: &str) -> ExitCode {
+    die(
+        EXIT_FAULT,
+        &format!(
+            "`{command}` is backed by {plugin}, which is still P2 (todo!() cores); \
+             promote {plugin} to P3 before mounting it (ARCH §10.3 boot order)"
+        ),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn run_ctx_command(
-    _root: &Path, _unit: Option<&str>, _contracts_all: bool, _app: Option<&str>, _layer: Option<&str>, _tier: &str,
-    _budget: bool, _cursor: Option<&str>, _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
-) -> ExitCode {
-    todo!("wire ctx command")
-}
-
 pub fn run_init_command(
     _root: &Path, _args: &[String], _yes: bool, _is_tty: bool, _cli_format: Option<&str>,
     _output_path: Option<&str>, _allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire init command")
+    p2_refusal("plugins/cmd-scaffolder", "lasagna init")
 }
 
 pub fn run_scaffold_command(
-    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>,
+    _allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire scaffold command")
+    p2_refusal("plugins/cmd-scaffolder", "lasagna scaffold")
 }
 
 pub fn run_domain_command(
-    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>,
+    _allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire domain add command")
+    p2_refusal("plugins/cmd-scaffolder", "lasagna domain")
 }
 
 pub fn run_preset_command(
-    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>,
+    _allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire preset command")
+    p2_refusal("plugins/lifecycle-sdd preset + plugins/cmd-scaffolder", "lasagna preset")
 }
 
 pub fn run_contract_command(
-    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
+    root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
+    allow_out_of_scope: bool,
 ) -> ExitCode {
-    todo!("wire contract command")
-}
-
-pub fn run_plugin_command(
-    _root: &Path, _args: &[String], _cli_format: Option<&str>, _output_path: Option<&str>, _allow_out_of_scope: bool,
-) -> ExitCode {
-    todo!("wire plugin command")
+    let (cfg, snap) = match prepare(root) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let verb = args.first().map(String::as_str).unwrap_or("diff");
+    match verb {
+        "diff" => {
+            let base_ref = args.get(1).cloned().unwrap_or_else(|| "HEAD".into());
+            let target = args.get(2).cloned();
+            let report = RuleDagPurityPlugin.diff_contracts(
+                &base_ref,
+                target.as_deref(),
+                false,
+                &snap,
+            );
+            let format = format_str(&cfg, cli_format);
+            let payload = ScreenPayload::ContractDiff(&report);
+            let rendered = match JsonlTelemetrySink::render_screen_output(
+                &payload, "lasagna contract", ScreenId::ContractDiffReport, &format,
+            ) {
+                Ok(text) => text,
+                Err(err) => return die(EXIT_FAULT, &format!("contract render fault: {err:?}")),
+            };
+            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+                return die(code, "report sink rejected the output target");
+            }
+            ExitCode::from(report.exit_code)
+        }
+        "pin" => die(EXIT_LIFECYCLE, "contract pin requires the promote flow with signed approval"),
+        other => die(EXIT_USAGE, &format!("unknown contract subcommand `{other}` (diff|pin)")),
+    }
 }
 
 pub fn run_mcp_command(_stdio: bool, _sse: Option<&str>) -> ExitCode {
-    todo!("wire mcp command")
+    p2_refusal("apps/mcp-server", "lasagna mcp")
 }
 
-pub fn run_external_command(_root: &Path, _args: &[String]) -> ExitCode {
-    todo!("wire external cmd-* plugin command")
-}

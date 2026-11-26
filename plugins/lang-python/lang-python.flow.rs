@@ -18,7 +18,7 @@ pub fn grammar() -> LanguageGrammar {
     let scm = include_str!("assets/python.scm");
     let mut queries_scm = BTreeMap::new();
     for key in CANONICAL_QUERY_KEYS {
-        queries_scm.insert(key.into(), scm.into());
+        queries_scm.insert((*key).into(), scm.into());
     }
     LanguageGrammar { language_id: "python".into(), grammar_source: GrammarSource::BuiltIn, queries_scm }
 }

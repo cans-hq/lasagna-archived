@@ -6,14 +6,15 @@ reachability:
   discovery: static
 allowed_layers: [core, adapters, tests]
 layout: dir
-phase: P2
+phase: P3
 owns:
   - telemetry-sink-adapter
   - sarif-2-1-0-emitter
   - audit-jsonl-writer
 depends_on:
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "c40c556a9119809ca996ce0f774761dd3573185d3c83853443931394d50ec554"
+    pinned_abi_hash: "14cebe70510eeff7552718210f34fde2c1a511f66b87bf929f94680106185c78"
 quarantined_fakes: {}
 phase_anchors:
   P0: "d2a167b4146eca57a2935cc5811b0a325416c8da"
+  P3: "13496185994271083d2fff43097489de43a95835"

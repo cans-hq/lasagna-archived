@@ -19,42 +19,46 @@ default:
     @just --list
 
 # Lint scenario catalog against schema, rules registry, and tree-sitter parsers
-test-plan-lint:
-    @echo "[test-plan] Validating scenario schemas and snippet syntax..."
-    @python3 -c "
+export lint_py := '''
 import json, glob, sys
 with open('docs/test-plan/catalogue.schema.json') as sf: schema = json.load(sf)
 for f in glob.glob('docs/test-plan/scenarios/*.json'):
     with open(f) as sc: data = json.load(sc)
     assert data['schema_version'] == '1.0.0', f'Invalid schema version in {f}'
     for s in data['scenarios']:
-        assert 'id' in s and 'rule_id' in s and 'steps' in s, f'Malformed scenario {s.get(\"id\")} in {f}'
+        assert 'id' in s and 'rule_id' in s and 'steps' in s, f'Malformed scenario {s.get("id")} in {f}'
 print('[test-plan-lint] All scenario files match canonical structure.')
-"
+'''
+
+test-plan-lint:
+    @echo "[test-plan] Validating scenario schemas and snippet syntax..."
+    @python3 -c "$lint_py"
 
 # Regenerate read-only docs/test-plan/INDEX.md from scenario files
-test-plan-index:
-    @echo "[test-plan] Generating docs/test-plan/INDEX.md..."
-    @python3 -c "
+export index_py := '''
 import json, glob
 lines = ['# LASAGNA Scenario Index\n\n| ID | Title | Rule | Quad | Subsystem | Tier | Lang |\n|---|---|---|---|---|---|---|']
 for f in sorted(glob.glob('docs/test-plan/scenarios/*.json')):
     with open(f) as fp:
         for s in json.load(fp)['scenarios']:
-            lines.append(f\"| \`{s['id']}\` | {s['title']} | \`{s['rule_id']}\` | \`{s['quadrant']}\` | {s['subsystem']} | {s['tier']} | {s['language']} |\")
+            lines.append(f"| `{s['id']}` | {s['title']} | `{s['rule_id']}` | `{s['quadrant']}` | {s['subsystem']} | {s['tier']} | {s['language']} |")
 with open('docs/test-plan/INDEX.md', 'w') as out: out.write('\n'.join(lines) + '\n')
 print('[test-plan-index] INDEX.md regenerated.')
-"
+'''
+
+test-plan-index:
+    @echo "[test-plan] Generating docs/test-plan/INDEX.md..."
+    @python3 -c "$index_py"
 
 # Phase-aware L1/L3 guardrail until `apps/cli` produces the `lasagna` binary
 [unix]
 bootstrap-verify:
     @just test-plan-lint
     @echo "[bootstrap] Checking topology, control files, and phase-scoped code rules..."
-    @if find . -maxdepth 6 -not -path './.git*' -type l | grep -q .; then echo "FAIL: symlink detected"; exit 1; fi
-    @if find . -maxdepth 6 -not -path './.git*' -type f -links +1 | grep -q .; then echo "FAIL: hardlink detected"; exit 1; fi
-    @if find . -maxdepth 6 -not -path './.git*' -name '.gitkeep' | grep -q .; then echo "FAIL: .gitkeep banned"; exit 1; fi
-    @if find . -maxdepth 6 -not -path './.git*' -not -path './.lasagna*' -type f -empty | grep -q .; then echo "FAIL: 0-LOC empty file detected"; exit 1; fi
+    @if find . -maxdepth 6 -not -path './.git*' -not -path './target*' -type l | grep -q .; then echo "FAIL: symlink detected"; exit 1; fi
+    @if find . -maxdepth 6 -not -path './.git*' -not -path './target*' -type f -links +1 | grep -q .; then echo "FAIL: hardlink detected"; exit 1; fi
+    @if find . -maxdepth 6 -not -path './.git*' -not -path './target*' -name '.gitkeep' | grep -q .; then echo "FAIL: .gitkeep banned"; exit 1; fi
+    @if find . -maxdepth 6 -not -path './.git*' -not -path './.lasagna*' -not -path './target*' -type f -empty | grep -q .; then echo "FAIL: 0-LOC empty file detected"; exit 1; fi
     @dups=$(find . -maxdepth 6 -not -path './.git*' -not -path './target*' | tr '[:upper:]' '[:lower:]' | sort | uniq -d); test -z "$dups" || { echo "FAIL: case collision: $dups"; exit 1; }
     @grep -q "<!-- lasagna:begin -->" AGENTS.md && grep -q "<!-- lasagna:end -->" AGENTS.md && grep -q "## Negative Invariants" AGENTS.md || { echo "FAIL: AGENTS.md missing fence or Negative Invariants"; exit 1; }
     @for u in contracts/* domains/* plugins/* apps/* platform/* frontend/* infra/*; do \

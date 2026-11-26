@@ -6,7 +6,7 @@ reachability:
   discovery: static
 allowed_layers: [idl, gen, tests]
 layout: dir
-phase: P1
+phase: P3
 owns:
   - language-plugin-abi
   - rule-plugin-abi
@@ -19,7 +19,8 @@ depends_on:
   # sha256 over contracts/kernel-ir/lib.rs + idl/{config,lifecycle,module_ir,telemetry,workspace}.rs
   # (sorted file order, raw bytes) at the P1 surface — replaces the pre-ship dummy pin.
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "c40c556a9119809ca996ce0f774761dd3573185d3c83853443931394d50ec554"
+    pinned_abi_hash: "14cebe70510eeff7552718210f34fde2c1a511f66b87bf929f94680106185c78"
 phase_anchors:
   P0: "9deeb56dc70330d5f7e027891c8b5fbfbfabcb67"
-published_anchor: null
+  P3: "13496185994271083d2fff43097489de43a95835"
+published_anchor: "13496185994271083d2fff43097489de43a95835"

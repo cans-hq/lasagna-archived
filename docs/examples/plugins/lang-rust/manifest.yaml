@@ -19,9 +19,9 @@ reachability: { discovery: dynamic, entrypoint: lib.rs }
 # ------------------------------------------------------------------------------
 depends_on:
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "f0e1d2c3b4a5968778695a4b3c2d1e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
+    pinned_abi_hash: "14cebe70510eeff7552718210f34fde2c1a511f66b87bf929f94680106185c78"
   - contract_id: contracts.plugin-abi
-    pinned_abi_hash: "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff"
+    pinned_abi_hash: "91fdcdf758cdeac995151be45bdadf48b61211a160646f359aebd5221a9a12ce"
 
 # ------------------------------------------------------------------------------
 # 3. TEMPORAL LIFECYCLE & STATE

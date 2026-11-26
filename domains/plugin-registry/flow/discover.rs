@@ -10,7 +10,7 @@ use kernel_ir::idl::workspace::{
 };
 
 use crate::core::abi_verifier::{find_command, validate_command_index, verify_abi_major};
-use crate::core::uri_guard::{parse_immutable_uri, validate_source_uri, RegistryFault};
+use crate::core::uri_guard::{parse_immutable_uri, reconcile_external_plugins, validate_source_uri, RegistryFault};
 use crate::ports::registry_io::{LockfileStorePort, RemoteFetchPort};
 
 #[derive(Debug, Clone)]

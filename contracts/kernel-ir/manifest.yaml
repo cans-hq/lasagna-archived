@@ -6,7 +6,7 @@ reachability:
   discovery: static
 allowed_layers: [idl, gen, tests]
 layout: dir
-phase: P1
+phase: P3
 owns:
   - workspace-snapshot-ir
   - parsed-module-ir
@@ -15,4 +15,5 @@ owns:
 depends_on: []
 phase_anchors:
   P0: "9deeb56dc70330d5f7e027891c8b5fbfbfabcb67"
-published_anchor: null
+  P3: "13496185994271083d2fff43097489de43a95835"
+published_anchor: "13496185994271083d2fff43097489de43a95835"

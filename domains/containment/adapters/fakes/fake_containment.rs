@@ -1,9 +1,19 @@
+//! Honest in-memory fixtures for the containment ports.
+//!
+//! No filesystem, no git, no subprocesses: locks are an in-memory mutex,
+//! quarantines are recorded manifests with a restore ledger, harness and
+//! repo-map writes are captured for inspection, and the signer either allows
+//! (recording the payload) or denies deterministically. Classification uses
+//! the same pure [`classify_quarantine_reason`] as the gix adapter so fake
+//! manifests carry byte-identical reason tags.
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use kernel_ir::idl::audit::QuarantineManifest;
+use kernel_ir::idl::audit::{QuarantineEntry, QuarantineManifest};
 use kernel_ir::idl::workspace::DomainManifest;
 
+use crate::core::quarantine::classify_quarantine_reason;
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 
 #[derive(Default)]
@@ -11,66 +21,165 @@ pub struct FakeWorktreeAdapter {
     pub head_sha: String,
     pub dirty: Vec<PathBuf>,
     pub restored: Mutex<Vec<String>>,
+    /// In-memory lock slot: `Some(path)` while the transaction lock is held.
+    pub lock: Mutex<Option<PathBuf>>,
+    /// Recorded quarantine manifests (restore source of truth).
+    pub quarantine: Mutex<Vec<QuarantineManifest>>,
+    /// Harness updates captured by `sync_harnesses_batch`.
+    pub harness_writes: Mutex<Vec<(PathBuf, String)>>,
+    /// Last REPO_MAP.md content written by `write_repo_map_atomic`.
+    pub repo_map: Mutex<Option<String>>,
 }
 
 impl WorktreePort for FakeWorktreeAdapter {
-    fn acquire_lock(&self, _lock_path: &Path) -> Result<(), ContainmentFault> {
-        todo!("fake acquire OS-kernel worktree lock")
+    fn acquire_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
+        let mut lock = self
+            .lock
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake lock poisoned".into()))?;
+        if lock.is_some() {
+            return Err(ContainmentFault::LockBusy);
+        }
+        *lock = Some(lock_path.to_path_buf());
+        Ok(())
     }
 
-    fn release_lock(&self, _lock_path: &Path) -> Result<(), ContainmentFault> {
-        todo!("fake release worktree lock")
+    fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
+        let mut lock = self
+            .lock
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake lock poisoned".into()))?;
+        if lock.as_deref() == Some(lock_path) {
+            *lock = None;
+        }
+        Ok(())
     }
 
     fn head_sha(&self, _root: &Path) -> Result<String, ContainmentFault> {
-        todo!("fake resolve HEAD sha")
+        Ok(self.head_sha.clone())
     }
 
     fn dirty_files(&self, _root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
-        todo!("fake list dirty worktree files")
+        Ok(self.dirty.clone())
     }
 
     fn is_clean(&self, _root: &Path) -> Result<bool, ContainmentFault> {
-        todo!("fake report worktree cleanliness")
+        Ok(self.dirty.is_empty())
     }
 
-    fn hash_diff(&self, _root: &Path, _anchor_sha: &str) -> Result<[u8; 32], ContainmentFault> {
-        todo!("fake compute blake3 diff hash against anchor")
+    /// Deterministic blake3 over the anchor sha and the dirty set — no
+    /// filesystem access.
+    fn hash_diff(&self, _root: &Path, anchor_sha: &str) -> Result<[u8; 32], ContainmentFault> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"fake-hash-diff-v1\n");
+        hasher.update(anchor_sha.as_bytes());
+        hasher.update(b"\n");
+        for path in &self.dirty {
+            hasher.update(path.to_string_lossy().as_bytes());
+            hasher.update(b"\n");
+        }
+        Ok(*hasher.finalize().as_bytes())
     }
 
     fn move_to_quarantine(
         &self,
         _root: &Path,
-        _paths: &[PathBuf],
+        paths: &[PathBuf],
         _quarantine_dir: &Path,
     ) -> Result<QuarantineManifest, ContainmentFault> {
-        todo!("fake classify paths into quarantine manifest")
+        let mut quarantine = self
+            .quarantine
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake quarantine poisoned".into()))?;
+        let quarantine_id = format!("q_fake_{}", quarantine.len());
+        let entries: Vec<QuarantineEntry> = paths
+            .iter()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| {
+                let path_bytes = path.to_string_lossy().into_owned().into_bytes();
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(&path_bytes);
+                QuarantineEntry {
+                    original_path: path.clone(),
+                    quarantined_path: PathBuf::from(format!(
+                        ".lasagna/quarantine/{}/{}",
+                        quarantine_id,
+                        path.display()
+                    )),
+                    pre_blake3: *hasher.finalize().as_bytes(),
+                    bytes: path_bytes.len() as u64,
+                    reason: classify_quarantine_reason(path).to_string(),
+                }
+            })
+            .collect();
+        let manifest = QuarantineManifest {
+            quarantine_id,
+            timestamp_utc_ns: entries.len() as u64,
+            entries,
+        };
+        quarantine.push(manifest.clone());
+        Ok(manifest)
     }
 
     fn restore_from_quarantine(
         &self,
         _root: &Path,
         _quarantine_dir: &Path,
-        _quarantine_id: &str,
+        quarantine_id: &str,
     ) -> Result<QuarantineManifest, ContainmentFault> {
-        todo!("fake restore quarantined manifest")
+        let quarantine = self
+            .quarantine
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake quarantine poisoned".into()))?;
+        let manifest = quarantine
+            .iter()
+            .find(|manifest| manifest.quarantine_id == quarantine_id)
+            .cloned()
+            .ok_or_else(|| {
+                ContainmentFault::GitFault(format!("unknown quarantine id `{quarantine_id}`"))
+            })?;
+        let mut restored = self
+            .restored
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake restored ledger poisoned".into()))?;
+        for entry in &manifest.entries {
+            restored.push(entry.original_path.to_string_lossy().into_owned());
+        }
+        Ok(manifest)
     }
 
     fn checkout_restore(
         &self,
         _root: &Path,
-        _anchor_sha: &str,
-        _unit_root: &Path,
+        anchor_sha: &str,
+        unit_root: &Path,
     ) -> Result<(), ContainmentFault> {
-        todo!("fake checkout-restore to anchor sha")
+        let mut restored = self
+            .restored
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake restored ledger poisoned".into()))?;
+        restored.push(format!("{anchor_sha}:{}", unit_root.display()));
+        Ok(())
     }
 
-    fn sync_harnesses_batch(&self, _updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
-        todo!("fake sync harness fences batch")
+    fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
+        let mut writes = self
+            .harness_writes
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake harness ledger poisoned".into()))?;
+        for (path, body) in updates {
+            writes.push((path.clone(), body.clone()));
+        }
+        Ok(())
     }
 
-    fn write_repo_map_atomic(&self, _path: &Path, _content: &str) -> Result<(), ContainmentFault> {
-        todo!("fake write REPO_MAP.md atomically")
+    fn write_repo_map_atomic(&self, _path: &Path, content: &str) -> Result<(), ContainmentFault> {
+        let mut repo_map = self
+            .repo_map
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake repo-map slot poisoned".into()))?;
+        *repo_map = Some(content.to_string());
+        Ok(())
     }
 }
 
@@ -78,6 +187,8 @@ impl WorktreePort for FakeWorktreeAdapter {
 pub struct FakeSignerAdapter {
     pub allow_signature: bool,
     pub written: Mutex<Vec<DomainManifest>>,
+    /// Payloads passed to `verify_signature` (audit of what was checked).
+    pub verified_payloads: Mutex<Vec<Vec<u8>>>,
 }
 
 impl SignerVerifyPort for FakeSignerAdapter {
@@ -85,23 +196,47 @@ impl SignerVerifyPort for FakeSignerAdapter {
         &self,
         _allowed_signers: &Path,
         _sig_path: Option<&Path>,
-        _payload: &[u8],
+        payload: &[u8],
     ) -> Result<String, ContainmentFault> {
-        todo!("fake verify detached signature")
+        let mut verified = self
+            .verified_payloads
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake verifier ledger poisoned".into()))?;
+        verified.push(payload.to_vec());
+        drop(verified);
+        if self.allow_signature {
+            Ok("fake-principal@lasagna.test".to_string())
+        } else {
+            Err(ContainmentFault::SignatureInvalid(
+                "fake signer deny (allow_signature = false)".to_string(),
+            ))
+        }
     }
 
     fn write_manifest_atomic(
         &self,
         _manifest_path: &Path,
-        _manifest: &DomainManifest,
+        manifest: &DomainManifest,
     ) -> Result<(), ContainmentFault> {
-        todo!("fake write manifest atomically")
+        let mut written = self
+            .written
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake written ledger poisoned".into()))?;
+        written.push(manifest.clone());
+        Ok(())
     }
 
     fn write_manifests_batch(
         &self,
-        _updates: &[(PathBuf, DomainManifest)],
+        updates: &[(PathBuf, DomainManifest)],
     ) -> Result<(), ContainmentFault> {
-        todo!("fake write manifests batch")
+        let mut written = self
+            .written
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake written ledger poisoned".into()))?;
+        for (_path, manifest) in updates {
+            written.push(manifest.clone());
+        }
+        Ok(())
     }
 }

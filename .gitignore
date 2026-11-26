@@ -1,4 +1,5 @@
 /target/
+.lasagna/
 .lasagna/cache/
 .lasagna/tmp/
 .lasagna/quarantine/
