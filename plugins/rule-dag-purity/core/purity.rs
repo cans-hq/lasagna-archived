@@ -1,23 +1,32 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: purity rule suite; split detector families at P4 approved_by: p3-boot-slice
+//! Per-module rule evaluation for `rule-dag-purity` (P3).
+//!
+//! Every detector is phase-scoped by the rule schedule (cfg) and driven by
+//! tree-sitter captures staged on `ParsedModule` — pure data-in/data-out.
+
+// lasagna-ignore: ctx-bpe/token-budget (reason: purity rule suite; split detector families at P4, until: P4, approved_by: p3-boot-slice)
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
 use serde_json::Value;
+
 use super::context::{emit_with_code, find_def, hit_text, qid_hits, snippet_of, target_applies, RuleCtx};
+
 const STUB_MARKERS: [&str; 3] = ["todo!(", "unimplemented!(", "NotImplemented"];
 const BANNED_PURE_CALLS: [&str; 7] = [
     "std::fs", "std::net", "std::time", "std::env", "std::process", "std::thread", "static mut",
 ];
-const DEBUG_NOISE: [&str; 4] = ["println!", "eprintln!", "dbg!", "print!"];
+const TTY_NOISE_MARKERS: [&str; 4] = ["println!", "eprintln!", "dbg!", "print!"];
 const SILENT_RESILIENCE: [&str; 6] = [
     "unwrap_or(", "unwrap_or_default", "unwrap_or_else", ".ok()", "let _ =", "if let Ok(_) =",
 ];
 const LOSSY_PRIMITIVES: [&str; 5] = ["u8", "u16", "u32", "i8", "i16"];
+
 pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnostic> {
     let ctx = RuleCtx::new(cfg);
     let mut diags = Vec::new();
     let unit = ctx.unit_of(&module.path);
     let layer = module.layer.map(super::context::layer_str);
     let phase = unit.as_ref().and_then(|u| u.phase.clone());
+
     for def in super::context::rule_defs() {
         if !def.per_module {
             continue;
@@ -29,7 +38,7 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
         if ctx.is_suppressed(module, def, unit.as_ref()) {
             continue;
         }
-        match def.kebab {
+        match def.kebab.as_str() {
             "rule-dag-purity/stubs-with-sentinels"
             | "rule-dag-purity/zero-stubs"
             | "rule-dag-purity/stub-only-impl"
@@ -47,6 +56,34 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             }
             "rule-dag-purity/no-premature-tests" | "rule-dag-purity/no-premature-domain-tests" => {
                 diags.extend(premature_tests(module, def, unit.as_ref(), phase.as_deref()));
+                diags.extend(premature_test_asts(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/no-premature-caching" => {
+                diags.extend(premature_caching(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/require-valid-port-boundaries" => {
+                diags.extend(in_memory_ports(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/enforce-namespace-ownership" => {
+                diags.extend(namespace_ownership(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/no-unbounded-queries" => {
+                diags.extend(unbounded_queries(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/enforce-expand-and-contract-ddl" => {
+                diags.extend(expand_contract_ddl(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/require-bounded-io" => {
+                diags.extend(bounded_io(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/require-idempotent-mutations" => {
+                diags.extend(idempotent_mutations(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/no-high-cardinality-labels" => {
+                diags.extend(high_cardinality_labels(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/no-insecure-dev-shortcuts" => {
+                diags.extend(insecure_dev_shortcuts(module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-io-in-loops" => {
                 diags.extend(io_in_loops(&ctx, module, def, unit.as_ref(), phase.as_deref()));
@@ -61,13 +98,13 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
                 diags.extend(silent_resilience(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
             "rule-dag-purity/no-debug-noise" => {
-                diags.extend(debug_noise(&ctx, module, def, unit.as_ref(), phase.as_deref()));
+                diags.extend(tty_noise(&ctx, module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-lossy-primitives" => {
                 diags.extend(lossy_primitives(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
             "rule-dag-purity/no-shared-mutable-test-state" => {
-                diags.extend(shared_mutable_test_state(&ctx, module, def, unit.as_ref(), phase.as_deref()));
+                diags.extend(test_state_guards(&ctx, module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-export-aliasing" => {
                 diags.extend(export_aliasing(module, def, unit.as_ref(), phase.as_deref()));
@@ -90,8 +127,20 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             _ => {}
         }
     }
+    // Overlapping query captures (nested call expressions, chained wrappers)
+    // can emit the same (rule, file, span) more than once; collapse them.
+    let mut seen = std::collections::BTreeSet::new();
+    diags.retain(|d| {
+        let key = (
+            d.rule_id.clone(),
+            d.file.clone(),
+            d.span.map(|s| (s.start_line, s.start_col, s.end_line, s.end_col)),
+        );
+        seen.insert(key)
+    });
     diags
 }
+
 fn stub_rules(
     ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -100,12 +149,13 @@ fn stub_rules(
     phase: Option<&str>,
     layer: Option<&'static str>,
 ) -> Vec<Diagnostic> {
-    let stub_hits = qid_hits(m, &["stub"]);
+    let stub_hits = qid_hits(m, &["stubs"]);
     let stub_count = stub_hits.len() as u32;
     let mut diags = Vec::new();
     let is_stubbed_layer = matches!(layer, Some("core") | Some("adapters") | Some("routes") | Some("workers") | Some("wiring"));
-    match def.kebab {
+    match def.kebab.as_str() {
         "rule-dag-purity/stubs-with-sentinels" => {
+            // A stub hit must carry a loud sentinel marker in its text.
             for h in stub_hits {
                 let text = hit_text(h);
                 if !STUB_MARKERS.iter().any(|marker| text.contains(marker)) {
@@ -188,17 +238,22 @@ fn stub_rules(
     }
     diags
 }
+
 fn stub_active(ctx: &RuleCtx<'_>, unit: Option<&super::context::UnitInfo>) -> super::context::ActiveRule {
-    let def = find_def("rule-dag-purity/max-stubs-per-file").expect("registered");
-    ctx.active_for(def, unit).unwrap_or(super::context::ActiveRule {
-        target: def.target.to_string(),
-        exclude: None,
-        params: Value::Null,
-    })
+    let fallback_target = "core/**|adapters/**|routes/**|workers/**|wiring/**".to_string();
+    find_def("rule-dag-purity/max-stubs-per-file")
+        .and_then(|def| ctx.active_for(def, unit))
+        .unwrap_or(super::context::ActiveRule {
+            target: fallback_target,
+            exclude: None,
+            params: Value::Null,
+        })
 }
+
 fn first_marker(text: &str) -> &str {
     STUB_MARKERS.iter().find(|m| text.contains(*m)).copied().unwrap_or("todo!()")
 }
+
 fn silent_slop(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -212,7 +267,12 @@ fn silent_slop(
         if text.trim().is_empty() {
             continue;
         }
-        if text.contains("()") || text.contains("None") || text.contains("default") {
+        // `@slop` captures dummy-literal returns; proxy-hop bodies (aux
+        // `args` metadata) are PROXY_HOP_SLOP's lane, not silent-slop's.
+        if h.metadata.contains_key("args") {
+            continue;
+        }
+        {
             diags.push(emit_with_code(
                 def,
                 "SILENT_SLOP_DETECTED".into(),
@@ -231,8 +291,9 @@ fn silent_slop(
     }
     diags
 }
+
 fn pure_only(
-    _ctx: &RuleCtx<'_>,
+    ctx: &RuleCtx<'_>,
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
     unit: Option<&super::context::UnitInfo>,
@@ -243,9 +304,38 @@ fn pure_only(
     if layer != Some("core") && layer != Some("idl") {
         return diags;
     }
+    // §7.1 zero hardcoded language syntax: the banned-call surface comes
+    // from `plugins_config.<lang>.purity_banned_in_core` in cfg, falling
+    // back to the shipped contract defaults when the key is absent.
+    let lang = match m.path.extension().and_then(|e| e.to_str()) {
+        Some("rs") => "lang-rust",
+        Some("ts" | "tsx") => "lang-typescript",
+        Some("go") => "lang-go",
+        Some("py") => "lang-python",
+        _ => "lang-rust",
+    };
+    let banned_cfg: Vec<String> = ctx
+        .raw
+        .get("plugins_config")
+        .and_then(|pc| pc.get(lang))
+        .and_then(|l| l.get("purity_banned_in_core"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let banned_list: Vec<&str> = if banned_cfg.is_empty() {
+        BANNED_PURE_CALLS.to_vec()
+    } else {
+        banned_cfg.iter().map(String::as_str).collect()
+    };
     for h in qid_hits(m, &["purity"]) {
-        let text = hit_text(h);
-        if let Some(banned) = BANNED_PURE_CALLS.iter().find(|b| text.contains(*b)) {
+        let text = hit_text(h).trim_start();
+        // The banned path must be the *called* path (payload starts with it),
+        // not a detector string mentioned inside another expression.
+        if let Some(banned) = banned_list.iter().find(|b| text.starts_with(*b)) {
             diags.push(emit_with_code(
                 def,
                 "CORE_IMPURE_CALL".into(),
@@ -264,6 +354,7 @@ fn pure_only(
     }
     diags
 }
+
 fn pure_signatures(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -299,6 +390,7 @@ fn pure_signatures(
     }
     diags
 }
+
 fn premature_tests(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -315,8 +407,9 @@ fn premature_tests(
         return diags;
     }
     let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
-    let fires = match def.kebab {
+    let fires = match def.kebab.as_str() {
         "rule-dag-purity/no-premature-tests" => {
+            // P0-P2 forbid any test file in the unit.
             phase.is_none_or(|p| super::context::phase_rank_of(p).is_none_or(|r| r <= 2))
         }
         "rule-dag-purity/no-premature-domain-tests" => {
@@ -343,6 +436,7 @@ fn premature_tests(
     }
     diags
 }
+
 fn io_in_loops(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -373,6 +467,7 @@ fn io_in_loops(
     }
     diags
 }
+
 fn cognitive_complexity(
     _ctx: &RuleCtx<'_>,
     active: &super::context::ActiveRule,
@@ -402,6 +497,7 @@ fn cognitive_complexity(
     }
     diags
 }
+
 fn error_erasure(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -410,7 +506,7 @@ fn error_erasure(
     phase: Option<&str>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    for h in qid_hits(m, &["error", "slop"]) {
+    for h in qid_hits(m, &["slop", "flow_math"]) {
         let text = hit_text(h);
         if text.contains(".ok()") || text.contains("let _ =") {
             diags.push(emit_with_code(
@@ -431,6 +527,7 @@ fn error_erasure(
     }
     diags
 }
+
 fn silent_resilience(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -464,7 +561,8 @@ fn silent_resilience(
     }
     diags
 }
-fn debug_noise(
+
+fn tty_noise(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -474,10 +572,10 @@ fn debug_noise(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["slop", "stubs", "stems"]) {
         let text = hit_text(h);
-        if let Some(noise) = DEBUG_NOISE.iter().find(|n| text.contains(*n)) {
+        if let Some(noise) = TTY_NOISE_MARKERS.iter().find(|n| text.contains(*n)) {
             diags.push(emit_with_code(
                 def,
-                "DEBUG_NOISE".into(),
+                "TTY_NOISE_MARKERS".into(),
                 format!("`{}` print statement in production layer", noise),
                 "route diagnostics through the telemetry port",
                 kernel_ir::idl::telemetry::Severity::Warning,
@@ -493,6 +591,7 @@ fn debug_noise(
     }
     diags
 }
+
 fn lossy_primitives(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -506,15 +605,23 @@ fn lossy_primitives(
         return diags;
     }
     for h in qid_hits(m, &["primitives"]) {
-        let text = hit_text(h);
-        if text.is_empty() {
+        let field = h.metadata.get("field").cloned().unwrap_or_default();
+        let type_ = h.metadata.get("type").cloned().unwrap_or_default();
+        if type_.is_empty() {
             continue;
         }
-        if LOSSY_PRIMITIVES.iter().any(|p| text == *p) {
+        let money_field = ["amount", "balance", "price", "rate", "fee"]
+            .iter()
+            .any(|m| field.to_lowercase().contains(m));
+        let id_field = field.to_lowercase().ends_with("_id") || field.to_lowercase() == "id";
+        let fires = LOSSY_PRIMITIVES.iter().any(|p| type_ == *p)
+            || (money_field && ["f32", "f64", "float", "double", "number"].contains(&type_.as_str()))
+            || (id_field && ["string", "String"].contains(&type_.as_str()));
+        if fires {
             diags.push(emit_with_code(
                 def,
                 "LOSSY_PRIMITIVE_TYPE".into(),
-                format!("narrow primitive `{}` used as domain identity", text),
+                format!("lossy primitive `{type_}` on `{field}`"),
                 "wrap ids in newtype structs (UnitId/DomainId)",
                 kernel_ir::idl::telemetry::Severity::Info,
                 &m.path,
@@ -523,13 +630,14 @@ fn lossy_primitives(
                 unit.map(|u| u.id.as_str()),
                 phase,
                 h.symbol.clone(),
-                Some(snippet_of(text)),
+                Some(snippet_of(&format!("{field}: {type_}"))),
             ));
         }
     }
     diags
 }
-fn shared_mutable_test_state(
+
+fn test_state_guards(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -561,6 +669,7 @@ fn shared_mutable_test_state(
     }
     diags
 }
+
 fn export_aliasing(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -570,7 +679,8 @@ fn export_aliasing(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["exports"]) {
         let text = hit_text(h);
-        if text.contains(" as ") {
+        let aliased_import = h.query_id == "imports" && text.trim_start().starts_with("pub use");
+        if text.contains(" as ") || aliased_import {
             diags.push(emit_with_code(
                 def,
                 "EXPORT_ALIASING_FORBIDDEN".into(),
@@ -589,6 +699,7 @@ fn export_aliasing(
     }
     diags
 }
+
 fn contract_bodies(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -616,6 +727,7 @@ fn contract_bodies(
     }
     diags
 }
+
 fn contract_branching(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -649,6 +761,7 @@ fn contract_branching(
     }
     diags
 }
+
 fn untyped_escape_hatches(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -682,6 +795,7 @@ fn untyped_escape_hatches(
     }
     diags
 }
+
 fn compat_shims(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -710,6 +824,7 @@ fn compat_shims(
     }
     diags
 }
+
 fn proxy_hop(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -718,8 +833,15 @@ fn proxy_hop(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for h in qid_hits(m, &["slop"]) {
-        let text = hit_text(h);
-        if text.contains("delegate") || text.contains("forward") || text.contains("pass-through") {
+        // AST proxy-hop guard (ARCH §5.3): the `@slop` proxy pattern captures
+        // functions whose body is exactly one statement forwarding a call
+        // (auxiliary `params`/`args` captures in metadata); literal-word
+        // grepping is not a proxy-hop detector.
+        if !h.metadata.contains_key("args") {
+            continue;
+        }
+        {
+            let text = hit_text(h);
             diags.push(emit_with_code(
                 def,
                 "PROXY_HOP_SLOP".into(),
@@ -735,6 +857,457 @@ fn proxy_hop(
                 Some(snippet_of(text)),
             ));
         }
+    }
+    diags
+}
+
+
+// ---------------------------------------------------------------------------
+// §2.2 detector families — rules that were declared in the registry with
+// zero detection logic. All are capture-driven and phase-gated by the
+// schedule (see assets/rules.json); zero hardcoded language syntax beyond
+// the per-language `.scm` grammars (ARCH §7.1/§7.2).
+// ---------------------------------------------------------------------------
+
+/// Full call text for a purity hit: the `@purity_call` metadata carries the
+/// untruncated node text (first-line-only `payload` loses method names on
+/// multiline chains).
+fn call_text(h: &kernel_ir::idl::module_ir::AstCaptureHit) -> &str {
+    h.metadata
+        .get("purity_call")
+        .map(String::as_str)
+        .unwrap_or_else(|| hit_text(h))
+}
+
+/// In-file test AST nodes (§5.3 In-File Test AST Guillotine): a `#[test]` /
+/// `#[cfg(test)]` / `describe()` capture in ANY file of the unit — not just
+/// test-path files — is premature below the phase gate.
+fn premature_test_asts(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    if m.captures.get("tests").is_none_or(Vec::is_empty) {
+        return diags;
+    }
+    let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
+    let rank = phase.and_then(super::context::phase_rank_of);
+    let fires = match def.kebab.as_str() {
+        "rule-dag-purity/no-premature-tests" => rank.is_none_or(|r| r <= 2),
+        "rule-dag-purity/no-premature-domain-tests" => {
+            (kind == "domain" || kind == "plugin") && rank.is_some_and(|r| r <= 3)
+        }
+        _ => false,
+    };
+    if fires {
+        diags.push(emit_with_code(
+            def,
+            "PREMATURE_TEST_AST".into(),
+            format!("test AST node in {} unit at phase {}", kind, phase.unwrap_or("?")),
+            "delete the inline test node or promote the unit first",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            m.captures.get("tests").and_then(|hits| hits.first()).map(|h| h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
+    }
+    diags
+}
+
+/// Module-level caches inside `core/**` before any measurement justifies
+/// them (§5.3: core is pure; caching is an adapter concern).
+fn premature_caching(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["purity"]) {
+        let text = call_text(h);
+        // Called-surface matching: the banned token must be the invoked
+        // surface (`OnceLock::new(` / `.lazy_static!`), never a detector
+        // string literal riding inside an unrelated call's arguments.
+        let hit = ["OnceLock::new", "LazyLock::new", "OnceCell::new", "lazy_static!", "static mut"]
+            .iter()
+            .find(|b| text.starts_with(*b) || text.starts_with(&format!(".{b}")) || text.contains(&format!(" {b}")));
+        let Some(banned) = hit else { continue };
+        diags.push(emit_with_code(
+            def,
+            "PREMATURE_CACHING".into(),
+            format!("module-level cache `{banned}` in core module {}", m.path.display()),
+            "caching belongs in adapters/ behind a port; core/ stays pure until a measurement justifies it",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
+    }
+    diags
+}
+
+/// `ports/**` must wrap external system boundaries; in-memory constructs
+/// (locks, channels, in-memory maps) are not system boundaries (§5.3 L4).
+fn in_memory_ports(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    const IN_MEMORY: [&str; 7] = [
+        "Mutex::new", "RwLock::new", "Arc::new(Mutex", "mpsc::channel", "mpsc::unbounded",
+        "HashMap::new", "VecDeque::new",
+    ];
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["purity"]) {
+        let text = call_text(h);
+        let Some(banned) = IN_MEMORY.iter().find(|b| text.contains(*b)) else { continue };
+        diags.push(emit_with_code(
+            def,
+            "IN_MEMORY_PORT_FORBIDDEN".into(),
+            format!("in-memory construct `{banned}` in port {}", m.path.display()),
+            "ports/ wrap external boundaries (DB, network, queue, clock, fs); in-memory state is a fake, not a port",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
+    }
+    diags
+}
+
+/// Extract `(verb, table)` from a SQL statement's leading clause.
+fn sql_verb_table(text: &str) -> Option<(String, Option<String>)> {
+    let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words = cleaned.split(' ');
+    let verb = words.next()?.to_ascii_lowercase();
+    let table = words.next().map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric() || c == '_').to_ascii_lowercase());
+    Some((verb, table))
+}
+
+/// SQL statements riding on `@sql_stmt` metadata (untruncated).
+fn sql_statements(m: &ParsedModule) -> Vec<(String, Option<kernel_ir::idl::module_ir::LineColSpan>)> {
+    m.captures
+        .get("sql_tables")
+        .into_iter()
+        .flatten()
+        .map(|h| {
+            let text = h
+                .metadata
+                .get("sql_stmt")
+                .cloned()
+                .unwrap_or_else(|| hit_text(h).to_string());
+            (text, Some(h.span))
+        })
+        .collect()
+}
+
+/// Sink-scoped namespace ownership (§5.3 Schema Table Isolation): mutations
+/// must hit `manifest.owns_tables`; reads must hit owns ∪ reads.
+fn namespace_ownership(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for (sql, span) in sql_statements(m) {
+        let Some((verb, table)) = sql_verb_table(&sql) else { continue };
+        let Some(table) = table else { continue };
+        let owned = unit.map(|u| u.owns_tables.iter().any(|t| t.to_ascii_lowercase() == table)).unwrap_or(false);
+        let readable = owned
+            || unit
+                .map(|u| u.reads_tables.iter().any(|t| t.to_ascii_lowercase() == table))
+                .unwrap_or(false);
+        let violation = match verb.as_str() {
+            "insert" | "update" | "delete" | "drop" | "alter" => !owned,
+            "select" => !readable,
+            _ => continue,
+        };
+        if !violation {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "CROSS_DOMAIN_TABLE_ACCESS".into(),
+            format!("{} on table `{}` not declared in owns_tables/reads_tables", verb, table),
+            "declare the table in manifest.owns_tables (mutations) or reads_tables (reads), or move the sink to the owning unit",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            span,
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
+    }
+    diags
+}
+
+/// SELECT without an explicit bound (LIMIT / TOP / FETCH FIRST).
+fn unbounded_queries(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for (sql, span) in sql_statements(m) {
+        let Some((verb, _)) = sql_verb_table(&sql) else { continue };
+        if verb != "select" {
+            continue;
+        }
+        let lowered = sql.to_ascii_lowercase();
+        if lowered.contains(" limit ") || lowered.contains("top ") || lowered.contains("fetch first") {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "UNBOUNDED_QUERY".into(),
+            format!("SELECT without LIMIT/TOP bound in {}", m.path.display()),
+            "bound the query (LIMIT / cursor pagination) or declare it in reads_tables with a documented ceiling",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            span,
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
+    }
+    diags
+}
+
+/// Expand-and-contract DDL: CREATE and DROP of schema objects in the same
+/// migration unit skips the compatibility window (§5.3, P4).
+fn expand_contract_ddl(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut has_create = false;
+    let mut drop_span: Option<kernel_ir::idl::module_ir::LineColSpan> = None;
+    for (sql, span) in sql_statements(m) {
+        let lowered = sql.to_ascii_lowercase();
+        if lowered.starts_with("create table") || lowered.starts_with("create index") || lowered.starts_with("create unique") {
+            has_create = true;
+        }
+        if lowered.starts_with("drop table") || lowered.starts_with("drop column") || lowered.starts_with("drop index") {
+            drop_span = drop_span.or(span);
+        }
+    }
+    if !has_create || drop_span.is_none() {
+        return Vec::new();
+    }
+    vec![emit_with_code(
+        def,
+        "EXPAND_AND_CONTRACT_DDL".into(),
+        format!("CREATE and DROP in the same migration {}", m.path.display()),
+        "split into expand (create + dual-write) and contract (drop) migrations with a release between them",
+        kernel_ir::idl::telemetry::Severity::Error,
+        &m.path,
+        drop_span,
+        m.domain.as_ref(),
+        unit.map(|u| u.id.as_str()),
+        phase,
+        None,
+        None,
+    )]
+}
+
+/// Unbounded I/O primitives in `adapters/**`: buffer-growth reads without a
+/// `take()` bound, bare channel receives, and unbounded accepts.
+fn bounded_io(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["purity"]) {
+        let text = call_text(h);
+        let receiver_chain = text
+            .split(".read_to_end")
+            .next()
+            .map(|recv| recv.contains('.') || recv.contains('('))
+            .unwrap_or(false);
+        let unbounded = if text.contains("read_to_end(") && receiver_chain && !text.contains(".take(") {
+            Some("read_to_end without a take() bound")
+        } else if text.contains(".recv()") && !text.contains("self.recv()") {
+            Some("bare channel recv() without timeout")
+        } else if text.contains(".accept()") {
+            Some("accept() without a bound")
+        } else {
+            None
+        };
+        let Some(detail) = unbounded else { continue };
+        diags.push(emit_with_code(
+            def,
+            "UNBOUNDED_IO".into(),
+            format!("{detail} in {}", m.path.display()),
+            "bound the read (take/limit), use recv_timeout, or cap the accept loop",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
+    }
+    diags
+}
+
+/// Mutating adapter entrypoints must take an explicit idempotency token or
+/// row version (§5.3 Idempotency Guard). `exports` hits carry the full
+/// declaration in `decl` metadata.
+fn idempotent_mutations(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    const MUTATING: [&str; 14] = [
+        "post_", "create_", "insert_", "update_", "upsert_", "delete_", "remove_",
+        "charge_", "pay_", "refund_", "transfer_", "submit_", "enqueue_", "dispatch_",
+    ];
+    const TOKENS: [&str; 8] = [
+        "idempoten", "version", "dedup", "request_id", "client_token", "row_version",
+        "if_match", "sequence",
+    ];
+    let mut diags = Vec::new();
+    for h in m.captures.get("exports").into_iter().flatten() {
+        let Some(decl) = h.metadata.get("decl") else { continue };
+        // `fn <name>(<params>)` — name first, params in the first parens.
+        let Some(fn_at) = decl.find("fn ") else { continue };
+        let after_fn = &decl[fn_at + 3..];
+        let name_end = after_fn
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after_fn.len());
+        let name = &after_fn[..name_end];
+        if !MUTATING.iter().any(|v| name.starts_with(v)) {
+            continue;
+        }
+        let Some(open) = decl[fn_at..].find('(') else { continue };
+        let close = decl[fn_at + open..].find(')').map(|c| fn_at + open + c).unwrap_or(decl.len());
+        let params = &decl[fn_at + open + 1..close];
+        if TOKENS.iter().any(|t| params.contains(t)) {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "NON_IDEMPOTENT_MUTATION".into(),
+            format!("mutating entrypoint `{name}` lacks an idempotency token / row version"),
+            "take an idempotency_key or row_version parameter (or document the natural key)",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            Some(name.to_string()),
+            None,
+        ));
+    }
+    diags
+}
+
+/// Raw identifiers or variable URLs as telemetry label keys (§5.3
+/// Telemetry Cardinality Guard).
+fn high_cardinality_labels(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    const HIGH_CARDINALITY_KEYS: [&str; 10] = [
+        "user_id", "request_id", "session_id", "trace_id", "span_id", "email", "ip_address",
+        "account_id", "order_id", "url",
+    ];
+    const LABEL_SINKS: [&str; 6] = ["label(", "attr(", "attribute(", "tag(", "set_label(", "record("];
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["purity"]) {
+        let text = call_text(h);
+        let lowered = text.to_ascii_lowercase();
+        let sink = LABEL_SINKS.iter().find(|s| lowered.contains(*s));
+        let key = HIGH_CARDINALITY_KEYS.iter().find(|k| lowered.contains(&format!("\"{k}\"")));
+        if sink.is_none() || key.is_none() {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "HIGH_CARDINALITY_TELEMETRY".into(),
+            format!("unhashed identifier `{}` as telemetry label key", key.unwrap_or(&"")),
+            "hash or bucket the identifier before it becomes a label key",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
+    }
+    diags
+}
+
+/// Debug / backdoor shortcuts that must not survive into production
+/// adapters (§5.3).
+fn insecure_dev_shortcuts(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    const SHORTCUTS: [&str; 8] = [
+        "debug_assert", "skip_auth", "allow_all", "dangerously_", "disable_auth",
+        "bypass_auth", "catch_unwind", "unwrap_unchecked",
+    ];
+    // Verified third-party API names that merely *contain* a shortcut token —
+    // e.g. `gix::index::State::dangerously_push_entry` (the only in-process
+    // way to append an index entry without a full rewrite). Calling them is
+    // not a backdoor; the shortcut list targets first-party code.
+    const EXTERNAL_API_EXEMPT: [&str; 1] = ["dangerously_push_entry"];
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["purity"]) {
+        let text = call_text(h);
+        if EXTERNAL_API_EXEMPT.iter().any(|api| text.contains(api)) {
+            continue;
+        }
+        let Some(hit) = SHORTCUTS.iter().find(|s| text.contains(*s)) else { continue };
+        diags.push(emit_with_code(
+            def,
+            "INSECURE_DEV_SHORTCUT".into(),
+            format!("dev shortcut `{hit}` in adapter {}", m.path.display()),
+            "remove the debug/backdoor path or gate it behind a test-only fake",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            None,
+        ));
     }
     diags
 }

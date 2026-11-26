@@ -1,20 +1,36 @@
+//! Honest in-memory fixtures for the containment ports.
+//!
+//! No filesystem, no git, no subprocesses: locks are an in-memory mutex,
+//! quarantines are recorded manifests with a restore ledger, harness and
+//! repo-map writes are captured for inspection, and the signer either allows
+//! (recording the payload) or denies deterministically. Classification uses
+//! the same pure [`classify_quarantine_reason`] as the gix adapter so fake
+//! manifests carry byte-identical reason tags.
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
 use kernel_ir::idl::audit::{QuarantineEntry, QuarantineManifest};
 use kernel_ir::idl::workspace::DomainManifest;
+
 use crate::core::quarantine::classify_quarantine_reason;
 use crate::ports::git_containment::{ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort};
+
 #[derive(Default)]
 pub struct FakeWorktreeAdapter {
     pub head_sha: String,
     pub dirty: Vec<PathBuf>,
-    pub added: Vec<PathBuf>,
     pub restored: Mutex<Vec<String>>,
+    /// In-memory lock slot: `Some(path)` while the transaction lock is held.
     pub lock: Mutex<Option<PathBuf>>,
+    /// Recorded quarantine manifests (restore source of truth).
     pub quarantine: Mutex<Vec<QuarantineManifest>>,
+    /// Harness updates captured by `sync_harnesses_batch`.
     pub harness_writes: Mutex<Vec<(PathBuf, String)>>,
+    /// Last REPO_MAP.md content written by `write_repo_map_atomic`.
     pub repo_map: Mutex<Option<String>>,
 }
+
 impl WorktreePort for FakeWorktreeAdapter {
     fn acquire_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
         let mut lock = self
@@ -27,6 +43,7 @@ impl WorktreePort for FakeWorktreeAdapter {
         *lock = Some(lock_path.to_path_buf());
         Ok(())
     }
+
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
         let mut lock = self
             .lock
@@ -37,15 +54,25 @@ impl WorktreePort for FakeWorktreeAdapter {
         }
         Ok(())
     }
+
     fn head_sha(&self, _root: &Path) -> Result<String, ContainmentFault> {
         Ok(self.head_sha.clone())
     }
+
     fn dirty_state(&self, _root: &Path) -> Result<DirtyState, ContainmentFault> {
-        Ok(DirtyState { dirty: self.dirty.clone(), added: self.added.clone() })
+        Ok(DirtyState { dirty: self.dirty.clone(), added: Vec::new() })
     }
+
+    fn dirty_files(&self, _root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
+        Ok(self.dirty.clone())
+    }
+
     fn is_clean(&self, _root: &Path) -> Result<bool, ContainmentFault> {
         Ok(self.dirty.is_empty())
     }
+
+    /// Deterministic blake3 over the anchor sha and the dirty set — no
+    /// filesystem access.
     fn hash_diff(&self, _root: &Path, anchor_sha: &str) -> Result<[u8; 32], ContainmentFault> {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"fake-hash-diff-v1\n");
@@ -57,6 +84,7 @@ impl WorktreePort for FakeWorktreeAdapter {
         }
         Ok(*hasher.finalize().as_bytes())
     }
+
     fn move_to_quarantine(
         &self,
         _root: &Path,
@@ -96,6 +124,7 @@ impl WorktreePort for FakeWorktreeAdapter {
         quarantine.push(manifest.clone());
         Ok(manifest)
     }
+
     fn restore_from_quarantine(
         &self,
         _root: &Path,
@@ -122,6 +151,7 @@ impl WorktreePort for FakeWorktreeAdapter {
         }
         Ok(manifest)
     }
+
     fn checkout_restore(
         &self,
         _root: &Path,
@@ -135,6 +165,17 @@ impl WorktreePort for FakeWorktreeAdapter {
         restored.push(format!("{anchor_sha}:{}", unit_root.display()));
         Ok(())
     }
+
+    fn read_head_blob(&self, _root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
+        // Fake oracle: empty HEAD blob (tests inject parity via dirty lists).
+        let _ = path;
+        Ok(Vec::new())
+    }
+
+    fn diff_names(&self, _root: &Path, _base_ref: &str) -> Result<Vec<String>, ContainmentFault> {
+        Ok(Vec::new())
+    }
+
     fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
         let mut writes = self
             .harness_writes
@@ -145,6 +186,7 @@ impl WorktreePort for FakeWorktreeAdapter {
         }
         Ok(())
     }
+
     fn write_repo_map_atomic(&self, _path: &Path, content: &str) -> Result<(), ContainmentFault> {
         let mut repo_map = self
             .repo_map
@@ -154,12 +196,15 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(())
     }
 }
+
 #[derive(Default)]
 pub struct FakeSignerAdapter {
     pub allow_signature: bool,
     pub written: Mutex<Vec<DomainManifest>>,
+    /// Payloads passed to `verify_signature` (audit of what was checked).
     pub verified_payloads: Mutex<Vec<Vec<u8>>>,
 }
+
 impl SignerVerifyPort for FakeSignerAdapter {
     fn verify_signature(
         &self,
@@ -181,6 +226,7 @@ impl SignerVerifyPort for FakeSignerAdapter {
             ))
         }
     }
+
     fn write_manifest_atomic(
         &self,
         _manifest_path: &Path,
@@ -193,6 +239,7 @@ impl SignerVerifyPort for FakeSignerAdapter {
         written.push(manifest.clone());
         Ok(())
     }
+
     fn write_manifests_batch(
         &self,
         updates: &[(PathBuf, DomainManifest)],

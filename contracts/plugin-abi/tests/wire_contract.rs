@@ -1,4 +1,9 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: wire family roundtrips in one suite; split by payload family at P4 approved_by: p3-boot-slice
+//! Behavioral contract suite for `plugin-abi` wire + hook surfaces.
+//!
+//! P3 gate: real serde roundtrips of the JSON-RPC 2.0 stdio payload families
+//! and the hook data types — no fakes, no mocks, no `adapters/fakes/*`.
+
+// lasagna-ignore: ctx-bpe/token-budget (reason: wire family roundtrips in one suite; split by payload family at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use kernel_ir::idl::lifecycle::{CapabilitySpec, PhaseId};
@@ -109,6 +114,7 @@ fn parsed_module() -> kernel_ir::idl::module_ir::ParsedModule {
         raw_imports: vec![],
         pragmas: vec![],
         captures: BTreeMap::new(),
+        cache_key: [0u8; 32],
     }
 }
 #[test]

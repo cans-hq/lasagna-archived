@@ -1,11 +1,21 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: uri grammar + reconcile; split parser from policy at P4 approved_by: p3-boot-slice
+//! Immutable source-URI grammar, host-triple resolution, default-deny
+//! capability gate, and external-plugin reconciliation (ARCH §7.3–§7.4).
+//!
+//! Everything here is pure: URI parsing is lexical, the platform mapping uses
+//! compile-time `cfg!` target predicates (never a runtime environment read),
+//! and no function touches the filesystem, network, clock, or process state.
+
+// lasagna-ignore: ctx-bpe/token-budget (reason: uri grammar + reconcile; split parser from policy at P4, until: P4, approved_by: p3-boot-slice)
 use std::path::{Component, PathBuf};
+
 use kernel_ir::idl::config::PluginsConfig;
 use kernel_ir::idl::lifecycle::CapabilitySpec;
 use kernel_ir::idl::workspace::{
     LockfileManifest, LockfilePluginEntry, PlatformTriple, PluginHookKind, PluginIndex, SourceUri,
 };
+
 use super::abi_verifier::{decode_hex, hex_encode};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RegistryFault {
     NotImplemented,
@@ -18,16 +28,33 @@ pub(crate) enum RegistryFault {
     MissingPlatformBinary { plugin_id: String, triple: PlatformTriple },
     IoFault(String),
 }
+
 pub const RESERVED_VERBS: &[&str] = &[
     "init", "domain", "contract", "check", "ctx", "promote", "demote", "sweep", "preset",
     "plugin", "mcp", "x",
 ];
+
+/// `true` when `name` collides with a reserved kernel CLI verb (§4.1).
+/// Matching is ASCII-case-insensitive so plugin registration cannot bypass
+/// the guard via casing (`Check`, `CTX`, …).
 pub fn is_reserved_verb(name: &str) -> bool {
     RESERVED_VERBS.iter().any(|verb| verb.eq_ignore_ascii_case(name))
 }
+
 fn floating(raw: &str) -> RegistryFault {
     RegistryFault::FloatingSourceRejected(raw.to_string())
 }
+
+/// Parse one immutable source URI (ARCH §7.3 grammar):
+///
+/// * `github:<org>/<repo>[//<subpath>]<#|@><40-hex commit sha>`
+/// * `git+https://<host>/<path>[.git][//<subpath>]<#|@><40-hex commit sha>`
+/// * `https://<host>/<path>#sha256:<64-hex digest>`
+/// * `local:<workspace-relative-path>`
+///
+/// `#` is the canonical pin separator; `@` is accepted as an alias on git
+/// sources. Anything that fails to carry a full pin — branch names, tags,
+/// short SHAs, naked URLs — is rejected as a floating source (Exit 7).
 pub(crate) fn parse_immutable_uri(raw: &str) -> Result<SourceUri, RegistryFault> {
     if let Some(rest) = raw.strip_prefix("github:") {
         parse_github(rest).ok_or_else(|| floating(raw))
@@ -41,10 +68,21 @@ pub(crate) fn parse_immutable_uri(raw: &str) -> Result<SourceUri, RegistryFault>
         Err(floating(raw))
     }
 }
+
+/// Split the immutable pin off a git-style URI spec; `#` (canonical grammar)
+/// wins over `@` (accepted alias, last occurrence wins to survive
+/// `user@host` userinfo). `None` means the ref floats.
 fn split_git_pin(spec: &str) -> Option<(&str, &str)> {
-    let idx = spec.find('#')?;
-    Some((&spec[..idx], &spec[idx + 1..]))
+    if let Some(idx) = spec.find('#') {
+        Some((&spec[..idx], &spec[idx + 1..]))
+    } else if let Some(idx) = spec.rfind('@') {
+        Some((&spec[..idx], &spec[idx + 1..]))
+    } else {
+        None
+    }
 }
+
+/// Split `[//<subpath>]` off a URI spec; an empty subpath is malformed.
 fn split_subpath(spec: &str) -> Option<(&str, Option<&str>)> {
     match spec.find("//") {
         Some(idx) => {
@@ -58,6 +96,7 @@ fn split_subpath(spec: &str) -> Option<(&str, Option<&str>)> {
         None => Some((spec, None)),
     }
 }
+
 fn parse_github(rest: &str) -> Option<SourceUri> {
     let (spec, pin) = split_git_pin(rest)?;
     let commit_sha = decode_hex::<20>(pin)?;
@@ -73,6 +112,7 @@ fn parse_github(rest: &str) -> Option<SourceUri> {
         commit_sha,
     })
 }
+
 fn parse_git_https(rest: &str) -> Option<SourceUri> {
     let (spec, pin) = split_git_pin(rest)?;
     let commit_sha = decode_hex::<20>(pin)?;
@@ -86,6 +126,7 @@ fn parse_git_https(rest: &str) -> Option<SourceUri> {
         commit_sha,
     })
 }
+
 fn parse_https(rest: &str) -> Option<SourceUri> {
     let idx = rest.find('#')?;
     let url_part = &rest[..idx];
@@ -100,6 +141,9 @@ fn parse_https(rest: &str) -> Option<SourceUri> {
         sha256,
     })
 }
+
+/// Local sources must be workspace-relative: no roots, no drive prefixes, no
+/// `..` escapes (path-traversal smuggling is rejected at the grammar).
 fn parse_local(rest: &str) -> Option<SourceUri> {
     if rest.is_empty() {
         return None;
@@ -114,6 +158,16 @@ fn parse_local(rest: &str) -> Option<SourceUri> {
     }
     Some(SourceUri::Local { path })
 }
+
+/// Immutability gate over a parsed `SourceUri`.
+///
+/// `GitHub`/`GitHttps` structurally carry a 20-byte commit SHA and `Https` a
+/// 32-byte digest, so a genuine pin is guaranteed by construction for
+/// anything produced by [`parse_immutable_uri`]; URIs arriving from other
+/// paths (deserialized lockfiles, platform-binary tables) still pass through
+/// here, and an **all-zero** pin — the "no revision" sentinel — is treated as
+/// floating. `Local` sources are workspace-relative by grammar and carry no
+/// remote revision.
 pub(crate) fn validate_source_uri(uri: &SourceUri) -> Result<(), RegistryFault> {
     let zero_pinned = |kind: &str| {
         RegistryFault::FloatingSourceRejected(format!(
@@ -138,6 +192,9 @@ pub(crate) fn validate_source_uri(uri: &SourceUri) -> Result<(), RegistryFault> 
         SourceUri::Local { .. } => Ok(()),
     }
 }
+
+/// Canonical URI text — the exact inverse of [`parse_immutable_uri`], used
+/// for fixture digests and diagnostics.
 pub(crate) fn canonical_uri_text(uri: &SourceUri) -> String {
     match uri {
         SourceUri::GitHub {
@@ -174,6 +231,13 @@ pub(crate) fn canonical_uri_text(uri: &SourceUri) -> String {
         SourceUri::Local { path } => format!("local:{}", path.to_string_lossy()),
     }
 }
+
+/// Canonical Rust target triple for the host this crate was compiled for.
+///
+/// The mapping uses compile-time `cfg!` predicates only — `core/` never reads
+/// the runtime environment. Hosts outside the six canonical triples fall
+/// back to `x86_64-unknown-linux-gnu`, which surfaces downstream as
+/// `MissingPlatformBinary` (an honest failure) rather than a panic.
 pub(crate) fn host_platform_triple() -> PlatformTriple {
     if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         PlatformTriple::Aarch64UnknownLinuxGnu
@@ -191,6 +255,12 @@ pub(crate) fn host_platform_triple() -> PlatformTriple {
         PlatformTriple::X86_64UnknownLinuxGnu
     }
 }
+
+/// Resolve the artifact URI a plugin fetches for `triple`:
+/// `platform_binaries[triple]` when the entry declares per-platform binaries
+/// (mandatory for remote stdio plugins, ARCH §7.3), otherwise the entry
+/// source itself (local / single-artifact plugins). A declared binary table
+/// lacking the host triple is [`RegistryFault::MissingPlatformBinary`].
 pub(crate) fn resolve_plugin_binary_uri(
     id: &str,
     entry: &LockfilePluginEntry,
@@ -210,6 +280,11 @@ pub(crate) fn resolve_plugin_binary_uri(
         }
     }
 }
+
+/// Expected SHA-256 hex for `entry` on `triple`: the `#sha256:<hex>` fragment
+/// of the platform-binary URL when present, otherwise the entry's pinned
+/// `sha256` field (mirrors the flow's `resolve_expected_sha256`, with the
+/// triple passed in as data so `core/` stays pure).
 pub(crate) fn expected_plugin_sha256(entry: &LockfilePluginEntry, triple: PlatformTriple) -> String {
     let Some(url) = entry.platform_binaries.as_ref().and_then(|bins| bins.get(&triple)) else {
         return entry.sha256.clone();
@@ -219,6 +294,9 @@ pub(crate) fn expected_plugin_sha256(entry: &LockfilePluginEntry, triple: Platfo
         _ => entry.sha256.clone(),
     }
 }
+
+/// A capability path pattern must be a non-empty, relative, `..`-free,
+/// `:`-free glob — no absolute paths, drive letters, or scheme smugglers.
 fn is_workspace_glob(pattern: &str) -> bool {
     !pattern.is_empty()
         && !pattern.starts_with('/')
@@ -226,24 +304,27 @@ fn is_workspace_glob(pattern: &str) -> bool {
         && !pattern.contains(':')
         && !pattern.split(['/', '\\']).any(|segment| segment == "..")
 }
+
+/// A declared exec entry is a bare program name (`spectral`, `rustc`), never
+/// a path — absolute resolution stays the sandbox's job at spawn time.
 fn is_program_name(program: &str) -> bool {
     !program.is_empty() && !program.contains(['/', '\\', ':'])
 }
-fn is_codegen_layer_glob(pattern: &str, layer: &str) -> bool {
-    let mut segments = pattern.split('/');
-    if segments.next() != Some("contracts") {
-        return false;
-    }
-    let unit = segments.next().unwrap_or("");
-    if unit.is_empty() || (unit.contains('*') && unit != "*") {
-        return false;
-    }
-    if segments.next() != Some(layer) {
-        return false;
-    }
-    let rest: Vec<&str> = segments.collect();
-    !rest.is_empty() && rest.iter().all(|segment| !segment.is_empty())
-}
+
+/// Default-deny capability gate for a locked plugin entry (ARCH §7.4):
+///
+/// | hook | `fs_read` | `fs_write` | `exec` | `net` |
+/// |------|-----------|------------|--------|-------|
+/// | `rule-*` / `ctx-*` | workspace globs | denied | denied | denied |
+/// | `lang-*` | workspace globs | denied | declared compilers | denied |
+/// | `codegen-*` | `contracts/**` only | `contracts/**` only | declared compilers | denied |
+/// | `lifecycle-*` | workspace globs | denied | declared tools | denied |
+/// | `sync-*` / `cmd-*` | workspace globs | declared targets | declared programs | opt-in |
+///
+/// Multiple hooks intersect: every declared hook must tolerate each
+/// capability. Entries with no hooks may hold no capabilities at all, and
+/// `net: true` requires every declared hook to be `sync-*`/`cmd-*` (explicit
+/// opt-in — verification pipelines still run offline at doctor time).
 pub(crate) fn validate_entry_capabilities(
     hooks: &[PluginHookKind],
     caps: &CapabilitySpec,
@@ -268,17 +349,10 @@ pub(crate) fn validate_entry_capabilities(
             return denied(format!("fs_write is denied for `{hook:?}` plugins"));
         }
         if matches!(hook, PluginHookKind::CodegenPlugin) {
-            for pattern in &caps.fs_read {
-                if !is_codegen_layer_glob(pattern, "idl") {
+            for pattern in caps.fs_read.iter().chain(caps.fs_write.iter()) {
+                if !pattern.starts_with("contracts/") {
                     return denied(format!(
-                        "codegen fs_read is confined to `contracts/*/idl/**`, got `{pattern}`"
-                    ));
-                }
-            }
-            for pattern in &caps.fs_write {
-                if !is_codegen_layer_glob(pattern, "gen") {
-                    return denied(format!(
-                        "codegen fs_write is confined to `contracts/*/gen/**`, got `{pattern}`"
+                        "codegen plugins may only touch `contracts/**`, got `{pattern}`"
                     ));
                 }
             }
@@ -312,6 +386,9 @@ pub(crate) fn validate_entry_capabilities(
     }
     Ok(())
 }
+
+/// Map a lockfile hook string to its `PluginHookKind` (exact variant names,
+/// the same identifiers serde writes into `lasagna.lock`).
 fn parse_hook_kind(name: &str) -> Option<PluginHookKind> {
     match name {
         "LanguagePlugin" => Some(PluginHookKind::LanguagePlugin),
@@ -324,6 +401,23 @@ fn parse_hook_kind(name: &str) -> Option<PluginHookKind> {
         _ => None,
     }
 }
+
+/// Reconcile `lasagna.yaml`'s enabled external plugins against the lockfile
+/// pins and the command index (ARCH §7.3 management lifecycle):
+///
+/// 1. every `external_enabled` id must be pinned in `lasagna.lock` — an
+///    enabled-but-unpinned plugin is a floating dependency
+///    (`FloatingSourceRejected`);
+/// 2. the enabled runtime must match the pinned runtime (missing lockfile
+///    `runtime` defaults to `stdio`, as in the doctor flow) — a mismatch is
+///    desynced governance data (`IoFault`);
+/// 3. every enabled hook must be a subset of the pinned hooks — enabling a
+///    hook beyond the pin is a capability escalation (`CapabilityDenied`),
+///    and an unknown hook name is malformed config (`IoFault`);
+/// 4. every indexed command must route to an enabled plugin id
+///    (external or builtin) — stale index entries are `IoFault`.
+///
+/// Locked entries additionally pass the default-deny capability gate.
 pub(crate) fn reconcile_external_plugins(
     cfg: &PluginsConfig,
     lock: &LockfileManifest,

@@ -167,6 +167,7 @@ fn parsed_module(path: &str) -> ParsedModule {
         )]
         .into_iter()
         .collect(),
+        cache_key: [0u8; 32],
     }
 }
 #[test]

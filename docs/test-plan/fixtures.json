@@ -1,52 +1,169 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "hulls": {
-    "p1_empty_contract": {
-      "preset": "sdd-5",
-      "units": [
-        { "id": "billing", "kind": "domain", "phase": "P1", "language": "rust" },
-        { "id": "billing", "kind": "contract", "phase": "P1", "language": "rust" }
-      ],
-      "files": [
-        { "path": "contracts/billing/idl/orders.rs", "content": "pub struct OrderId(pub String);\npub trait BillingPort { fn charge(&self, id: &OrderId) -> Result<(), ()>; }" }
-      ]
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "hulls": {
+  "p1_empty_contract": {
+   "preset": "sdd-5",
+   "units": [
+    {
+     "id": "billing",
+     "kind": "domain",
+     "phase": "P1",
+     "language": "rust"
     },
-    "p2_flow_stubbed": {
-      "preset": "sdd-5",
-      "units": [
-        { "id": "billing", "kind": "domain", "phase": "P2", "language": "rust" }
-      ],
-      "files": [
-        { "path": "domains/billing/flow/submit.rs", "content": "pub fn exec(port: &dyn crate::ports::Port) -> Result<(), ()> { port.ping() }" },
-        { "path": "domains/billing/ports/mod.rs", "content": "pub trait Port { fn ping(&self) -> Result<(), ()>; }" },
-        { "path": "domains/billing/core/calc.rs", "content": "pub fn calc_fee() -> u64 { todo!(\"calc_fee\") }" },
-        { "path": "domains/billing/adapters/live.rs", "content": "pub fn call_api() -> Result<(), ()> { todo!(\"call_api\") }" },
-        { "path": "domains/billing/adapters/fakes/fake.rs", "content": "pub fn call_fake() -> Result<(), ()> { todo!(\"call_fake\") }" }
-      ]
-    },
-    "p3_full_domain": {
-      "preset": "sdd-5",
-      "units": [
-        { "id": "billing", "kind": "domain", "phase": "P3", "language": "rust", "owns_tables": ["billing_ledger"] }
-      ],
-      "files": [
-        { "path": "domains/billing/AGENT.md", "content": "# AGENT\n## Negative Invariants\n- NEVER import sibling domains." },
-        { "path": "domains/billing/flow/charge.rs", "content": "pub fn run(port: &dyn crate::ports::DbPort) -> Result<(), ()> { port.write_entry() }" },
-        { "path": "domains/billing/core/rates.rs", "content": "pub fn calculate(rate: u32, base: u32) -> u32 { rate * base }" },
-        { "path": "domains/billing/ports/db.rs", "content": "pub trait DbPort { fn write_entry(&self) -> Result<(), ()>; }" },
-        { "path": "domains/billing/adapters/pg.rs", "content": "pub struct PgAdapter;\nimpl crate::ports::db::DbPort for PgAdapter { fn write_entry(&self) -> Result<(), ()> { Ok(()) } }" },
-        { "path": "domains/billing/adapters/fakes/fake_pg.rs", "content": "pub struct FakePg;\nimpl crate::ports::db::DbPort for FakePg { fn write_entry(&self) -> Result<(), ()> { Ok(()) } }" }
-      ]
-    },
-    "polyglot_workspace": {
-      "preset": "sdd-5",
-      "units": [
-        { "id": "orders_rs", "kind": "domain", "phase": "P3", "language": "rust" },
-        { "id": "gateway_ts", "kind": "domain", "phase": "P3", "language": "typescript" },
-        { "id": "auth_go", "kind": "domain", "phase": "P3", "language": "go" },
-        { "id": "worker_py", "kind": "domain", "phase": "P3", "language": "python" }
-      ],
-      "files": []
+    {
+     "id": "billing",
+     "kind": "contract",
+     "phase": "P1",
+     "language": "rust"
     }
+   ],
+   "files": [
+    {
+     "path": "contracts/billing/idl/orders.rs",
+     "content": "pub struct OrderId(pub String);\npub trait BillingPort { fn charge(&self, id: &OrderId) -> Result<(), ()>; }"
+    }
+   ]
+  },
+  "p2_flow_stubbed": {
+   "preset": "sdd-5",
+   "units": [
+    {
+     "id": "billing",
+     "kind": "domain",
+     "phase": "P2",
+     "language": "rust"
+    }
+   ],
+   "files": [
+    {
+     "path": "domains/billing/flow/submit.rs",
+     "content": "pub fn exec(port: &dyn crate::ports::Port) -> Result<(), ()> { port.ping() }"
+    },
+    {
+     "path": "domains/billing/ports/mod.rs",
+     "content": "pub trait Port { fn ping(&self) -> Result<(), ()>; }"
+    },
+    {
+     "path": "domains/billing/core/calc.rs",
+     "content": "pub fn calc_fee() -> u64 { todo!(\"calc_fee\") }"
+    },
+    {
+     "path": "domains/billing/adapters/live.rs",
+     "content": "pub fn call_api() -> Result<(), ()> { todo!(\"call_api\") }"
+    },
+    {
+     "path": "domains/billing/adapters/fakes/fake.rs",
+     "content": "pub fn call_fake() -> Result<(), ()> { todo!(\"call_fake\") }"
+    }
+   ]
+  },
+  "p3_full_domain": {
+   "preset": "sdd-5",
+   "units": [
+    {
+     "id": "billing",
+     "kind": "domain",
+     "phase": "P3",
+     "language": "rust",
+     "owns_tables": [
+      "billing_ledger"
+     ]
+    }
+   ],
+   "files": [
+    {
+     "path": "domains/billing/AGENT.md",
+     "content": "# AGENT\n## Negative Invariants\n- NEVER import sibling domains."
+    },
+    {
+     "path": "domains/billing/flow/charge.rs",
+     "content": "pub fn run(port: &dyn crate::ports::DbPort) -> Result<(), ()> { port.write_entry() }"
+    },
+    {
+     "path": "domains/billing/core/rates.rs",
+     "content": "pub fn calculate(rate: u32, base: u32) -> u32 { rate * base }"
+    },
+    {
+     "path": "domains/billing/ports/db.rs",
+     "content": "pub trait DbPort { fn write_entry(&self) -> Result<(), ()>; }"
+    },
+    {
+     "path": "domains/billing/adapters/pg.rs",
+     "content": "pub struct PgAdapter;\nimpl crate::ports::db::DbPort for PgAdapter { fn write_entry(&self) -> Result<(), ()> { Ok(()) } }"
+    },
+    {
+     "path": "domains/billing/adapters/fakes/fake_pg.rs",
+     "content": "pub struct FakePg;\nimpl crate::ports::db::DbPort for FakePg { fn write_entry(&self) -> Result<(), ()> { Ok(()) } }"
+    }
+   ]
+  },
+  "polyglot_workspace": {
+   "preset": "sdd-5",
+   "units": [
+    {
+     "id": "orders_rs",
+     "kind": "domain",
+     "phase": "P3",
+     "language": "rust"
+    },
+    {
+     "id": "gateway_ts",
+     "kind": "domain",
+     "phase": "P3",
+     "language": "typescript"
+    },
+    {
+     "id": "auth_go",
+     "kind": "domain",
+     "phase": "P3",
+     "language": "go"
+    },
+    {
+     "id": "worker_py",
+     "kind": "domain",
+     "phase": "P3",
+     "language": "python"
+    }
+   ],
+   "files": []
+  },
+  "p4_shipped": {
+   "preset": "sdd-5",
+   "units": [
+    {
+     "id": "billing",
+     "kind": "domain",
+     "phase": "P4",
+     "language": "rust",
+     "owns_tables": [
+      "billing_ledger"
+     ]
+    }
+   ],
+   "files": [
+    {
+     "path": "domains/billing/flow/submit.rs",
+     "content": "pub fn exec(port: &dyn Port) -> Result<(), ()> { port.ping() }"
+    },
+    {
+     "path": "domains/billing/ports/mod.rs",
+     "content": "pub trait Port { fn ping(&self) -> Result<(), ()>; }"
+    },
+    {
+     "path": "domains/billing/core/calc.rs",
+     "content": "pub fn fee(base: u64) -> u64 { base + 1 }"
+    },
+    {
+     "path": "domains/billing/adapters/live.rs",
+     "content": "pub fn call_api() -> Result<(), ()> { Ok(()) }"
+    }
+   ]
+  },
+  "self_host_repo": {
+   "preset": "sdd-5",
+   "units": [],
+   "files": [],
+   "note": "the lasagna repository itself (e2e tier runs the compiled binary against the real repo)"
   }
+ }
 }

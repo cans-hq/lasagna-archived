@@ -68,6 +68,7 @@ impl CstPoolPort for FakeCstPool {
         _snap: &WorkspaceSnapshot,
         _grammars: &[LanguageGrammar],
         _cache: Option<&dyn ModuleCacheHook>,
+        _baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
         Ok((self.modules.clone(), None))
     }

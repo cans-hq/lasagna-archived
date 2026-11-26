@@ -1,11 +1,50 @@
-(function_definition name: (identifier) @export_sym)
-(import_from_statement module_name: (dotted_name) @raw_import)
-(raise_statement (call function: (identifier) @stub_macro (#eq? @stub_macro "NotImplementedError")))
-(string) @sql_table
-(function_definition name: (identifier) @test_fn (#match? @test_fn "^test_"))
-(attribute) @purity_call
-(binary_operator operator: ["+" "-" "*" "/" "%"]) @flow_math
-(for_statement body: (block) @loop_io)
-(type) @lossy_primitive
-(except_clause (block (pass_statement))) @silent_slop
-(identifier) @banned_stem
+; LASAGNA canonical query sections (ARCH §7.2/§8.4) — Python grammar.
+
+; @lasagna-query exports
+(function_definition name: (identifier) @exports body: (block) @body) @decl
+(class_definition name: (identifier) @exports) @decl
+(assignment left: (identifier) @exports) @decl
+
+; @lasagna-query imports
+(import_statement) @imports
+(import_from_statement) @imports
+
+; @lasagna-query stubs
+(call function: (identifier) @stub_id (#any-of? @stub_id "NotImplementedError" "todo")) @stubs
+(raise_statement (call function: (identifier) @stub_id (#eq? @stub_id "NotImplementedError"))) @stubs
+
+; @lasagna-query sql_tables
+((string) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
+
+; @lasagna-query tests
+(function_definition name: (identifier) @tests_fn (#match? @tests_fn "^(test_|Test)")) @tests
+(decorated_definition (decorator (identifier) @tests_dec (#match? @tests_dec "^pytest"))) @tests
+(decorated_definition (decorator (call function: (identifier) @tests_dec (#match? @tests_dec "^pytest")))) @tests
+
+; @lasagna-query purity
+((call) @purity) @purity_call
+
+; @lasagna-query flow_math
+(binary_operator) @flow_math
+
+; @lasagna-query loop_io
+(for_statement body: (block (expression_statement (call function: (attribute object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+(while_statement body: (block (expression_statement (call function: (attribute object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+
+
+; @lasagna-query primitives
+(typed_parameter (identifier) @field type: (type) @type) @primitives
+(function_definition parameters: (parameters (typed_parameter (identifier) @field type: (type) @type))) @primitives
+
+; @lasagna-query slop
+(return_statement (string)) @slop
+(return_statement (none)) @slop
+(return_statement (integer)) @slop
+(pass_statement) @slop
+(function_definition name: (identifier) @fn parameters: (parameters) @params body: (block (expression_statement (call arguments: (argument_list) @args) @call))) @slop
+
+
+; @lasagna-query stems
+(function_definition name: (identifier) @stems)
+(class_definition name: (identifier) @stems)
+(assignment left: (identifier) @stems)

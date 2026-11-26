@@ -54,7 +54,7 @@ fn quarantine(min_upstream: Option<&str>, allow_fake_fallback: bool) -> Quaranti
     }
 }
 fn rank_of(id: &PhaseId) -> u32 {
-    id.0.strip_prefix('P').and_then(|digits| digits.parse().ok()).unwrap_or(0)
+    u32::from(id.rank_or_zero())
 }
 fn canonical_phase(id: &str, rank: u32, next: &str) -> PhaseSpec {
     let escalate_schema_changed = vec![ApprovalEscalationTrigger::SchemaChanged];

@@ -1,7 +1,8 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: report planning; split report/baseline/pagination at P4 approved_by: p3-boot-slice
+// lasagna-ignore: ctx-bpe/token-budget (reason: report planning; split report/baseline/pagination at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::{PhaseId, WriteAccess};
+use kernel_ir::idl::module_ir::hex_encode;
 use kernel_ir::idl::reports::{CheckReport, CheckUnitDetail, DiagnosticCluster};
 use kernel_ir::idl::telemetry::{
     AgentAction, AgentActionKind, CheckOptions, Diagnostic, DiagnosticPage, FooterStatus,
@@ -100,11 +101,9 @@ fn ast_hash_matches(
     diag_file: &Path,
     module_hashes: &BTreeMap<PathBuf, String>,
 ) -> bool {
-    if entry.normalized_ast_hash.is_empty() {
-        return true;
-    }
+    let entry_hash_empty = entry.normalized_ast_hash.is_empty();
     match module_hashes.get(diag_file) {
-        Some(current) => *current == entry.normalized_ast_hash,
+        Some(current) => entry_hash_empty || *current == entry.normalized_ast_hash,
         None => true,
     }
 }
@@ -209,15 +208,6 @@ fn write_access_str(access: WriteAccess) -> &'static str {
         WriteAccess::Locked => "locked",
         WriteAccess::Forbidden => "forbidden",
     }
-}
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 fn paginate_action(next_page: u32) -> AgentAction {
     AgentAction {

@@ -3,8 +3,8 @@
 > **Zero-Context Rule:** `lasagna-cli` eats its own dogfood. Follow L0–L6 rules literally. Zero direct imports between `domains/*` or between `plugins/*`.
 
 <!-- lasagna:begin -->
-- **Active Phase:** `P3` (Behavioral Build). `contracts/*`, `apps/cli`, `domains/{containment,pipeline,plugin-registry}`, `platform/{cache,telemetry}`, `plugins/{ctx-bpe,lang-rust,lifecycle-sdd,rule-dag-purity,rule-topology}` at `P3` (complete `flow/`, `core/`, `ports/`, `adapters/`; zero stubs); `apps/mcp-server`, `domains/sandbox`, `plugins/{cmd-scaffolder,codegen-idl,lang-go,lang-python,lang-typescript,sync-harnesses}` at `P2` (complete `flow/` only; typed signatures + loud `todo!()`/`NotImplemented` stubs across all non-`flow/` executable layers); `frontend/*`, `infra/*` remain `P0`.
-- **Writable in P3:** `{unit_root}/**` and `apps/**` Writable; `contracts/{unit}/**` Writable (per `lifecycle.phase_overrides.P3.write_rules`).
+- **Active Phase:** `P3` (23 unit(s) at the top phase).
+- **Phase Posture:** `P0:2 P2:8 P3:13`.
 - **DAG Law:** `domains/*` and `plugins/*` bind ONLY via `contracts/kernel-ir` and `contracts/plugin-abi`.
 - **Resource Profile:** Default `LASAGNA_RES=min` (`just check`, `just build`).
 <!-- lasagna:end -->

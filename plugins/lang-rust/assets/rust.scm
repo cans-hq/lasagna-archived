@@ -1,11 +1,73 @@
-(function_item (visibility_modifier) name: (identifier) @export_sym)
-(use_declaration argument: (_) @raw_import)
-(macro_invocation macro: (identifier) @stub_macro (#match? @stub_macro "^(todo|unimplemented)$"))
-(string_literal) @sql_table
-(attribute_item (attribute (identifier) @test_attr (#match? @test_attr "^test$")))
-(unsafe_block) @banned_unsafe
-(binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math
-(for_expression body: (block) @loop_io)
-(primitive_type) @lossy_primitive
-(match_arm pattern: (match_pattern) value: (unit_expression)) @silent_slop
-(identifier) @banned_stem
+; LASAGNA canonical query sections (ARCH §7.2/§8.4).
+; One block per canonical key; exactly one canonical capture per pattern.
+; Extra named captures become AstCaptureHit metadata.
+
+; @lasagna-query exports
+(function_item name: (identifier) @exports body: (block) @body) @decl
+(struct_item name: (type_identifier) @exports) @decl
+(enum_item name: (type_identifier) @exports) @decl
+(trait_item name: (type_identifier) @exports) @decl
+(const_item name: (identifier) @exports) @decl
+(type_item name: (type_identifier) @exports) @decl
+(macro_definition name: (identifier) @exports) @decl
+
+; @lasagna-query imports
+(use_declaration) @imports
+
+; @lasagna-query stubs
+(macro_invocation macro: (identifier) @stub_id (#eq? @stub_id "todo")) @stubs
+(macro_invocation macro: (identifier) @stub_id (#eq? @stub_id "unimplemented")) @stubs
+(call_expression
+  function: (identifier) @stub_id (#eq? @stub_id "Err")
+  arguments: (arguments (field_expression field: (field_identifier) @stub_field (#eq? @stub_field "NotImplemented")))) @stubs
+
+; @lasagna-query sql_tables (full statement text rides in @sql_stmt metadata)
+((string_content) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
+
+; @lasagna-query tests
+(attribute_item (attribute (identifier) @tests_attr (#eq? @tests_attr "test"))) @tests
+(attribute_item
+  (attribute
+    (identifier) @tests_attr (#eq? @tests_attr "cfg")
+    (token_tree) @tests_cfg (#match? @tests_cfg "test"))) @tests
+(mod_item name: (identifier) @tests_mod (#eq? @tests_mod "tests")) @tests
+
+; @lasagna-query purity
+((call_expression) @purity) @purity_call
+(static_item (mutable_specifier)) @purity
+(attribute_item (attribute (identifier) @purity_cfg_id (#eq? @purity_cfg_id "cfg") (token_tree) @purity_cfg)) @purity
+
+; @lasagna-query flow_math
+(binary_expression operator: "+" @flow_math)
+(binary_expression operator: "-" @flow_math)
+(binary_expression operator: "*" @flow_math)
+(binary_expression operator: "/" @flow_math)
+(binary_expression operator: "%" @flow_math)
+
+; @lasagna-query loop_io
+(for_expression body: (block (expression_statement (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
+(while_expression body: (block (expression_statement (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
+(for_expression body: (block (expression_statement (call_expression function: (field_expression value: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports")))))))
+(while_expression body: (block (expression_statement (call_expression function: (field_expression value: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports")))))))
+(loop_expression body: (block (expression_statement (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
+(for_expression body: (block (assignment_expression right: (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
+(while_expression body: (block (assignment_expression right: (call_expression function: (field_expression value: (identifier) @loop_recv (#eq? @loop_recv "ports"))))))
+
+; @lasagna-query primitives
+(field_declaration name: (field_identifier) @field type: (type_identifier) @type) @primitives
+(function_item parameters: (parameters (parameter pattern: (identifier) @field type: (type_identifier) @type))) @primitives
+
+; @lasagna-query slop
+(return_expression [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)]) @slop
+(function_item name: (identifier) @fn parameters: (parameters) @params body: (block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
+
+
+; @lasagna-query stems
+(function_item name: (identifier) @stems)
+(struct_item name: (type_identifier) @stems)
+(enum_item name: (type_identifier) @stems)
+(trait_item name: (type_identifier) @stems)
+(impl_item trait: (type_identifier) @stems)
+(const_item name: (identifier) @stems)
+(field_declaration name: (field_identifier) @stems)
+(mod_item name: (identifier) @stems)

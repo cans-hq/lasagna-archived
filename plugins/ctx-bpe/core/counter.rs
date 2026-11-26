@@ -95,13 +95,6 @@ pub fn evaluate_token_budgets(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagno
     diags
 }
 fn is_waived(module: &ParsedModule, cfg: &Value) -> bool {
-    fn rank_of(phase: &str) -> Option<u8> {
-        let digits = phase.strip_prefix('P')?;
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse::<u8>().ok()
-    }
     let current = cfg
         .get("units")
         .and_then(Value::as_object)
@@ -125,19 +118,19 @@ fn is_waived(module: &ParsedModule, cfg: &Value) -> bool {
                 .and_then(|(_, unit)| unit.get("manifest"))
                 .and_then(|m| m.get("phase"))
                 .and_then(Value::as_str)
-                .and_then(rank_of)
+                .and_then(kernel_ir::idl::lifecycle::phase_rank_of)
         })
         .or_else(|| {
             cfg.get("current_phase")
                 .or_else(|| cfg.get("phase"))
                 .and_then(Value::as_str)
-                .and_then(rank_of)
+                .and_then(kernel_ir::idl::lifecycle::phase_rank_of)
         });
     module.pragmas.iter().any(|pragma| {
         if pragma.rule_id != "ctx-bpe/token-budget" {
             return false;
         }
-        let until = rank_of(&pragma.until.0);
+        let until = kernel_ir::idl::lifecycle::phase_rank_of(&pragma.until.0);
         match (current, until) {
             (Some(cur), Some(until)) => cur < until,
             _ => true,

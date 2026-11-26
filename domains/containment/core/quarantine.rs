@@ -20,9 +20,18 @@ pub fn plan_sweep_targets(
     dirty: &[PathBuf],
     scope: &ExecutionScope,
     auto_purge_patterns: &[String],
+    legacy_paths: &[PathBuf],
+    hard_control_locks: &[String],
 ) -> SweepPlan {
     let allowed_roots = scope_allowed_roots(scope, &[]);
-    let legacy_root = normalize_lexical(Path::new(LEGACY_ROOT));
+    // §4.0.1/§8.3: the strangler freeze set comes from
+    // `config.topology.legacy_paths` (canonical `legacy/**` only when the
+    // table is empty — no more hardcoded single root).
+    let legacy_roots: Vec<PathBuf> = if legacy_paths.is_empty() {
+        vec![normalize_lexical(Path::new(LEGACY_ROOT))]
+    } else {
+        legacy_paths.iter().map(|p| normalize_lexical(p)).collect()
+    };
     let mut targets: Vec<PathBuf> = Vec::new();
     for path in dirty {
         let rel_path = normalize_lexical(path);
@@ -32,9 +41,15 @@ pub fn plan_sweep_targets(
         let residue = auto_purge_patterns
             .iter()
             .any(|pattern| matches_glob_pattern(pattern, &rel_path));
-        let legacy = path_starts_with_os(&rel_path, &legacy_root);
+        let legacy = legacy_roots.iter().any(|root| path_starts_with_os(&rel_path, root));
         let stray = out_of_scope(&rel_path, &allowed_roots);
-        if (residue || legacy || stray) && !targets.contains(&rel_path) {
+        // Dirty control-plane files (`hard_control_locks`: lasagna.yaml,
+        // lasagna.lock, AGENTS.md, manifests, .lasagna/**) are swept as
+        // tamper debris regardless of scope.
+        let tamper = hard_control_locks
+            .iter()
+            .any(|lock| matches_glob_pattern(lock, &rel_path));
+        if (residue || legacy || stray || tamper) && !targets.contains(&rel_path) {
             targets.push(rel_path);
         }
     }

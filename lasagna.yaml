@@ -93,7 +93,7 @@ topology:
       allowed_layers: [manifests, charts, tests]
       layout: flat
       enforce_flat_pattern: false
-  banned_stems: [utils, helpers, common, misc, shared, temp, scratch, debug]
+  banned_stems: [utils, helpers, common, misc, shared, temp, scratch, debug, manager, constants, consts]
   banned_patterns:
     - "^.*(_v\\d+|_old|_copy|\\.bak)$"
     - "^.*\\.tmp$"

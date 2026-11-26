@@ -1,4 +1,4 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: dag law suite; split cycle/import/diff at P4 approved_by: p3-boot-slice
+// lasagna-ignore: ctx-bpe/token-budget (reason: dag law suite; split cycle/import/diff at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -215,7 +215,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             continue;
         }
         diags.push(raw_emit(
-            def.kebab,
+            &def.kebab,
             "CROSS_DOMAIN_IMPORT",
             def.exit,
             format!("unit `{src}` imports unit `{dst}` via `{via}`"),
@@ -233,7 +233,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 .map(|m| m.path.clone())
                 .unwrap_or_else(|| std::path::PathBuf::from("lasagna.yaml"));
             diags.push(raw_emit(
-                def.kebab,
+                &def.kebab,
                 "DAG_CYCLE_DETECTED",
                 def.exit,
                 format!("domain graph contains a cycle over {} nodes", graph.nodes.len()),
@@ -261,7 +261,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                                 .cloned()
                                 .unwrap_or_default();
                             diags.push(raw_emit(
-                                def.kebab,
+                                &def.kebab,
                                 "LEGACY_IMPORT_CONTAGION",
                                 def.exit,
                                 format!("import `{}` touches legacy path `{}`", spec, hit),
@@ -290,7 +290,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             let tests_files = unit.layers.get("tests").copied().unwrap_or(0);
             if tests_files == 0 {
                 diags.push(raw_emit(
-                    def.kebab,
+                    &def.kebab,
                     "BEHAVIORAL_CONTRACT_FAILED",
                     def.exit,
                     format!("contract unit `{}` has no behavioral test suite in tests/", unit.id),
@@ -323,7 +323,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             for exp in &m.exports {
                 if !imported.contains(&exp.name) && exp.kind != kernel_ir::idl::module_ir::SymbolKind::Interface {
                     diags.push(raw_emit(
-                        def.kebab,
+                        &def.kebab,
                         "DEAD_EXPORT",
                         def.exit,
                         format!("export `{}` is never imported by any module in the batch", exp.name),
@@ -365,7 +365,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 }
                 if !reachable.contains(&m.path) {
                     diags.push(raw_emit(
-                        def.kebab,
+                        &def.kebab,
                         "RESIDUAL_ZOMBIE_FILE",
                         def.exit,
                         format!("module {} is unreachable from any declared entrypoint", m.path.display()),
@@ -386,6 +386,7 @@ pub fn compute_contract_diff(
     allow_contract_change: bool,
     snap: &WorkspaceSnapshot,
     base_blobs: Result<Vec<(std::path::PathBuf, Vec<u8>)>, String>,
+    live_blobs: Result<Vec<(std::path::PathBuf, Vec<u8>)>, String>,
 ) -> ContractDiffReport {
     let target_id = target
         .map(|t| kernel_ir::idl::workspace::ContractId(t.to_string()))
@@ -395,9 +396,9 @@ pub fn compute_contract_diff(
         .map(|c| c.phase.clone())
         .unwrap_or_else(|| kernel_ir::idl::lifecycle::PhaseId("P1".to_string()));
     let trace: [u8; 16] = [0u8; 16];
-    let blobs = match base_blobs {
-        Ok(blobs) => blobs,
-        Err(fault) => {
+    let (blobs, live) = match (base_blobs, live_blobs) {
+        (Ok(blobs), Ok(live)) => (blobs, live),
+        (Err(fault), _) | (_, Err(fault)) => {
             let mut report = empty_diff_report(trace, base_ref, &target_id, &target_phase, snap);
             report.violations.push(raw_emit(
                 "rule-dag-purity/contract-diff",
@@ -421,13 +422,18 @@ pub fn compute_contract_diff(
     let live_files: Vec<std::path::PathBuf> = contract_unit
         .map(|u| u.layers.values().flatten().cloned().collect())
         .unwrap_or_default();
+    // Live blobs come from the git adapter's bounded worktree read, not the
+    // snapshot: `read_live_blob` used to return `None` unconditionally, which
+    // flagged every base file as `REMOVED` and hashed empty bytes.
+    let live_map: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> =
+        live.into_iter().collect();
     let mut diffs = Vec::new();
     let old_hash_bytes = blake3_of(blobs.iter().flat_map(|(_, b)| b.iter().copied()));
     let new_hash_bytes = blake3_of(
         live_files
             .iter()
-            .filter_map(|p| read_live_blob(snap, p))
-            .flat_map(|b| b.into_iter()),
+            .filter_map(|p| live_map.get(p))
+            .flat_map(|b| b.iter().copied()),
     );
     report.old_abi_hash = hex(&old_hash_bytes);
     report.new_abi_hash = hex(&new_hash_bytes);
@@ -445,9 +451,9 @@ pub fn compute_contract_diff(
         ));
     }
     for (path, blob) in &blobs {
-        let live = read_live_blob(snap, path);
+        let live = live_map.get(path);
         match live {
-            Some(current) if current != *blob => diffs.push(diff_entry(path, blob, &current)),
+            Some(current) if current != blob => diffs.push(diff_entry(path, blob, current)),
             Some(_) => {}
             None => diffs.push(removed_entry(path, blob)),
         }
@@ -562,24 +568,13 @@ fn line_at(bytes: &[u8], idx: usize) -> String {
     }
     String::from_utf8_lossy(&bytes[start..end]).into_owned()
 }
-fn read_live_blob(_snap: &WorkspaceSnapshot, _path: &std::path::Path) -> Option<Vec<u8>> {
-    None
-}
 fn blake3_of(bytes: impl Iterator<Item = u8>) -> [u8; 32] {
-    let mut state: u64 = 0xcbf29ce484222325;
+    // Real BLAKE3 (ARCH §6.3 / `platform.hash_algorithm: blake3`); the rule
+    // core's zero-dep FNV-1a stand-in era ended with its P3 promotion.
+    let collected: Vec<u8> = bytes.collect();
+    let digest = blake3::hash(&collected);
     let mut out = [0u8; 32];
-    for b in bytes {
-        state ^= b as u64;
-        state = state.wrapping_mul(0x100000001b3);
-    }
-    for (i, slot) in out.iter_mut().enumerate() {
-        let mut s = state.wrapping_add(i as u64);
-        for _ in 0..4 {
-            s ^= s >> 13;
-            s = s.wrapping_mul(0x517cc1b727220a95);
-        }
-        *slot = (s >> 56) as u8 ^ (s & 0xff) as u8;
-    }
+    out.copy_from_slice(digest.as_bytes());
     out
 }
 fn hex(bytes: &[u8]) -> String {

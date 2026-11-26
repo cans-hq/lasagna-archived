@@ -1,4 +1,21 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: gix oracle breadth; split lock/restore/quarantine adapters at P4 approved_by: p3-boot-slice
+//! System adapters for the containment domain.
+//!
+//! Two collaborators:
+//!
+//! * [`GixWorktreeAdapter`] — in-process `gix` for all read-only inspection
+//!   (status / HEAD / tree walks) plus bounded filesystem mutations: the
+//!   `.lasagna/.lock` create-new lock file transaction, atomic
+//!   tmp→fsync→rename writes, non-destructive quarantine moves, and
+//!   `checkout_restore` implemented as an in-process ODB tree walk (the
+//!   read-only object walk keeps the mutation bounded and hermetic — no
+//!   unbounded system `git` invocation, no shell).
+//! * [`SshSignerAdapter`] — detached OpenSSH signature verification through
+//!   `ssh-keygen -Y verify` against `.lasagna/allowed_signers` (bounded
+//!   subprocess: fixed argv, payload piped over stdin, hard timeout) and
+//!   atomic `manifest.yaml` batch writes. When `ssh-keygen` is missing the
+//!   adapter denies deterministically instead of degrading silently.
+
+// lasagna-ignore: ctx-bpe/token-budget (reason: gix oracle breadth; split lock/restore/quarantine adapters at P4, until: P4, approved_by: p3-boot-slice)
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,12 +26,15 @@ use gix::object::tree::diff::ChangeDetached;
 use gix::status::index_worktree::iter::Item as StatusItem;
 use gix::status::plumbing::index_as_worktree::EntryStatus;
 use kernel_ir::idl::audit::{QuarantineEntry, QuarantineManifest};
+use kernel_ir::idl::module_ir::hex_encode as kernel_ir_hex;
 use kernel_ir::idl::workspace::DomainManifest;
 use crate::core::quarantine::classify_quarantine_reason;
 use crate::core::scope_guard::{normalize_lexical, path_starts_with_os};
 use crate::ports::git_containment::{ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort};
 const SIGN_NAMESPACE: &str = "lasagna";
 const VERIFY_TIMEOUT_MS: u64 = 10_000;
+const SIGN_TIMEOUT_MS: u64 = 30_000;
+const MAX_AGENT_KEYS: usize = 8;
 const MAX_CHILD_OUTPUT_BYTES: usize = 1 << 20;
 const SYNC_FENCE_BEGIN: &str = "<!-- lasagna:begin -->";
 const SYNC_FENCE_END: &str = "<!-- lasagna:end -->";
@@ -54,15 +74,8 @@ fn resolve_writable(path: &Path) -> PathBuf {
     }
     path.to_path_buf()
 }
-fn hex_string(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
+
+
 fn unique_suffix() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -70,26 +83,43 @@ fn unique_suffix() -> String {
         .unwrap_or(0);
     format!("{}-{}", std::process::id(), nanos)
 }
-fn rename_with_backoff(src: &Path, dst: &Path) -> std::io::Result<()> {
-    const ATTEMPTS: usize = 5;
-    let mut delay_ms = 10u64;
-    for attempt in 0..ATTEMPTS {
-        match fs::rename(src, dst) {
+
+/// Bounded exponential backoff around the final atomic rename (ARCH
+/// §0.4/§9.2): on Windows, concurrent readers (AV scanners, indexers,
+/// competing agent processes) hold the destination and surface
+/// `ERROR_ACCESS_DENIED` (5) / `ERROR_SHARING_VIOLATION` (32) transiently.
+/// Six retries at 1/2/4/8/16/32 ms keep the write honest instead of failing
+/// the whole pipeline on a millisecond-scale lock. Unix rename is atomic
+/// and never retried.
+fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    const MAX_RETRIES: u32 = 6;
+    const BASE_DELAY_MS: u64 = 1;
+    let mut attempt: u32 = 0;
+    loop {
+        match std::fs::rename(tmp, path) {
             Ok(()) => return Ok(()),
-            Err(err) => {
-                let retryable = cfg!(windows)
-                    && err.kind() == std::io::ErrorKind::PermissionDenied
-                    && attempt + 1 < ATTEMPTS;
-                if !retryable {
-                    return Err(err);
-                }
-                std::thread::sleep(Duration::from_millis(delay_ms));
-                delay_ms = delay_ms.saturating_mul(2);
+            Err(err) if attempt < MAX_RETRIES && rename_retryable(&err) => {
+                let delay_ms = BASE_DELAY_MS << attempt;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                attempt += 1;
             }
+            Err(err) => return Err(err),
         }
     }
-    Err(std::io::Error::other("atomic rename retry exhausted"))
 }
+
+/// Transient Windows lock-contention codes only; every other error
+/// (missing parent, disk full, real permission loss) fails immediately.
+fn rename_retryable(err: &std::io::Error) -> bool {
+    if cfg!(windows) {
+        matches!(err.raw_os_error(), Some(5) | Some(32))
+            || err.kind() == std::io::ErrorKind::PermissionDenied
+    } else {
+        false
+    }
+}
+
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -691,7 +721,7 @@ impl WorktreePort for GixWorktreeAdapter {
             match fs::metadata(&abs) {
                 Ok(meta) if meta.is_file() => {
                     let file_hash = blake3_file(&abs)?;
-                    hasher.update(hex_string(&file_hash).as_bytes());
+                    hasher.update(kernel_ir_hex(&file_hash).as_bytes());
                     hasher.update(b"\n");
                 }
                 Ok(_) => {
@@ -723,7 +753,7 @@ impl WorktreePort for GixWorktreeAdapter {
         let quarantine_id = format!(
             "q_{}_{}",
             now.as_secs(),
-            hex_string(&id_hasher.finalize().as_bytes()[..4])
+            kernel_ir_hex(&id_hasher.finalize().as_bytes()[..4])
         );
         let sweep_root = quarantine_root.join(&quarantine_id);
         fs::create_dir_all(&sweep_root)
@@ -832,6 +862,78 @@ impl WorktreePort for GixWorktreeAdapter {
         sync_index_to_worktree(&repo, &restored)?;
         Ok(())
     }
+
+    /// Fenced harness sync: for each target the provided fence body replaces
+    /// the content strictly inside the `<!-- lasagna:begin/end -->` markers
+    /// (appended at EOF when markers are missing) and the result is written
+    /// atomically. User-authored text outside the fence is preserved.
+    fn read_head_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
+        let repo = open_repo(root)?;
+        let rel = path.to_str().ok_or_else(|| {
+            ContainmentFault::GitFault(format!("non-utf8 path {}", path.display()))
+        })?;
+        let rev = format!("HEAD:{}", rel.trim_start_matches("./"));
+        let id = repo
+            .rev_parse_single(rev.as_str())
+            .map_err(|err| git_fault("rev parse HEAD blob", err))?;
+        let obj = repo
+            .find_object(id)
+            .map_err(|err| git_fault("find HEAD blob", err))?;
+        let blob = obj
+            .try_into_blob()
+            .map_err(|err| git_fault("HEAD blob decode", err))?;
+        Ok(blob.data.to_vec())
+    }
+
+    fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault> {
+        // §6.4 pruning set: names differing between the base tree and the
+        // HEAD tree (base-side three-dot merge-base approximation: diffing
+        // the base tree directly is over-inclusive on rebased bases, which
+        // only widens the affected set — never narrows it).
+        let repo = open_repo(root)?;
+        let base_id = repo
+            .rev_parse_single(base_ref)
+            .map_err(|err| git_fault("rev parse base", err))?;
+        let base_commit = repo
+            .find_object(base_id)
+            .map_err(|err| git_fault("find base commit", err))?
+            .try_into_commit()
+            .map_err(|err| git_fault("base commit decode", err))?;
+        let base_tree = base_commit
+            .tree()
+            .map_err(|err| git_fault("base tree", err))?;
+        let head_tree = repo
+            .head_tree()
+            .map_err(|err| git_fault("HEAD tree", err))?;
+        let changes = repo
+            .diff_tree_to_tree(Some(&base_tree), Some(&head_tree), None)
+            .map_err(|err| git_fault("base→HEAD tree diff", err))?;
+        let mut names: Vec<String> = Vec::new();
+        for change in &changes {
+            match change {
+                ChangeDetached::Addition { location, .. }
+                | ChangeDetached::Deletion { location, .. }
+                | ChangeDetached::Modification { location, .. } => {
+                    if !location.is_empty() {
+                        names.push(location.to_string());
+                    }
+                }
+                ChangeDetached::Rewrite { source_location, location, .. } => {
+                    if !source_location.is_empty() {
+                        names.push(source_location.to_string());
+                    }
+                    if !location.is_empty() {
+                        names.push(location.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+
     fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault> {
         for (path, fence_body) in updates {
             let target = resolve_writable(path);
@@ -878,11 +980,9 @@ fn parse_allowed_principals(signers: &str) -> Vec<String> {
     principals
 }
 fn ssh_keygen_program() -> &'static str {
-    if cfg!(windows) {
-        let system_ssh = Path::new("C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe");
-        if system_ssh.is_file() {
-            return "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
-        }
+    const WINDOWS_SYSTEM_SSH: &str = "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
+    if cfg!(windows) && Path::new(WINDOWS_SYSTEM_SSH).is_file() {
+        return WINDOWS_SYSTEM_SSH;
     }
     "ssh-keygen"
 }
@@ -917,6 +1017,105 @@ fn verify_detached(
         signers_path.display()
     )))
 }
+
+/// `--sign` flow: enumerate the ssh-agent's resident keys (`ssh-add -L`),
+/// sign the payload with each (bounded), and verify the fresh signature
+/// against allowed_signers. Returns the verified principal. When no agent or
+/// no matching key is available the caller is directed to `--sig`.
+fn sign_via_agent_then_verify(
+    signers_path: &Path,
+    payload: &[u8],
+    principals: &[String],
+) -> Result<String, ContainmentFault> {
+    let mut list = Command::new("ssh-add");
+    list.arg("-L");
+    let listing = match run_bounded(&mut list, None, VERIFY_TIMEOUT_MS) {
+        Ok(outcome) => outcome,
+        Err(ContainmentFault::GitFault(detail)) => {
+            return Err(ContainmentFault::SignatureRequired(format!(
+                "ssh-agent unavailable for `--sign` ({detail}); pass a detached `--sig <path>` instead"
+            )));
+        }
+        Err(fault) => return Err(fault),
+    };
+    if !listing.success {
+        return Err(ContainmentFault::SignatureRequired(
+            "no ssh-agent keys available (`ssh-add -L` failed); pass a detached `--sig <path>` instead"
+                .to_string(),
+        ));
+    }
+    let keys: Vec<&str> = std::str::from_utf8(&listing.stdout)
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).collect())
+        .unwrap_or_default();
+    let keys: Vec<&str> = keys.into_iter().take(MAX_AGENT_KEYS).collect();
+    if keys.is_empty() {
+        return Err(ContainmentFault::SignatureRequired(
+            "ssh-agent reported no keys; pass a detached `--sig <path>` instead".to_string(),
+        ));
+    }
+    let scratch = std::env::temp_dir().join(format!("lasagna-sign-{}", unique_suffix()));
+    for key in keys {
+        let _cleanup = StagingFile::new(scratch.clone());
+        let key_path = scratch.join("agent.pub");
+        let payload_path = scratch.join("payload");
+        let mut key_line = String::from(key);
+        key_line.push('\n');
+        if let Err(fault) = write_staging(&key_path, key_line.as_bytes())
+            .and_then(|()| write_staging(&payload_path, payload))
+        {
+            return Err(fault);
+        }
+        let mut command = Command::new("ssh-keygen");
+        command
+            .arg("-Y")
+            .arg("sign")
+            .arg("-n")
+            .arg(SIGN_NAMESPACE)
+            .arg("-f")
+            .arg(&key_path)
+            .arg(&payload_path);
+        let signed = run_bounded(&mut command, None, SIGN_TIMEOUT_MS);
+        if let Ok(outcome) = signed {
+            if outcome.success {
+                let sig_path = scratch.join("payload.sig");
+                if let Ok(principal) = verify_detached(signers_path, &sig_path, payload, principals) {
+                    return Ok(principal);
+                }
+            }
+        }
+    }
+    Err(ContainmentFault::SignatureInvalid(format!(
+        "no ssh-agent key produced a signature matching {} (namespace `{SIGN_NAMESPACE}`)",
+        signers_path.display()
+    )))
+}
+
+fn write_staging(path: &Path, bytes: &[u8]) -> Result<(), ContainmentFault> {
+    fs::write(path, bytes).map_err(|err| io_fault("sign scratch write", path, &err))
+}
+
+/// Best-effort scratch directory removal on scope exit.
+struct StagingFile(PathBuf);
+
+impl StagingFile {
+    fn new(path: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&path);
+        Self(path)
+    }
+}
+
+impl Drop for StagingFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Serialize a `DomainManifest` for `manifest.yaml`. JSON is a strict subset
+/// of YAML 1.2, so the pretty-printed JSON round-trips through any YAML
+/// loader — this keeps manifest writes machine-compatible without adding a
+/// YAML emitter dependency to the crate (comment round-tripping is out of
+/// scope for kernel-generated manifests).
+
 fn serialize_manifest(manifest: &DomainManifest) -> Result<Vec<u8>, ContainmentFault> {
     serde_json::to_vec_pretty(manifest)
         .map_err(|err| ContainmentFault::GitFault(format!("manifest serialize: {err}")))
@@ -959,10 +1158,7 @@ impl SignerVerifyPort for SshSignerAdapter {
             Some(sig_path) => {
                 verify_detached(&signers_path, &resolve_writable(sig_path), payload, &principals)
             }
-            None => Err(ContainmentFault::SignatureRequired(
-                "verification is read-only: a detached signature path is required \
-(produce one with `ssh-keygen -Y sign` and pass `--sig <path>`)".to_string(),
-            )),
+            None => sign_via_agent_then_verify(&signers_path, payload, &principals),
         }
     }
     fn write_manifest_atomic(

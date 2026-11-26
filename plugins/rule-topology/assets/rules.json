@@ -1,6 +1,7 @@
 {
   "plugin": "rule-topology",
   "rules": [
+    "rule-topology/semantic-stem-evasion",
     "rule-topology/freeze-baseline",
     "rule-topology/rule-of-three-clones",
     "rule-topology/zero-baselined-debt",

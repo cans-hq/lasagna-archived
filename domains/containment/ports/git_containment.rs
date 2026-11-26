@@ -29,6 +29,16 @@ pub trait WorktreePort: Send + Sync {
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault>;
     fn head_sha(&self, root: &Path) -> Result<String, ContainmentFault>;
     fn dirty_state(&self, root: &Path) -> Result<DirtyState, ContainmentFault>;
+    /// Flat dirty set (tracked modifications + staged/untracked additions),
+    /// sorted and deduped — the classic single-list oracle over `dirty_state`.
+    fn dirty_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let state = self.dirty_state(root)?;
+        let mut all = state.dirty;
+        all.extend(state.added);
+        all.sort();
+        all.dedup();
+        Ok(all)
+    }
     fn is_clean(&self, root: &Path) -> Result<bool, ContainmentFault>;
     fn hash_diff(&self, root: &Path, anchor_sha: &str) -> Result<[u8; 32], ContainmentFault>;
     fn move_to_quarantine(
@@ -49,6 +59,8 @@ pub trait WorktreePort: Send + Sync {
         anchor_sha: &str,
         unit_root: &Path,
     ) -> Result<(), ContainmentFault>;
+    fn read_head_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault>;
+    fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault>;
     fn sync_harnesses_batch(&self, updates: &[(PathBuf, String)]) -> Result<(), ContainmentFault>;
     fn write_repo_map_atomic(&self, path: &Path, content: &str) -> Result<(), ContainmentFault>;
 }

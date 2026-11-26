@@ -203,7 +203,7 @@ pub struct ContractState {
     pub content_hash: [u8; 32],
     pub abi_hash: [u8; 32],
     pub exported_types: Vec<ExportedSymbol>,
-    pub constants: Vec<ExportedConstant>,
+    pub const_decls: Vec<ExportedConstant>,
     pub phase: PhaseId,
     pub published_anchor: Option<String>,
 }

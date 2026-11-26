@@ -116,6 +116,34 @@ pub fn check_plugin_abi(host_abi: &str, plugin_abi: &str) -> Result<(), Registry
 pub fn plugin_binary_path(download_dir: &Path, id: &str) -> PathBuf {
     download_dir.join(format!("{id}{}", std::env::consts::EXE_SUFFIX))
 }
+
+/// §7.3 platform-binary resolution: the on-disk name comes from the lock
+/// entry's `platform_binaries` URL for the host triple (last path segment
+/// before the `#sha256:` fragment — e.g. `sql-lint-linux-x64`), falling
+/// back to `<plugin_id>` when the entry has no platform map.
+pub fn plugin_binary_path_from_entry(
+    download_dir: &Path,
+    id: &str,
+    entry: Option<&LockfilePluginEntry>,
+) -> PathBuf {
+    let fallback = || plugin_binary_path(download_dir, id);
+    let Some(entry) = entry else { return fallback() };
+    let Some(bins) = &entry.platform_binaries else { return fallback() };
+    let Some(triple) = host_platform_triple() else { return fallback() };
+    let Some(url) = bins.get(&triple) else { return fallback() };
+    let name = url
+        .split('#')
+        .next()
+        .unwrap_or(url)
+        .rsplit('/')
+        .next()
+        .unwrap_or(id);
+    if name.is_empty() {
+        return fallback();
+    }
+    download_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
 pub fn host_platform_triple() -> Option<PlatformTriple> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Some(PlatformTriple::X86_64UnknownLinuxGnu),

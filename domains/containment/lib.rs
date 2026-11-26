@@ -36,10 +36,20 @@ impl ScopeVerifyHook for ContainmentScopeHook {
             .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })
     }
 
-    fn dirty_paths(&self, root: &Path, _base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
+    fn dirty_paths(&self, root: &Path, base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
         let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
-        read_dirty_paths(root, &ports)
-            .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })
+        let paths = match base_ref {
+            // §6.4 pruning set: committed names between base and HEAD.
+            Some(base) => {
+                ports
+                    .worktree
+                    .diff_names(root, base)
+                    .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })?
+            }
+            None => read_dirty_paths(root, &ports)
+                .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })?,
+        };
+        Ok(paths)
     }
 
     fn head_metadata(&self, root: &Path) -> Result<(String, String), PluginErr> {

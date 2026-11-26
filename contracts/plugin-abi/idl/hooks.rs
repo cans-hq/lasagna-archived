@@ -41,6 +41,80 @@ pub struct LanguageGrammar {
     pub queries_scm: BTreeMap<String, String>,
 }
 
+/// The 11 canonical `.scm` query keys every language grammar must section
+/// (ARCH §7.2/§8.4). Cross-unit ABI constant (ARCH §2.2): every `lang-*`
+/// plugin and the pipeline pool resolve keys through this single table.
+pub const CANONICAL_QUERY_KEYS: [&str; 11] = [
+    "exports", "imports", "stubs", "sql_tables", "tests", "purity",
+    "flow_math", "loop_io", "primitives", "slop", "stems",
+];
+
+/// Section marker opening a canonical query block inside a `.scm` asset:
+/// `; @lasagna-query <key>` — the block runs until the next marker or EOF.
+pub const SCM_SECTION_PREFIX: &str = "; @lasagna-query ";
+
+/// Split a `.scm` asset into its canonical per-key query blocks. Unknown
+/// section keys and blocks outside any section are ignored; missing keys map
+/// to empty strings (an empty query compiles to zero matches).
+pub fn split_scm_sections(scm: &str) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in scm.lines() {
+        let trimmed = line.trim_start();
+        if let Some(key) = trimmed.strip_prefix(SCM_SECTION_PREFIX) {
+            let key = key.trim();
+            current = Some(key.to_string());
+            out.entry(key.to_string()).or_insert_with(String::new);
+            continue;
+        }
+        if let Some(key) = &current {
+            if let Some(bucket) = out.get_mut(key) {
+                bucket.push_str(line);
+                bucket.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Simple `**`-aware glob match over `/`-separated paths (canonical §4
+/// single source for rule plugins; segment-level `*`/`?` wildcards, `**`
+/// spans any number of segments, empty segments are ignored). Pure and
+/// dependency-free so both contract-bound rule plugins share one matcher.
+pub fn glob_match(pattern: &str, path: &str) -> bool {
+    let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    seg_match(&pat, &segs)
+}
+
+fn seg_match(pat: &[&str], segs: &[&str]) -> bool {
+    match pat.first() {
+        None => segs.is_empty(),
+        // A trailing `**` consumes everything; otherwise it spans zero or
+        // more segments and the rest must match what remains.
+        Some(&"**") => pat.len() == 1 || (0..=segs.len()).any(|skip| seg_match(&pat[1..], &segs[skip..])),
+        Some(p) => match segs.first() {
+            Some(s) if seg_lit_match(p, s) => seg_match(&pat[1..], &segs[1..]),
+            _ => false,
+        },
+    }
+}
+
+fn seg_lit_match(pat: &str, text: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    lit_go(&p, &t)
+}
+
+fn lit_go(p: &[char], t: &[char]) -> bool {
+    match p.first() {
+        None => t.is_empty(),
+        Some('*') => (0..=t.len()).any(|skip| lit_go(&p[1..], &t[skip..])),
+        Some('?') => !t.is_empty() && lit_go(&p[1..], &t[1..]),
+        Some(c) => !t.is_empty() && t[0] == *c && lit_go(&p[1..], &t[1..]),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompilerSpec {
     pub program: String,
@@ -56,11 +130,20 @@ pub struct SemanticEvalInput<'a> {
     pub compiler_diagnostics: &'a [Diagnostic],
     pub target_phase: PhaseId,
     pub published_contracts: &'a BTreeSet<ContractId>,
+    /// Package-manifest `(file name, content)` pairs for the unit (e.g.
+    /// `Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`) — the L4
+    /// surface for dependency-pinning / feature-flag / unused-dep semantics.
+    pub package_manifests: &'a [(String, String)],
 }
 
 pub trait LanguagePlugin: Send + Sync {
     fn grammar(&self) -> LanguageGrammar;
     fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge>;
+    /// Package-manifest file names this language pins dependencies in
+    /// (read from the unit root for `SemanticEvalInput::package_manifests`).
+    fn package_manifest_names(&self) -> &'static [&'static str] {
+        &["Cargo.toml"]
+    }
     fn compiler_cmd(&self, unit: &UnitState) -> Option<CompilerSpec>;
     fn semantic_analyzer_cmd(&self, unit: &UnitState) -> Option<CompilerSpec>;
     fn evaluate_semantics(&self, input: &SemanticEvalInput<'_>) -> Vec<Diagnostic>;

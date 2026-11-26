@@ -12,6 +12,8 @@ pub enum WorkspaceIoError {
     LockTamper(String),
     RepoMapDrift(String),
     DelegateFault(String),
+    /// CST pool faults: grammar or `.scm` query compilation failures (L3).
+    CstFault(String),
 }
 pub trait WorkspaceReaderPort: Send + Sync {
     fn load_snapshot(&self, root: &Path) -> Result<WorkspaceSnapshot, WorkspaceIoError>;
@@ -40,6 +42,7 @@ pub trait CstPoolPort: Send + Sync {
         snap: &WorkspaceSnapshot,
         grammars: &[LanguageGrammar],
         cache: Option<&dyn ModuleCacheHook>,
+        baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError>;
 }
 pub trait WorkspaceWriterPort: Send + Sync {

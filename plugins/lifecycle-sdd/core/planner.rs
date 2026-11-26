@@ -1,4 +1,12 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: promote/demote planning; split gates from manifests at P4 approved_by: p3-boot-slice
+//! Pure SDD-5 lifecycle planner: current-phase gate evaluation, promote/demote
+//! transition planning, manifest-update batches, and transition-event
+//! validation. All functions take immutable kernel-ir structs and perform zero
+//! IO — anchors come in as strings and manifests are returned as data.
+//!
+//! Exit family: lifecycle / approval violations -> exit `2` (ARCH §5.6),
+//! emitted from pipeline stage L3 (`run_l3_static` folds lifecycle evals).
+
+// lasagna-ignore: ctx-bpe/token-budget (reason: promote/demote planning; split gates from manifests at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, MountPolicy, PhaseId, PhaseSpec, WriteAccess};
@@ -14,19 +22,13 @@ use plugin_abi::idl::hooks::{
 };
 const EXIT_LIFECYCLE: u8 = 2;
 fn phase_rank(id: &PhaseId) -> u32 {
-    id.0.strip_prefix('P').and_then(|digits| digits.parse().ok()).unwrap_or(0)
+    u32::from(id.rank_or_zero())
 }
 fn phase_spec<'a>(snap: &'a WorkspaceSnapshot, id: &PhaseId) -> Option<&'a PhaseSpec> {
     snap.lifecycle_schema.phases.iter().find(|spec| &spec.id == id)
 }
 fn hex32(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    kernel_ir::idl::module_ir::hex_encode(bytes)
 }
 fn lifecycle_diag(
     rule_id: &str,

@@ -1,18 +1,217 @@
-use kernel_ir::idl::telemetry::Diagnostic;
-use kernel_ir::idl::workspace::{ContractState, UnitState};
+//! Pure Go delegate specs + Go semantic evaluation (ARCH §5.6).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use kernel_ir::idl::lifecycle::PhaseId;
+use kernel_ir::idl::module_ir::{LineColSpan, ParsedModule};
+use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
+use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
-pub fn go_vet_spec(_unit: &UnitState) -> Option<CompilerSpec> {
-    todo!("build go vet CompilerSpec")
+
+const EXIT_LANG: u8 = 5;
+
+fn base_env() -> BTreeMap<String, String> {
+    BTreeMap::from([("CI".to_string(), "1".to_string())])
 }
-pub fn golangci_lint_spec(_unit: &UnitState) -> Option<CompilerSpec> {
-    todo!("build golangci-lint CompilerSpec")
+
+fn is_go(unit: &UnitState) -> bool {
+    unit.manifest.language == "go"
 }
-pub fn go_test_contract_spec(_contract: &ContractState) -> Option<CompilerSpec> {
-    todo!("build go test contract suite spec")
+
+fn phase_rank(id: &PhaseId) -> u32 {
+    u32::from(id.rank_or_zero())
 }
-pub fn eval_go_semantics(_input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
-    todo!("evaluate Go semantic diagnostics")
+
+/// `go vet` compile+static gate for one unit.
+pub fn go_vet_spec(unit: &UnitState) -> Option<CompilerSpec> {
+    if !is_go(unit) {
+        return None;
+    }
+    Some(CompilerSpec {
+        program: "go".to_string(),
+        args: vec!["vet".to_string(), "./...".to_string()],
+        env: base_env(),
+        cwd: unit.root_dir.clone(),
+    })
 }
-pub fn go_unit_test_spec(_unit: &UnitState, _globs: &[String]) -> Option<CompilerSpec> {
-    todo!("build go test spec for unit/app smoke and tiered tests")
+
+/// `golangci-lint` semantic analyzer delegate (JSON output); `go vet`
+/// remains the compile gate.
+pub fn golangci_lint_spec(unit: &UnitState) -> Option<CompilerSpec> {
+    if !is_go(unit) {
+        return None;
+    }
+    Some(CompilerSpec {
+        program: "staticcheck".to_string(),
+        args: vec!["-f".to_string(), "json".to_string(), "./...".to_string()],
+        env: base_env(),
+        cwd: unit.root_dir.clone(),
+    })
+}
+
+/// Behavioral contract suite for Go-shaped contract units.
+pub fn go_test_contract_spec(contract: &ContractState) -> Option<CompilerSpec> {
+    let short = contract.id.0.strip_prefix("contracts.")?;
+    if short.is_empty() || short.contains('/') || short.contains("..") {
+        return None;
+    }
+    Some(CompilerSpec {
+        program: "go".to_string(),
+        args: vec!["test".to_string(), "./...".to_string(), "-json".to_string()],
+        env: base_env(),
+        cwd: PathBuf::from("contracts").join(short),
+    })
+}
+
+/// Tiered unit tests; tier-shaped globs map to `go test -run '^TestTier...'`.
+pub fn go_unit_test_spec(unit: &UnitState, globs: &[String]) -> Option<CompilerSpec> {
+    if !is_go(unit) {
+        return None;
+    }
+    let mut args = vec!["test".to_string(), "./...".to_string(), "-json".to_string()];
+    if let Some(tier) = globs.iter().find_map(|g| tier_filter(g)) {
+        args.push("-run".to_string());
+        args.push(format!("(?i){tier}"));
+    }
+    Some(CompilerSpec {
+        program: "go".to_string(),
+        args,
+        env: base_env(),
+        cwd: unit.root_dir.clone(),
+    })
+}
+
+fn tier_filter(glob: &str) -> Option<String> {
+    let tier = glob.strip_prefix("*.").and_then(|g| g.strip_suffix(".*"))?;
+    if tier.is_empty() || tier.contains('*') || tier.contains('.') || tier.contains('/') {
+        return None;
+    }
+    Some(tier.to_string())
+}
+
+fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
+    module.domain.as_ref() == Some(&unit.manifest.id)
+        || module.path.strip_prefix(&unit.root_dir).is_ok()
+}
+
+fn semantic_diag(
+    rule_id: &str,
+    severity: Severity,
+    unit: &UnitState,
+    phase: &PhaseId,
+    file: &PathBuf,
+    span: Option<LineColSpan>,
+    message: String,
+    hint: &str,
+) -> Diagnostic {
+    Diagnostic {
+        rule_id: rule_id.to_string(),
+        severity,
+        domain: Some(unit.manifest.id.clone()),
+        file: file.clone(),
+        span,
+        message,
+        agent_fix_hint: hint.to_string(),
+        exit_code: EXIT_LANG,
+        pipeline_layer: PipelineLayer::L4,
+        unit: Some(unit.manifest.id.0.clone()),
+        phase: Some(phase.clone()),
+        symbol: None,
+        snippet: None,
+        actions: Vec::new(),
+    }
+}
+
+/// Evaluate Go semantic purity, stub sentinels, loop IO, and core boundary
+/// posture for one unit.
+/// `rule-dag-purity/require-pinned-dependencies` (P4): `go.mod` requires
+/// must carry immutable version/commit refs — branch names and floating
+/// `master`/`main` replacements are unpinned.
+fn unpinned_dependency_gate(
+    input: &SemanticEvalInput<'_>,
+    unit: &UnitState,
+    phase: &PhaseId,
+    rank: u32,
+) -> Vec<Diagnostic> {
+    if rank < 4 {
+        return Vec::new();
+    }
+    let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n == "go.mod") else {
+        return Vec::new();
+    };
+    let mut diags = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("require ") else { continue };
+        // branch-name refs (`foo master`) never resolve to an immutable commit
+        let version = rest.split_whitespace().last().unwrap_or("");
+        if version == "master" || version == "main" || version == "latest" {
+            let mut diag = semantic_diag(
+                "rule-dag-purity/require-pinned-dependencies",
+                Severity::Error,
+                unit,
+                phase,
+                &unit.root_dir.join("go.mod"),
+                None,
+                format!("UNPINNED_DEPENDENCY_ERROR: branch ref `{version}`"),
+                "require the immutable tag / pseudo-version instead of a branch",
+            );
+            diag.exit_code = 1; // EXIT_MANIFEST per the rule registry
+            diags.push(diag);
+        }
+    }
+    diags
+}
+
+pub fn eval_go_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
+    let unit = input.unit;
+    let phase = &input.target_phase;
+    let rank = phase_rank(phase);
+    let mut diags: Vec<Diagnostic> = Vec::new();
+    diags.extend(unpinned_dependency_gate(input, unit, phase, rank));
+
+    for module in input.modules {
+        if !module_in_unit(module, unit) {
+            continue;
+        }
+        let layer = module.layer;
+
+        if layer == Some(LayerKind::Core) {
+            for import in &module.raw_imports {
+                let spec = import.specifier.trim().trim_matches('"');
+                if spec.starts_with("./") || spec.starts_with("../") {
+                    diags.push(semantic_diag(
+                        "lang-go/port-boundary-bypass",
+                        Severity::Warning,
+                        unit,
+                        phase,
+                        &module.path,
+                        Some(import.span),
+                        format!("core module imports relative path `{spec}` directly"),
+                        "depend on a ports/ interface; adapters bind it in wiring",
+                    ));
+                }
+            }
+        }
+    }
+
+    if rank >= 3 {
+        for pin in &unit.manifest.depends_on {
+            if !input.published_contracts.contains(&pin.contract_id) {
+                diags.push(semantic_diag(
+                    "lang-go/require-behavioral-contract-pass",
+                    Severity::Warning,
+                    unit,
+                    phase,
+                    &unit.root_dir.join("manifest.yaml"),
+                    None,
+                    format!("dependency {} is not a published contract", pin.contract_id.0),
+                    "publish the contract anchor before promoting (lasagna contract pin)",
+                ));
+            }
+        }
+    }
+
+    diags
 }

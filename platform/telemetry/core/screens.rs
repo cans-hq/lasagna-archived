@@ -86,10 +86,10 @@ fn group_thousands(value: u64) -> String {
 
 /// Rounded percentage share (used/budget) for the ctx budget header.
 fn pct_of(used: u32, budget: u32) -> u32 {
-    if budget == 0 {
-        return 0;
+    match budget {
+        0 => 0,
+        budget => (u64::from(used) * 100 + u64::from(budget) / 2) as u32 / budget,
     }
-    (u64::from(used) * 100 + u64::from(budget) / 2) as u32 / budget
 }
 
 /// Compact mass label: `24_800` → `24.8k`.

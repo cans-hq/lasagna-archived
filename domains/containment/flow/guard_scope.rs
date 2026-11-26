@@ -19,7 +19,6 @@ pub enum ContainmentError {
     NotImplemented,
     HardLockTamper(PathBuf),
     ScopeViolation(PathBuf),
-    LiveSourceOutputForbidden(PathBuf),
     InvalidFilenameTemplate(String),
     LiveSourceOutputTarget(PathBuf),
     DirtyTreeRequiresForce,
@@ -111,7 +110,21 @@ pub fn verify_l0_hard_locks(
     hard_locks: &[String],
     ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
-    let state = ports.worktree.dirty_state(root)?;
+    let mut state = ports.worktree.dirty_state(root)?;
+    // Kernel-managed fence exemption (ARCH §0.3/§6.1/§8.2): an AGENTS.md edit
+    // confined to the sync fence is a stamped update, not tamper.
+    if hard_locks.iter().any(|l| l == "AGENTS.md") {
+        let agents = Path::new("AGENTS.md");
+        if state.dirty.iter().any(|p| p == agents) {
+            let head = ports.worktree.read_head_blob(root, agents);
+            let work = std::fs::read(root.join(agents));
+            if let (Ok(head), Ok(work)) = (head, work) {
+                if crate::core::scope_guard::fence_update_only(&head, &work) {
+                    state.dirty.retain(|p| p != agents);
+                }
+            }
+        }
+    }
     Ok(evaluate_hard_locks(&state.dirty, hard_locks))
 }
 pub fn verify_l6_scope_and_locks(
@@ -158,12 +171,15 @@ pub fn run_sweep_batch(
     candidates: &[PathBuf],
     scope: &ExecutionScope,
     auto_purge_patterns: &[String],
+    legacy_paths: &[PathBuf],
+    hard_control_locks: &[String],
     ports: &ContainmentPorts<'_>,
 ) -> Result<QuarantineManifest, ContainmentError> {
     ports.worktree.acquire_lock(lock_path)?;
     let res = if candidates.is_empty() {
         ports.worktree.dirty_state(root).and_then(|state| {
-            let t = plan_sweep_targets(&state.dirty, scope, auto_purge_patterns).quarantine_targets;
+            let t = plan_sweep_targets(&state.dirty, scope, auto_purge_patterns, legacy_paths, hard_control_locks)
+                .quarantine_targets;
             ports.worktree.move_to_quarantine(root, &t, quarantine_dir)
         })
     } else {
@@ -181,6 +197,8 @@ pub fn run_sweep_report(
     quarantine_dir: &Path,
     scope: &ExecutionScope,
     auto_purge_patterns: &[String],
+    legacy_paths: &[PathBuf],
+    hard_control_locks: &[String],
     restore_id: Option<&str>,
     trace_id: [u8; 16],
     ports: &ContainmentPorts<'_>,
@@ -199,7 +217,10 @@ pub fn run_sweep_report(
             lock_res?;
             m
         }
-        None => run_sweep_batch(root, lock_path, quarantine_dir, &[], scope, auto_purge_patterns, ports)?,
+        None => run_sweep_batch(
+            root, lock_path, quarantine_dir, &[], scope, auto_purge_patterns, legacy_paths,
+            hard_control_locks, ports,
+        )?,
     };
     let rows: Vec<SweepArtifactRow> = manifest.entries.iter().map(entry_to_row).collect();
     let total_bytes: u64 = manifest.entries.iter().map(|e| e.bytes).sum();

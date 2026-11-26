@@ -1,4 +1,7 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: behavioral contract suite breadth; split by report family at P4 approved_by: p3-boot-slice
+//! Behavioral contract suite for `kernel-ir` reports / telemetry / audit wire
+//! shapes: tagged enums, serde renames, envelope invariants.
+
+// lasagna-ignore: ctx-bpe/token-budget (reason: behavioral contract suite breadth; split by report family at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeMap;
 use kernel_ir::idl::audit::{
     ArtifactRef, ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext,

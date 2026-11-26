@@ -28,6 +28,9 @@ impl LanguagePlugin for LangGoPlugin {
     fn evaluate_semantics(&self, input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         flow::evaluate_semantics(input)
     }
+    fn package_manifest_names(&self) -> &'static [&'static str] {
+        &["go.mod"]
+    }
     fn behavioral_test_cmd(&self, contract: &ContractState) -> Option<CompilerSpec> {
         flow::behavioral_test_cmd(contract)
     }

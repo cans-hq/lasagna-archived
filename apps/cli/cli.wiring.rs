@@ -1,4 +1,12 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: flat app layout: one wiring file per unit; split blocked until app layer hybrid at P4 approved_by: p3-boot-slice
+//! `apps/cli` wiring (P3): snapshot assembly, port/plugin mounting, and the
+//! command handlers behind every `lasagna` verb.
+//!
+//! Only the check-critical boot slice is mounted with live plugins; P2
+//! plugins (`sync-harnesses`, `cmd-scaffolder`, `lang-{ts,go,python}`,
+//! `codegen-idl`, `mcp-server`) degrade to explicit exit-7 refusals instead
+//! of panicking through their `todo!()` cores (ARCH §10.3 boot order).
+
+// lasagna-ignore: ctx-bpe/token-budget (reason: flat app layout: one wiring file per unit; split blocked until app layer hybrid at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,36 +20,44 @@ use kernel_ir::idl::config::ReportFormat;
 use kernel_ir::idl::telemetry::{CheckStateFooter, CheckOptions, Diagnostic, ExecutionScope, ScreenId};
 use kernel_ir::idl::workspace::{
     ContractId, ContractState, ControlFiles, DomainId, DomainManifest, LayerKind, LayoutOverride,
-    LockfileManifest, SourceUri, TopologyLayout, UnitId, UnitKind, UnitState, WorkspaceSnapshot,
+    LockfileManifest, SourceUri, TopologyLayout, UnitId, UnitState, WorkspaceSnapshot,
 };
 use plugin_abi::idl::hooks::{
     ContextPlugin, ContextSlice, ContextTier, ContractDiffHook, DemoteMode, DemoteOpts,
-    HookBundle, LifecyclePlugin, PromoteOpts, SyncPlugin, DemotionPlan, TransitionPlan,
+    HookBundle, LifecyclePlugin, PromoteOpts, DemotionPlan, TransitionPlan,
 };
 use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use domain_containment::flow::guard_scope::check_out_of_scope_output;
 use domain_containment::flow::guard_scope::ContainmentPorts;
 use domain_containment::flow::transition::{
     execute_demote, execute_promote, execute_promote_wave, PromoteOutcome,
 };
 use domain_containment::ContainmentScopeHook;
+use plugin_abi::idl::hooks::ScopeVerifyHook;
 use domain_pipeline::adapters::fs_workspace::{
     FsWorkspaceReader, FsWorkspaceWriter, OsDelegateRunner, RayonTreeSitterPool,
 };
 use domain_pipeline::flow::run_check::PipelinePorts;
-use domain_pipeline::ports::workspace_io::WorkspaceReaderPort;
+use domain_pipeline::adapters::WorkspaceReaderPort;
 use domain_pipeline::flow::run_check::execute_check_full;
 use domain_plugin_registry::adapters::fs_registry::{FsRegistryStore, OfflineBlockedFetcher};
+use domain_sandbox::adapters::stdio_sandbox::OsStdioSandbox;
 use domain_plugin_registry::flow::discover::{
     doctor_locked_plugins, reconcile_plugin_registry, route_external_command, RegistryPorts,
 };
 use plugin_ctx_bpe::CtxBpePlugin;
+use plugin_lang_go::LangGoPlugin;
+use plugin_lang_python::LangPythonPlugin;
 use plugin_lang_rust::LangRustPlugin;
+use plugin_lang_typescript::LangTypeScriptPlugin;
+use plugin_sync_harnesses::SyncHarnessesPlugin;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_rule_dag_purity::RuleDagPurityPlugin;
 use plugin_rule_topology::RuleTopologyPlugin;
 use platform_cache::adapters::fs_store::FsCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 const MACRO_ROOTS: [&str; 7] = ["domains", "plugins", "apps", "contracts", "platform", "frontend", "infra"];
+const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
 const EXIT_USAGE: u8 = 1;
 const EXIT_LIFECYCLE: u8 = 2;
 const EXIT_TOPOLOGY: u8 = 1;
@@ -164,17 +180,8 @@ fn layer_kind_of(name: &str) -> Option<LayerKind> {
         _ => return None,
     })
 }
-fn unit_kind_of(root: &str) -> UnitKind {
-    match root {
-        "domains" => UnitKind::Domain,
-        "plugins" => UnitKind::Plugin,
-        "apps" => UnitKind::App,
-        "contracts" => UnitKind::Contract,
-        "platform" => UnitKind::Platform,
-        "frontend" => UnitKind::Frontend,
-        _ => UnitKind::Infra,
-    }
-}
+
+
 fn topology_of(manifest: &DomainManifest) -> TopologyLayout {
     match &manifest.layout {
         Some(LayoutOverride::Uniform(kernel_ir::idl::workspace::LayoutStyle::Flat)) => TopologyLayout::Flat,
@@ -334,7 +341,7 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
                         content_hash,
                         abi_hash,
                         exported_types: Vec::new(),
-                        constants: Vec::new(),
+                        const_decls: Vec::new(),
                         phase: manifest.phase.clone(),
                         published_anchor: manifest.published_anchor.clone(),
                     },
@@ -398,11 +405,57 @@ fn assemble_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<Workspac
         unmapped_files: Vec::new(),
     })
 }
-fn prepare(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), String> {
-    let cfg = load_config(root)?;
-    let snap = assemble_snapshot(root, &cfg)?;
+
+fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String> {
+    let path = root.join(SNAPSHOT_CACHE_REL);
+    let bytes = serde_json::to_vec(snap).map_err(|err| format!("snapshot serialize: {err}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+    }
+    fs::write(&path, bytes).map_err(|err| format!("write {}: {err}", path.display()))
+}
+
+/// Structured preparation fault: `(exit code, message)` (L0 violations are
+/// exit 6/7, parse faults exit 1).
+pub(crate) struct PrepFault(pub u8, pub String);
+
+fn prepare(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), PrepFault> {
+    let cfg = load_config(root).map_err(|err| PrepFault(EXIT_USAGE, err))?;
+    // L0 pre-cache integrity (ARCH §6.1): hard-control-lock verification runs
+    // BEFORE any `.lasagna/**` write (snapshot persist included).
+    let scope_hook = ContainmentScopeHook;
+    let l0 = scope_hook
+        .verify_l0_hard_locks(root, &cfg.containment.hard_control_locks)
+        .map_err(|err| PrepFault(EXIT_FAULT, format!("L0 scope fault: {}", err.message)))?;
+    let reader = FsWorkspaceReader;
+    let l0_files = reader
+        .verify_l0_lockfiles(root)
+        .map_err(|err| PrepFault(EXIT_FAULT, format!("L0 lockfile fault: {err:?}")))?;
+    let has_error = |diags: &[kernel_ir::idl::telemetry::Diagnostic]| {
+        diags.iter().any(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error)
+    };
+    if has_error(&l0) || has_error(&l0_files) {
+        let first = l0
+            .iter()
+            .chain(l0_files.iter())
+            .find(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error);
+        let code = first.map(|d| d.exit_code).unwrap_or(EXIT_FAULT);
+        let msg = first.map(|d| d.message.clone()).unwrap_or_else(|| "L0 integrity fault".into());
+        return Err(PrepFault(code, msg));
+    }
+    let snap = assemble_snapshot(root, &cfg).map_err(|err| PrepFault(EXIT_USAGE, err))?;
+    persist_snapshot(root, &snap).map_err(|err| PrepFault(EXIT_FAULT, err))?;
     Ok((cfg, snap))
 }
+
+fn prep_die(err: PrepFault) -> ExitCode {
+    die(err.0, &err.1)
+}
+
+fn hex_trace(trace: [u8; 16]) -> String {
+    trace.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn format_str(cfg: &ResolvedGlobalConfig, cli_format: Option<&str>) -> String {
     match cli_format {
         Some(f) => f.to_string(),
@@ -413,38 +466,181 @@ fn format_str(cfg: &ResolvedGlobalConfig, cli_format: Option<&str>) -> String {
         },
     }
 }
+
+/// Emit a rendered report (§4.0.3 sink precedence: CLI `--output` >
+/// `reporting.output` > stdout): directory/`/`-suffixed targets synthesize
+/// the filename from `reporting.filename_template`; every file target is
+/// guarded by `check_out_of_scope_output` (live-source rejection, hard-lock
+/// rejection, `output_dir` scope). Returns the exit code to fail with, or
+/// `None` on success.
+fn synthesize_filename(
+    template: &str,
+    command: &str,
+    scope: &str,
+    trace_id: &str,
+    ext: &str,
+) -> Result<String, String> {
+    let known = ["command", "scope", "trace_id", "phase", "timestamp", "ext"];
+    let mut out = template.to_string();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close_rel) = after.find('}') else { break };
+        let var = &after[..close_rel];
+        if !known.contains(&var) {
+            return Err(format!("unknown filename_template variable `{var}` (allowed: {known:?})"));
+        }
+        rest = &after[close_rel + 1..];
+        let value = match var {
+            "command" => command.to_string(),
+            "scope" => scope.to_string(),
+            "trace_id" => trace_id.to_string(),
+            "phase" => String::new(),
+            "timestamp" => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs().to_string())
+                .unwrap_or_default(),
+            "ext" => ext.to_string(),
+            _ => String::new(),
+        };
+        out = out.replace(&format!("{{{var}}}"), &value);
+    }
+    Ok(out)
+}
+
+fn ext_of(format: &str) -> &'static str {
+    match format {
+        "sarif" => "sarif",
+        "agent-json" => "json",
+        _ => "txt",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_report(
+    root: &Path,
     cfg: &ResolvedGlobalConfig,
+    command: &str,
+    scope: &str,
+    trace_id: &str,
     rendered: &str,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
     strip_ansi: bool,
+    live_unit_files: &[PathBuf],
 ) -> Option<u8> {
-    let Some(raw) = output_path else {
+    let format = format_str(cfg, None);
+    let cli_target = output_path
+        .filter(|raw| *raw != "-")
+        .map(|raw| raw.to_string())
+        .or_else(|| cfg.reporting.output.clone());
+    let Some(raw_target) = cli_target else {
         println!("{rendered}");
         return None;
     };
-    let target = Path::new(raw);
-    let canonical_output_dir = cfg.reporting.output_dir.to_string_lossy();
-    let inside = target.starts_with(&cfg.reporting.output_dir) || raw.starts_with(canonical_output_dir.as_ref());
-    if !inside && !allow_out_of_scope {
-        return Some(6);
+    let target: PathBuf = if raw_target.ends_with('/') {
+        // Directory target: synthesize from the filename template.
+        let filename = synthesize_filename(
+            &cfg.reporting.filename_template,
+            command,
+            scope,
+            trace_id,
+            ext_of(&format),
+        )
+        .map_err(|err| {
+            eprintln!("lasagna: {err}");
+            err
+        })
+        .ok()?;
+        Path::new(&raw_target).join(filename)
+    } else if Path::new(&raw_target).is_dir() {
+        let filename = synthesize_filename(
+            &cfg.reporting.filename_template,
+            command,
+            scope,
+            trace_id,
+            ext_of(&format),
+        )
+        .map_err(|err| {
+            eprintln!("lasagna: {err}");
+            err
+        })
+        .ok()?;
+        Path::new(&raw_target).join(filename)
+    } else {
+        PathBuf::from(raw_target)
+    };
+    if let Err(err) = check_out_of_scope_output(
+        root,
+        &target,
+        &root.join(&cfg.reporting.output_dir),
+        &cfg.containment.hard_control_locks,
+        live_unit_files,
+        &cfg.reporting.filename_template,
+        allow_out_of_scope,
+    ) {
+        return match err {
+            domain_containment::flow::guard_scope::ContainmentError::LiveSourceOutputTarget(p) => {
+                eprintln!("lasagna: live-source output target rejected: {}", p.display());
+                Some(1)
+            }
+            domain_containment::flow::guard_scope::ContainmentError::InvalidFilenameTemplate(t) => {
+                eprintln!("lasagna: invalid filename template {t}");
+                Some(1)
+            }
+            domain_containment::flow::guard_scope::ContainmentError::HardLockTamper(p) => {
+                eprintln!("lasagna: hard-lock output target rejected: {}", p.display());
+                Some(6)
+            }
+            domain_containment::flow::guard_scope::ContainmentError::ScopeViolation(p) => {
+                eprintln!("lasagna: out-of-scope output target rejected: {} (use --allow-out-of-scope-write)", p.display());
+                Some(6)
+            }
+            other => {
+                let (code, message) = containment_exit(other);
+                eprintln!("lasagna: {message}");
+                Some(code)
+            }
+        };
     }
     match JsonlTelemetrySink::write_report_atomic(
-        target,
+        &target,
         rendered,
         strip_ansi,
         cfg.reporting.atomic_write,
         cfg.reporting.create_parent_dirs,
         cfg.reporting.max_bytes,
     ) {
-        Ok(_) => None,
+        Ok(truncated) => {
+            if truncated {
+                eprintln!(
+                    "lasagna: WARN report truncated at max_bytes {} (marked \"truncated\": true)",
+                    cfg.reporting.max_bytes
+                );
+            }
+            None
+        }
         Err(err) => {
             eprintln!("lasagna: report sink fault: {err:?}");
             Some(7)
         }
     }
 }
+
+/// `CheckStateFooter` on stderr (§4.0.3/§6.1): every file sink or
+/// `agent-json`/`sarif` stdout run emits it before termination.
+fn emit_state_footer(format: &str, output_path: Option<&str>, footer: Option<&kernel_ir::idl::telemetry::CheckStateFooter>) {
+    let file_sink = output_path.is_some();
+    let structured_stdout = output_path.is_none() && (format == "agent-json" || format == "sarif");
+    if !(file_sink || structured_stdout) {
+        return;
+    }
+    if let Some(footer) = footer {
+        eprintln!("{}", JsonlTelemetrySink::render_footer(footer));
+    }
+}
+
+
 fn mounted_hooks<'a>(
     cfg: &ResolvedGlobalConfig,
     telemetry: &'a JsonlTelemetrySink,
@@ -459,7 +655,7 @@ fn mounted_hooks<'a>(
         rules,
         lifecycle: Some(lifecycle),
         telemetry: Some(telemetry),
-        sync: None::<&dyn SyncPlugin>,
+        sync: Some(&SyncHarnessesPlugin),
         contract_diff: Some(contract_diff),
     }
 }
@@ -472,16 +668,17 @@ pub fn run_check_command(
 ) -> ExitCode {
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     let reader = FsWorkspaceReader;
     let runner = OsDelegateRunner;
     let cst_pool = RayonTreeSitterPool;
     let writer = FsWorkspaceWriter;
-    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer), Some(snap));
+    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer), Some(snap.clone()));
     let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
     let scope_hook = ContainmentScopeHook;
-    let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 1] = [&LangRustPlugin];
+    let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
+        [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
     let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 3] =
         [&RuleTopologyPlugin, &RuleDagPurityPlugin, &CtxBpePlugin];
     let lifecycle = LifecycleSddPlugin;
@@ -520,9 +717,27 @@ pub fn run_check_command(
                 Err(err) => return die(EXIT_FAULT, &format!("report render fault: {err:?}")),
             };
             let strip = output_path.is_some();
-            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, strip) {
+            let live_files: Vec<PathBuf> = snap
+                .units
+                .values()
+                .flat_map(|u| u.layers.values().flatten().chain(u.root_files.iter()).cloned())
+                .collect();
+            let scope_label = scope_label_of(&opts.scope);
+            if let Some(code) = write_report(
+                root,
+                &cfg,
+                "check",
+                &scope_label,
+                &hex_trace(opts.trace_id),
+                &rendered,
+                output_path,
+                allow_out_of_scope,
+                strip,
+                &live_files,
+            ) {
                 return die(code, "report sink rejected the output target");
             }
+            emit_state_footer(&format, output_path, Some(&report.footer));
             ExitCode::from(report.exit_code)
         }
         Err(err) => {
@@ -557,7 +772,7 @@ pub fn run_ctx_command(
     };
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     let reader = FsWorkspaceReader;
     let modules = match reader.collect_modules(&snap) {
@@ -595,7 +810,19 @@ pub fn run_ctx_command(
                 Ok(text) => text,
                 Err(err) => return die(EXIT_FAULT, &format!("ctx render fault: {err:?}")),
             };
-            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+            let trace = JsonlTelemetrySink::new_trace_id();
+            if let Some(code) = write_report(
+                root,
+                &cfg,
+                "ctx",
+                target,
+                &hex_trace(trace),
+                &rendered,
+                output_path,
+                allow_out_of_scope,
+                output_path.is_some(),
+                &[],
+            ) {
                 return die(code, "report sink rejected the output target");
             }
             ExitCode::from(report.exit_code)
@@ -634,7 +861,6 @@ fn containment_exit(err: domain_containment::flow::guard_scope::ContainmentError
         E::NotImplemented => (7, "containment adapter not implemented".into()),
         E::HardLockTamper(p) => (6, format!("hard-lock tamper at {}", p.display())),
         E::ScopeViolation(p) => (6, format!("scope violation at {}", p.display())),
-        E::LiveSourceOutputForbidden(p) => (1, format!("live-source output target {}", p.display())),
         E::LiveSourceOutputTarget(p) => (1, format!("live-source output target {}", p.display())),
         E::InvalidFilenameTemplate(t) => (1, format!("invalid filename template {t}")),
         E::DirtyTreeRequiresForce => (2, "dirty tree requires --force".into()),
@@ -674,7 +900,7 @@ pub fn run_promote_command(
     let started = Instant::now();
     let (cfg, mut snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     if let Err(err) = resolve_lifecycle_schema(&mut snap) {
         return die(EXIT_LIFECYCLE, &err);
@@ -735,6 +961,13 @@ pub fn run_promote_command(
                 Some(unit) => unit,
                 None => return die(EXIT_USAGE, &format!("unknown unit `{unit_raw}`")),
             };
+            // §9.2 step 3: verification stages + test globs run green BEFORE
+            // any manifest is written (dry-run skips the side-effecting check).
+            if !dry_run {
+                if let Err((code, message)) = verify_unit_before_promote(root, &cfg, &snap, unit_raw) {
+                    return die(code, &message);
+                }
+            }
             execute_promote(
                 root,
                 &lock_path,
@@ -790,6 +1023,7 @@ pub fn run_promote_command(
         ScreenId::PromotePlan
     };
     emit_screen_report(
+        root,
         &cfg,
         ScreenPayload::Promote(&report),
         "lasagna promote",
@@ -928,6 +1162,7 @@ fn next_action(id: &str, argv: &[&str]) -> kernel_ir::idl::telemetry::AgentActio
 
 /// Render a report screen through the telemetry renderers and emit it.
 fn emit_screen_report(
+    root: &Path,
     cfg: &ResolvedGlobalConfig,
     payload: ScreenPayload<'_>,
     command: &str,
@@ -943,16 +1178,91 @@ fn emit_screen_report(
             Ok(text) => text,
             Err(err) => return die(EXIT_FAULT, &format!("render fault: {err:?}")),
         };
+    let trace = JsonlTelemetrySink::new_trace_id();
     if let Some(code) = write_report(
+        root,
         cfg,
+        command,
+        "-",
+        &hex_trace(trace),
         &rendered,
         output_path,
         allow_out_of_scope,
         output_path.is_some(),
+        &[],
     ) {
         return die(code, "report sink rejected the output target");
     }
     ExitCode::from(exit_code)
+}
+
+/// §9.2 step 3: before promote writes any manifest, the verification
+/// stages + test globs of the target `ci_plan` must run green for the unit
+/// (the check pipeline honors the same `ci_plan.stages`/`test_globs` the
+/// `TransitionPlan` carries — one scoped run covers both).
+fn verify_unit_before_promote(
+    root: &Path,
+    cfg: &ResolvedGlobalConfig,
+    snap: &WorkspaceSnapshot,
+    unit_id: &str,
+) -> Result<(), (u8, String)> {
+    let reader = FsWorkspaceReader;
+    let runner = OsDelegateRunner;
+    let cst_pool = RayonTreeSitterPool;
+    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), None, Some(snap.clone()));
+    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let scope_hook = ContainmentScopeHook;
+    let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
+        [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
+    let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 3] =
+        [&RuleTopologyPlugin, &RuleDagPurityPlugin, &CtxBpePlugin];
+    let lifecycle = LifecycleSddPlugin;
+    let contract_diff = RuleDagPurityPlugin;
+    let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
+    let hooks = mounted_hooks(&cfg, &telemetry, &languages, &rules, &lifecycle, &contract_diff);
+    let opts = CheckOptions {
+        scope: ExecutionScope::Domain { target: unit_id.to_string() },
+        fail_fast: true,
+        strict: false,
+        base_ref: None,
+        page: 1,
+        limit: cfg.reporting.pagination.default_page_size,
+        tokens: false,
+        all: true,
+        units_page: 1,
+        bypass_pagination: false,
+        no_sync: true,
+        frozen: false,
+        trace_id: JsonlTelemetrySink::new_trace_id(),
+        prune_baseline: false,
+        prune_reason: None,
+        hard_control_locks: cfg.containment.hard_control_locks.clone(),
+    };
+    let _ = snap;
+    match execute_check_full(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
+        Ok(report) if report.exit_code == 0 => Ok(()),
+        Ok(report) => Err((
+            report.exit_code,
+            format!(
+                "promote verification failed for `{}`: {} error(s), first: {}",
+                unit_id,
+                report
+                    .diagnostics_page
+                    .items
+                    .iter()
+                    .filter(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error)
+                    .count(),
+                report
+                    .diagnostics_page
+                    .items
+                    .iter()
+                    .find(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error)
+                    .map(|d| d.message.clone())
+                    .unwrap_or_else(|| "unknown".into())
+            ),
+        )),
+        Err(err) => Err((EXIT_FAULT, format!("promote verification fault: {err:?}"))),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -973,7 +1283,7 @@ pub fn run_demote_command(
     let started = Instant::now();
     let (cfg, mut snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     if let Err(err) = resolve_lifecycle_schema(&mut snap) {
         return die(EXIT_LIFECYCLE, &err);
@@ -1032,6 +1342,7 @@ pub fn run_demote_command(
     };
     let exit_code = report.exit_code;
     emit_screen_report(
+        root,
         &cfg,
         ScreenPayload::Demote(&report),
         "lasagna demote",
@@ -1146,7 +1457,7 @@ pub fn run_sweep_command(
 ) -> ExitCode {
     let (cfg, _snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     let lock_path = root.join(".lasagna/.lock");
     let quarantine_dir = root.join(&cfg.containment.sweep.quarantine_dir);
@@ -1155,12 +1466,18 @@ pub fn run_sweep_command(
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let patterns = cfg.containment.sweep.auto_purge_patterns.clone();
+    // §8.3: the sweep planner reads the strangler freeze set and the
+    // control-plane lock set from the resolved config.
+    let legacy_paths: Vec<PathBuf> = cfg.topology.legacy_paths.iter().map(PathBuf::from).collect();
+    let hard_locks = cfg.containment.hard_control_locks.clone();
     match domain_containment::flow::guard_scope::run_sweep_report(
         root,
         &lock_path,
         &quarantine_dir,
         &scope,
         &patterns,
+        &legacy_paths,
+        &hard_locks,
         restore,
         JsonlTelemetrySink::new_trace_id(),
         &ports,
@@ -1175,7 +1492,19 @@ pub fn run_sweep_command(
                 Ok(text) => text,
                 Err(err) => return die(EXIT_FAULT, &format!("sweep render fault: {err:?}")),
             };
-            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+            let trace = JsonlTelemetrySink::new_trace_id();
+            if let Some(code) = write_report(
+                root,
+                &cfg,
+                "sweep",
+                &scope_label(&scope),
+                &hex_trace(trace),
+                &rendered,
+                output_path,
+                allow_out_of_scope,
+                output_path.is_some(),
+                &[],
+            ) {
                 return die(code, "report sink rejected the output target");
             }
             ExitCode::from(report.exit_code)
@@ -1186,13 +1515,33 @@ pub fn run_sweep_command(
         }
     }
 }
+
+/// `--scope` label for report filenames.
+fn scope_label(scope: &ExecutionScope) -> String {
+    scope_label_of(scope)
+}
+
+fn scope_label_of(scope: &ExecutionScope) -> String {
+    match scope {
+        ExecutionScope::Global => "global".into(),
+        ExecutionScope::Domain { target } => target.clone(),
+        ExecutionScope::App { target } => format!("app:{target}"),
+        ExecutionScope::Wave { target } => format!("wave:{target}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// plugin / external
+// ---------------------------------------------------------------------------
+
+
 pub fn run_plugin_command(
     root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
     let (cfg, _snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     let verb = args.first().map(String::as_str).unwrap_or("list");
     let store = FsRegistryStore;
@@ -1200,6 +1549,10 @@ pub fn run_plugin_command(
     let ports = RegistryPorts::new(&store, Some(&fetcher));
     let lockfile_path = root.join(&cfg.plugins.lockfile);
     let download_dir = root.join(&cfg.plugins.remote.download_dir);
+    let lock = match domain_plugin_registry::flow::discover::read_lockfile_manifest(&ports, &lockfile_path) {
+        Ok(lock) => lock,
+        Err(err) => return die(EXIT_FAULT, &format!("lockfile read fault: {err:?}")),
+    };
     match verb {
         "list" | "doctor" => {
             match doctor_locked_plugins(
@@ -1222,7 +1575,19 @@ pub fn run_plugin_command(
                         Ok(text) => text,
                         Err(err) => return die(EXIT_FAULT, &format!("plugin render fault: {err:?}")),
                     };
-                    if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+                    let trace = JsonlTelemetrySink::new_trace_id();
+                    if let Some(code) = write_report(
+                        root,
+                        &cfg,
+                        "plugin",
+                        "list",
+                        &hex_trace(trace),
+                        &rendered,
+                        output_path,
+                        allow_out_of_scope,
+                        output_path.is_some(),
+                        &[],
+                    ) {
                         return die(code, "report sink rejected the output target");
                     }
                     ExitCode::from(report.exit_code)
@@ -1230,11 +1595,32 @@ pub fn run_plugin_command(
                 Err(err) => die(EXIT_FAULT, &format!("plugin doctor fault: {err:?}")),
             }
         }
-        "add" => die(
+        "add" | "update" | "remove" => die(
             EXIT_FAULT,
-            "plugin add requires network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)",
+            "plugin add/update/remove require network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)",
         ),
-        other => die(EXIT_USAGE, &format!("unknown plugin subcommand `{other}` (list|doctor|add)")),
+        "fetch" => {
+            // §7.3: fetch honors the lockfile; with offline runtime enforced
+            // it fails honestly instead of silently no-opping.
+            let uris = match domain_plugin_registry::flow::fetch::resolve_locked_fetch_uris(&lock) {
+                Ok(uris) => uris,
+                Err(err) => return die(EXIT_FAULT, &format!("lockfile uri fault: {err:?}")),
+            };
+            match domain_plugin_registry::flow::fetch::fetch_locked_batch(
+                &lockfile_path,
+                &download_dir,
+                cfg.plugins.remote.enforce_offline_runtime,
+                &uris,
+                &ports,
+            ) {
+                Ok(_) => die(EXIT_FAULT, "plugin fetch completed; re-run lasagna plugin doctor"),
+                Err(domain_plugin_registry::flow::discover::RegistryError::OfflineNetworkForbidden) => {
+                    die(EXIT_FAULT, "plugin fetch requires network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)")
+                }
+                Err(err) => die(EXIT_FAULT, &format!("plugin fetch fault: {err:?}")),
+            }
+        }
+        other => die(EXIT_USAGE, &format!("unknown plugin subcommand `{other}` (list|doctor|add|fetch|update|remove)")),
     }
 }
 pub fn run_external_command(
@@ -1248,7 +1634,7 @@ pub fn run_external_command(
     };
     let (cfg, _snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     let store = FsRegistryStore;
     let ports = RegistryPorts::new(&store, None);
@@ -1280,7 +1666,6 @@ pub fn run_external_command(
                     &format!("command `{verb}` does not opt into --scope (supports_scope: false)"),
                 );
             }
-            let _ = spec;
             let binary = root.join(&cfg.plugins.remote.download_dir).join(verb);
             if !binary.exists() {
                 return die(
@@ -1288,13 +1673,41 @@ pub fn run_external_command(
                     &format!("external plugin binary for `{verb}` is not cached offline ({} missing)", binary.display()),
                 );
             }
-            let status = std::process::Command::new(&binary)
-                .args(args.iter().skip(1))
-                .current_dir(root)
-                .status();
-            match status {
-                Ok(status) => ExitCode::from(status.code().map(|c| c as u8).unwrap_or(EXIT_FAULT)),
-                Err(err) => die(EXIT_FAULT, &format!("spawn {}: {err}", binary.display())),
+            // §7.3–§7.5: external plugin execution is sandboxed (env scrub,
+            // capability guard, bounded timeout, JSON-RPC stdio) — never a
+            // raw `std::process::Command` on the binary.
+            let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
+            let sandbox = OsStdioSandbox;
+            let sandbox_ports =
+                domain_sandbox::flow::dispatch_cmd::SandboxPorts::new(&sandbox, Some(&telemetry));
+            let init = plugin_abi::idl::wire::InitRequest {
+                abi_version: "1.0.0".to_string(),
+                repo_root: root.to_path_buf(),
+                plugin_config: serde_json::Value::Null,
+                active_domains: Vec::new(),
+            };
+            let granted = lock
+                .plugins
+                .get(&spec.plugin_id)
+                .map(|entry| entry.capabilities.clone())
+                .unwrap_or(kernel_ir::idl::lifecycle::CapabilitySpec {
+                    fs_read: Vec::new(),
+                    fs_write: Vec::new(),
+                    exec: Vec::new(),
+                    net: false,
+                });
+            match domain_sandbox::flow::dispatch_cmd::run_cmd_plugin(
+                &binary,
+                &granted,
+                &cfg.containment.isolation.env_scrub,
+                cfg.plugins.sandbox.stdio_process_timeout_ms,
+                &init,
+                verb.to_string(),
+                args.iter().skip(1).cloned().collect(),
+                &sandbox_ports,
+            ) {
+                Ok(code) => ExitCode::from(code.0),
+                Err(err) => die(EXIT_FAULT, &format!("sandbox dispatch fault: {err:?}")),
             }
         }
         None => die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna plugin list`")),
@@ -1340,7 +1753,7 @@ pub fn run_contract_command(
 ) -> ExitCode {
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
-        Err(err) => return die(EXIT_USAGE, &err),
+        Err(err) => return prep_die(err),
     };
     let verb = args.first().map(String::as_str).unwrap_or("diff");
     match verb {
@@ -1361,7 +1774,19 @@ pub fn run_contract_command(
                 Ok(text) => text,
                 Err(err) => return die(EXIT_FAULT, &format!("contract render fault: {err:?}")),
             };
-            if let Some(code) = write_report(&cfg, &rendered, output_path, allow_out_of_scope, output_path.is_some()) {
+            let trace = JsonlTelemetrySink::new_trace_id();
+            if let Some(code) = write_report(
+                root,
+                &cfg,
+                "contract",
+                "diff",
+                &hex_trace(trace),
+                &rendered,
+                output_path,
+                allow_out_of_scope,
+                output_path.is_some(),
+                &[],
+            ) {
                 return die(code, "report sink rejected the output target");
             }
             ExitCode::from(report.exit_code)

@@ -1,12 +1,68 @@
-(import_statement source: (string) @raw_import)
-(export_statement (export_clause (export_specifier alias: (_) @export_alias)))
-(export_statement) @export_sym
-(throw_statement (new_expression constructor: (identifier) @stub_ctor (#eq? @stub_ctor "NotImplementedError")))
-(string) @sql_table
-(call_expression function: (identifier) @test_fn (#match? @test_fn "^(describe|it|test)$"))
-(call_expression function: (member_expression) @purity_call)
-(binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math
-(for_statement body: (statement_block) @loop_io)
-(predefined_type) @lossy_primitive
-(catch_clause body: (statement_block) @silent_slop)
-(identifier) @banned_stem
+; LASAGNA canonical query sections (ARCH §7.2/§8.4) — TypeScript grammar.
+
+; @lasagna-query exports
+(function_declaration name: (identifier) @exports body: (statement_block) @body) @decl
+(lexical_declaration (variable_declarator name: (identifier) @exports)) @decl
+(class_declaration name: (type_identifier) @exports) @decl
+(method_definition name: (property_identifier) @exports body: (statement_block) @body) @decl
+(interface_declaration name: (type_identifier) @exports) @decl
+(type_alias_declaration name: (type_identifier) @exports) @decl
+(enum_declaration name: (identifier) @exports) @decl
+(export_statement (lexical_declaration (variable_declarator name: (identifier) @exports))) @decl
+(export_statement (export_clause) @exports) @decl
+
+; @lasagna-query imports
+(import_statement) @imports
+
+; @lasagna-query stubs
+(throw_statement value: (new_expression constructor: (identifier) @stub_id (#eq? @stub_id "NotImplementedError"))) @stubs
+
+; @lasagna-query sql_tables
+((string) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
+((template_string) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
+
+; @lasagna-query tests
+(call_expression function: (identifier) @tests_fn (#match? @tests_fn "^(describe|it|test)$")) @tests
+(call_expression function: (member_expression object: (identifier) @tests_obj (#eq? @tests_obj "describe") property: (property_identifier) @tests_prop (#eq? @tests_prop "only"))) @tests
+(method_definition name: (property_identifier) @tests_fn (#eq? @tests_fn "test")) @tests
+
+; @lasagna-query purity
+((call_expression) @purity) @purity_call
+
+; @lasagna-query flow_math
+(binary_expression operator: "+" @flow_math)
+(binary_expression operator: "-" @flow_math)
+(binary_expression operator: "*" @flow_math)
+(binary_expression operator: "/" @flow_math)
+(binary_expression operator: "%" @flow_math)
+
+; @lasagna-query loop_io
+(for_statement body: (statement_block (expression_statement (call_expression function: (member_expression object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+(for_statement body: (statement_block (expression_statement (call_expression function: (member_expression object: (member_expression object: (this) property: (property_identifier) @loop_recv (#eq? @loop_recv "ports"))) @loop_io)))))
+(while_statement body: (statement_block (expression_statement (call_expression function: (member_expression object: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+(call_expression
+  function: (member_expression
+    object: (call_expression
+      function: (member_expression
+        object: (identifier) @loop_obj (#eq? @loop_obj "Promise")
+        property: (property_identifier) @loop_prop (#eq? @loop_prop "all")))
+    property: (property_identifier) @loop_map (#eq? @loop_map "map"))) @loop_io
+
+
+; @lasagna-query primitives
+(property_signature name: (property_identifier) @field type: (type_annotation (predefined_type) @type)) @primitives
+(public_field_definition name: (property_identifier) @field type: (type_annotation (predefined_type) @type)) @primitives
+
+; @lasagna-query slop
+(return_statement value: [(true) (false) (number) (string) (template_string)]) @slop
+(function_declaration name: (identifier) @fn parameters: (formal_parameters) @params body: (statement_block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
+
+
+; @lasagna-query stems
+(function_declaration name: (identifier) @stems)
+(class_declaration name: (type_identifier) @stems)
+(interface_declaration name: (type_identifier) @stems)
+(method_definition name: (property_identifier) @stems)
+(const_declaration (variable_declarator name: (identifier) @stems))
+(public_field_definition name: (property_identifier) @stems)
+(type_alias_declaration name: (type_identifier) @stems)

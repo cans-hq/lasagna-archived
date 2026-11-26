@@ -1,15 +1,8 @@
 use kernel_ir::idl::workspace::{IndexedCommandSpec, PluginIndex};
 use sha2::{Digest, Sha256};
 use super::uri_guard::{is_reserved_verb, RegistryFault};
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(HEX[(byte >> 4) as usize] as char);
-        text.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    text
-}
+pub(crate) use kernel_ir::idl::module_ir::hex_encode;
+
 pub(crate) fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     fn nibble(byte: u8) -> Option<u8> {
         match byte {

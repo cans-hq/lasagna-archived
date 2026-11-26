@@ -3,6 +3,34 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PhaseId(pub String);
 
+impl PhaseId {
+    /// Strict rank parse (`P0..P9` → `Some(0..9)`); anything else is `None`.
+    /// Canonical single source (§4 dedup) — callers decide their own fallback.
+    pub fn rank(&self) -> Option<u8> {
+        let digits = self.0.strip_prefix('P')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u8>().ok()
+    }
+
+    /// Lenient rank (`unwrap_or(0)`) for ordering fallbacks on unknown ids.
+    pub fn rank_or_zero(&self) -> u8 {
+        self.rank().unwrap_or(0)
+    }
+}
+
+/// Strict rank parse for bare phase strings (`"P3"` → `Some(3)`); anything
+/// else is `None`. Canonical single source (§4 dedup) for callers holding a
+/// `&str` instead of a `PhaseId`.
+pub fn phase_rank_of(phase: &str) -> Option<u8> {
+    let digits = phase.strip_prefix('P')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u8>().ok()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ApprovalEscalationTrigger {
     ContractsChanged,

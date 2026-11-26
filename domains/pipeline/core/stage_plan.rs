@@ -1,4 +1,4 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: stage planning; split scope/graph/phase helpers at P4 approved_by: p3-boot-slice
+// lasagna-ignore: ctx-bpe/token-budget (reason: stage planning; split scope/graph/phase helpers at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::{
@@ -90,11 +90,7 @@ pub(crate) fn layer_of_file_in_unit(unit: &UnitState, file: &Path) -> Option<Lay
     None
 }
 pub(crate) fn phase_rank(phase: &PhaseId) -> Option<u32> {
-    let digits = phase.0.strip_prefix('P')?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<u32>().ok()
+    phase.rank().map(u32::from)
 }
 pub(crate) fn layer_segment(layer: LayerKind) -> &'static str {
     match layer {

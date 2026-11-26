@@ -10,7 +10,7 @@ use plugin_abi::idl::hooks::{
 };
 
 use crate::core::stage_plan::{
-    build_domain_graph, extract_published_contracts, filter_unit_diagnostics, global_rule_config,
+    build_domain_graph, extract_published_contracts, global_rule_config,
     resolve_max_workers, unit_scope_specs, unit_stage_enabled, unit_test_globs,
 };
 use crate::flow::run_check::{PipelineError, PipelinePorts};
@@ -131,9 +131,10 @@ pub fn collect_cst_modules(
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
     cache: Option<&dyn ModuleCacheHook>,
+    baseline_digest: Option<[u8; 32]>,
 ) -> Result<(Vec<ParsedModule>, Option<f64>), PipelineError> {
     match ports.cst_pool {
-        Some(pool) => Ok(pool.parse_with_grammars(snap, &collect_grammars(hooks), cache)?),
+        Some(pool) => Ok(pool.parse_with_grammars(snap, &collect_grammars(hooks), cache, baseline_digest)?),
         None => Ok((ports.reader.collect_modules(snap)?, None)),
     }
 }
@@ -169,63 +170,28 @@ fn collect_l4_specs(
     specs
 }
 
-fn unit_in_scope(
-    uid: &UnitId,
+
+
+
+/// Load the unit's package manifests (bounded read, unit root only) for the
+/// L4 semantic pass. Missing files are simply absent from the list.
+fn read_package_manifests(
+    root: &Path,
+    lang: &dyn LanguagePlugin,
     unit: &kernel_ir::idl::workspace::UnitState,
-    snap: &WorkspaceSnapshot,
-    scoped: &BTreeSet<UnitId>,
-    affected: Option<&BTreeSet<UnitId>>,
-    stage: u8,
-) -> bool {
-    scoped.contains(uid)
-        && !affected.is_some_and(|a| !a.contains(uid))
-        && unit_stage_enabled(snap, unit, stage)
-}
-
-fn collect_compiler_specs(
-    langs: &BTreeMap<String, &dyn LanguagePlugin>,
-    snap: &WorkspaceSnapshot,
-    scoped: &BTreeSet<UnitId>,
-    affected: Option<&BTreeSet<UnitId>>,
-) -> Vec<CompilerSpec> {
-    snap.units
-        .iter()
-        .filter(|(uid, u)| unit_in_scope(uid, u, snap, scoped, affected, 4))
-        .filter_map(|(_, u)| langs.get(&u.manifest.language).map(|l| (u, *l)))
-        .flat_map(|(u, l)| l.compiler_cmd(u).into_iter().chain(l.semantic_analyzer_cmd(u)))
-        .collect()
-}
-
-fn eval_unit_semantics(
-    langs: &BTreeMap<String, &dyn LanguagePlugin>,
-    snap: &WorkspaceSnapshot,
-    modules: &[ParsedModule],
-    graph: &DomainGraph,
-    compiler_diags: &[Diagnostic],
-    scoped: &BTreeSet<UnitId>,
-    affected: Option<&BTreeSet<UnitId>>,
-) -> Vec<Diagnostic> {
-    let published = extract_published_contracts(snap);
-    snap.units
-        .iter()
-        .filter(|(uid, u)| unit_in_scope(uid, u, snap, scoped, affected, 4))
-        .filter_map(|(_, u)| langs.get(&u.manifest.language).map(|l| (u, *l)))
-        .flat_map(|(unit, lang)| {
-            let unit_compiler_diags = filter_unit_diagnostics(compiler_diags, unit);
-            let input = SemanticEvalInput {
-                unit,
-                modules,
-                graph,
-                compiler_diagnostics: &unit_compiler_diags,
-                target_phase: unit.manifest.phase.clone(),
-                published_contracts: &published,
-            };
-            lang.evaluate_semantics(&input)
-        })
-        .collect()
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for name in lang.package_manifest_names() {
+        let path = root.join(&unit.root_dir).join(name);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            out.push((name.to_string(), text));
+        }
+    }
+    out
 }
 
 pub fn run_l4_compiler(
+    root: &Path,
     ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
@@ -245,9 +211,11 @@ pub fn run_l4_compiler(
             continue;
         }
         let Some(lang) = langs.get(&unit.manifest.language) else { continue };
+        let package_manifests = read_package_manifests(root, *lang, unit);
         let input = SemanticEvalInput {
             unit, modules, graph, compiler_diagnostics: &compiler_diags,
             target_phase: unit.manifest.phase.clone(), published_contracts: &published,
+            package_manifests: &package_manifests,
         };
         semantic_diags.extend(lang.evaluate_semantics(&input));
     }

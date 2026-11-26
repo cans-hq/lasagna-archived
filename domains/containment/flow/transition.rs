@@ -1,4 +1,4 @@
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: transition flows; split promote/demote waves at P4 approved_by: p3-boot-slice
+// lasagna-ignore: ctx-bpe/token-budget (reason: transition flows; split promote/demote waves at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::audit::{
@@ -13,7 +13,7 @@ use plugin_abi::idl::hooks::{
     RepoMapUnitEntry, SyncPlugin, TransitionEvent, TransitionPlan,
 };
 use crate::core::quarantine::required_demote_approval;
-use crate::core::scope_guard::{build_sign_payload, has_signed_escalation, resolve_unit_contract_dir};
+use crate::core::scope_guard::{build_sign_payload, has_signed_escalation, resolve_unit_contract_dir, normalize_lexical, path_starts_with_os};
 use crate::flow::guard_scope::{ContainmentError, ContainmentPorts};
 use crate::ports::git_containment::WorktreePort;
 #[derive(Debug, Clone)]
@@ -457,6 +457,24 @@ fn execute_restore_checkout(
         if mounts_demoted {
             worktree.checkout_restore(root, sha, &app.root_dir)?;
         }
+
+    // §8.3 demote-restore hygiene: `checkout_restore` restores tracked
+    // bytes but leaves worktree-only files (agent debris, uncommitted
+    // experiments) on disk. Sweep them into quarantine — non-destructive,
+    // and the tree is byte-clean against the anchor afterwards
+    // (SCN-LIFE-DEMOTE-RESTORE-TN-RS-005: `uncommitted.rs` is absent).
+    // The demote flow already holds `.lasagna/.lock`.
+    let unit_root = normalize_lexical(&unit.root_dir);
+    let leftovers: Vec<PathBuf> = worktree
+        .dirty_files(root)?
+        .into_iter()
+        .filter(|p| path_starts_with_os(&normalize_lexical(p), &unit_root))
+        .collect();
+    if !leftovers.is_empty() {
+        let quarantine_dir = root.join(".lasagna/quarantine");
+        worktree.move_to_quarantine(root, &leftovers, &quarantine_dir)?;
+    }
+
     }
     Ok(Some(hash))
 }

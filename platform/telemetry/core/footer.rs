@@ -5,7 +5,7 @@
 //! `unsafe` blocks, and no print macros — all variability flows in via the
 //! typed report structs, so every renderer here is byte-deterministic.
 
-// lasagna:waive ctx-bpe/token-budget until:P4 reason: renderer family; split hud/envelope/screen renderers at P4 approved_by: p3-boot-slice
+// lasagna-ignore: ctx-bpe/token-budget (reason: renderer family; split hud/envelope/screen renderers at P4, until: P4, approved_by: p3-boot-slice)
 use kernel_ir::idl::config::PaginationConfig;
 use kernel_ir::idl::reports::{
     ActionReceiptReport, CheckReport, CodegenReport, ContextPackReport, ContractDiffReport,
@@ -1148,13 +1148,6 @@ fn join_or_none(parts: &[String]) -> String {
     }
 }
 
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
 fn hex_id(bytes: &[u8; 16]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push(HEX_DIGITS[(b >> 4) as usize] as char);
-        s.push(HEX_DIGITS[(b & 0x0f) as usize] as char);
-    }
-    s
+    kernel_ir::idl::module_ir::hex_encode(bytes)
 }

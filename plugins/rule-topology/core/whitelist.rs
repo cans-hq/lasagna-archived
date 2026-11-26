@@ -1,17 +1,27 @@
+//! L1 topology rule evaluation for `rule-topology` (P3).
+//!
+//! Enforces whitelist membership, depth, dir-layer file limits, banned
+//! stems/patterns, and zero-loc modules from the serialized topology config.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
 use serde_json::Value;
+
 const EXIT_TOPOLOGY: u8 = 1;
+
 fn str_list(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default()
 }
+
 fn u32_of(v: Option<&Value>) -> Option<u32> {
     v.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
 }
+
 fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
     let direct = cfg.get(key).filter(|v| !v.is_null());
     direct
@@ -19,42 +29,15 @@ fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
         .or_else(|| cfg.get("snapshot").and_then(|s| s.get(key)).filter(|v| !v.is_null()))
         .or_else(|| cfg.get("snapshot").and_then(|s| s.get("config")).and_then(|c| c.get(key)).filter(|v| !v.is_null()))
 }
+
 fn topology_of(cfg: &Value) -> Option<&Value> {
     section(cfg, "topology")
 }
-fn glob_match(pattern: &str, path: &str) -> bool {
-    let pat: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    seg_match(&pat, &segs)
-}
-fn seg_match(pat: &[&str], segs: &[&str]) -> bool {
-    match pat.first() {
-        None => segs.is_empty(),
-        Some(&"**") => {
-            if pat.len() == 1 {
-                return true;
-            }
-            (0..=segs.len()).any(|skip| seg_match(&pat[1..], &segs[skip..]))
-        }
-        Some(p) => match segs.first() {
-            Some(s) if seg_lit_match(p, s) => seg_match(&pat[1..], &segs[1..]),
-            _ => false,
-        },
-    }
-}
-fn seg_lit_match(pat: &str, text: &str) -> bool {
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    lit_go(&p, &t)
-}
-fn lit_go(p: &[char], t: &[char]) -> bool {
-    match p.first() {
-        None => t.is_empty(),
-        Some('*') => (0..=t.len()).any(|skip| lit_go(&p[1..], &t[skip..])),
-        Some('?') => !t.is_empty() && lit_go(&p[1..], &t[1..]),
-        Some(c) => !t.is_empty() && t[0] == *c && lit_go(&p[1..], &t[1..]),
-    }
-}
+
+// Canonical `**`-aware glob matcher: `plugin_abi::idl::hooks::glob_match`
+// (§4 dedup — one matcher shared by both rule plugins; `globset` dropped).
+use plugin_abi::idl::hooks::glob_match;
+
 fn diagnostic(
     rule_id: &str,
     code: &str,
@@ -80,6 +63,152 @@ fn diagnostic(
         actions: Vec::new(),
     }
 }
+
+/// Word parts of a declaration identifier (`SessionManager` →
+/// `["session", "manager"]`, `shared_state` → `["shared", "state"]`).
+fn stem_words(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower = false;
+    for ch in name.chars() {
+        if ch == '_' || ch == '-' {
+            if !current.is_empty() {
+                out.push(current.to_lowercase());
+                current = String::new();
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower && !current.is_empty() {
+            out.push(current.to_lowercase());
+            current = String::new();
+        }
+        prev_lower = ch.is_lowercase() || ch.is_ascii_digit();
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        out.push(current.to_lowercase());
+    }
+    out
+}
+
+/// `SEMANTIC_STEM_EVASION` on AST declaration identifiers (ARCH §5.1:
+/// file stems AND identifiers — `SessionManager`, `FooConstants`, and
+/// versioned copies are dumping-ground names wherever they appear).
+fn semantic_stem_evasion(
+    m: &ParsedModule,
+    banned_stems: &[String],
+    banned_patterns: &[String],
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    if banned_stems.is_empty() && banned_patterns.is_empty() {
+        return diags;
+    }
+    for hit in m.captures.get("stems").into_iter().flatten() {
+        let Some(name) = &hit.symbol else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        let words = stem_words(name);
+        let stem_hit = banned_stems
+            .iter()
+            .any(|b| words.iter().any(|w| w == &b.to_lowercase()));
+        let lowered = name.to_lowercase();
+        let pattern_hit = banned_patterns.iter().any(|p| {
+            let pat = p
+                .trim_start_matches('^')
+                .trim_start_matches(".*")
+                .trim_end_matches('$')
+                .to_lowercase();
+            (!pat.is_empty() && pat.starts_with('_') && lowered.ends_with(&pat))
+                || (pat.starts_with('.') && lowered.ends_with(&pat))
+        });
+        if !stem_hit && !pattern_hit {
+            continue;
+        }
+        diags.push(diagnostic(
+            "rule-topology/semantic-stem-evasion",
+            "SEMANTIC_STEM_EVASION",
+            format!("declaration identifier `{name}` matches a banned stem/pattern"),
+            "rename to a domain-owned concept",
+            &m.path,
+            m.domain.as_ref(),
+        ));
+    }
+    diags
+}
+
+/// `rule-topology/rule-of-three-clones` (P4): structurally identical
+/// function bodies across >= 3 units with a non-trivial subtree
+/// (>= 40 tokens of body). Trivial constructors and error propagation are
+/// naturally below the size floor.
+fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    // Scaffolded strictly at P4 (ARCH §5.4): the workspace phase gates it.
+    let rank = cfg
+        .get("current_phase")
+        .or_else(|| cfg.get("phase"))
+        .and_then(Value::as_str)
+        .and_then(kernel_ir::idl::lifecycle::phase_rank_of);
+    if rank.is_none_or(|r| r < 4) {
+        return diags;
+    }
+    // normalized body -> (unit set, sample file)
+    let mut bodies: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, std::path::PathBuf, String)> =
+        std::collections::BTreeMap::new();
+    for m in batch {
+        let is_core = m.layer == Some(kernel_ir::idl::workspace::LayerKind::Core);
+        if !is_core {
+            continue;
+        }
+        let unit = m
+            .path
+            .components()
+            .take(2)
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        for hit in m.captures.get("exports").into_iter().flatten() {
+            let Some(body) = hit.metadata.get("body") else { continue };
+            let normalized: String = body
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            // non-trivial subtree floor: >= 40 tokens of normalized body
+            if normalized.split_whitespace().count() < 40 {
+                continue;
+            }
+            let entry = bodies
+                .entry(normalized)
+                .or_insert_with(|| (std::collections::BTreeSet::new(), m.path.clone(), hit.symbol.clone().unwrap_or_default()));
+            entry.0.insert(unit.clone());
+        }
+    }
+    for (body, (units, file, symbol)) in bodies {
+        if units.len() < 3 {
+            continue;
+        }
+        diags.push(diagnostic(
+            "rule-topology/rule-of-three-clones",
+            "RULE_OF_THREE_CLONE",
+            format!(
+                "function `{}` duplicated across {} units ({}…)",
+                symbol,
+                units.len(),
+                body.chars().take(60).collect::<String>()
+            ),
+            "extract the shared utility into the owning unit or a contract",
+            &file,
+            None,
+        ));
+    }
+    diags
+}
+
 fn macro_root(path: &str) -> Option<&str> {
     let first = path.split('/').next()?;
     match first {
@@ -87,6 +216,7 @@ fn macro_root(path: &str) -> Option<&str> {
         _ => None,
     }
 }
+
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let topo = topology_of(cfg);
@@ -111,9 +241,14 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let dir_layer_max: Option<u32> = file_limits
         .and_then(|f| f.get("dir_layer"))
         .and_then(|d| u32_of(d.get("max")));
+
     for m in batch {
         let path_str = m.path.to_string_lossy().into_owned();
         let rel = path_str.trim_start_matches("./").to_string();
+
+        // zero-loc: modules with zero staged content are structural refuse.
+        // (bpe_tokens is the staged content size proxy — CST-less staging
+        // still sizes the file; AST-carrying modules keep their real count.)
         if reject_zero_loc {
             let loc = m.bpe_tokens as usize
                 + m.exports.len()
@@ -130,6 +265,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
+
+        // banned stems: utils/helpers/common/misc/shared/temp/scratch/debug.
         if !banned_stems.is_empty() {
             let stems: Vec<&str> = rel
                 .split('/')
@@ -147,6 +284,13 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
+
+        // SEMANTIC_STEM_EVASION: AST declaration identifiers (§5.1) — the
+        // filename check above cannot see `SessionManager` in a well-named
+        // file; the `stems` capture closes the evasion.
+        diags.extend(semantic_stem_evasion(m, &banned_stems, &banned_patterns));
+
+        // banned patterns: _v2, _old, _copy, .bak, .tmp.
         for pat in &banned_patterns {
             let regex_like = pat.trim_start_matches('^').trim_end_matches('$');
             let suffix = regex_like.strip_prefix("^.*").or_else(|| regex_like.strip_prefix(".*")).unwrap_or(regex_like);
@@ -165,6 +309,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 }
             }
         }
+
+        // depth: paths deeper than max_depth inside a unit root are illegal.
         if let Some(max) = max_depth {
             if let Some(root) = macro_root(&rel) {
                 let depth = rel.split('/').count().saturating_sub(2);
@@ -181,6 +327,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 }
             }
         }
+
+        // dir-layer file limits: more files than dir_layer.max in one layer dir.
         if let Some(max_files) = dir_layer_max {
             let mut parent = m.path.clone();
             parent.pop();
@@ -203,6 +351,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
+
+        // whitelist: files outside unit roots must match root_allowlist.
         if !root_allowlist.is_empty() {
             let in_unit_root = macro_root(&rel).is_some();
             let whitelisted = root_allowlist
@@ -220,11 +370,16 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
     }
+
+    // max-pragmas-per-unit: waiver pressure per unit.
     let pragma_max: u32 = cfg
         .get("max_pragmas_per_unit")
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(3);
+    // rule-of-three clones (P4-only, batch level)
+    diags.extend(rule_of_three_clones(batch, cfg));
+
     let mut per_unit: BTreeSet<(String, String)> = BTreeSet::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for m in batch {
@@ -248,5 +403,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             ));
         }
     }
+
     diags
 }

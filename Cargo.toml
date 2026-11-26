@@ -30,7 +30,12 @@ license = "Apache-2.0"
 [workspace.dependencies]
 clap = { version = "4.5.20", features = ["derive"] }
 rayon = "1.10.0"
-tree-sitter = "0.24.4"
+tree-sitter = "0.25.6"
+tree-sitter-language = "0.1"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-python = "0.23"
 tiktoken-rs = "0.6.0"
 blake3 = "1.5.5"
 bincode = "1.3.3"
@@ -42,6 +47,8 @@ uuid = { version = "1.11.0", features = ["v7"] }
 globset = "0.4.15"
 which = "7.0.0"
 sha2 = "0.10"
+
+# Minimum-resource profile: minimal RAM, zero debug symbols, single codegen unit, no incremental cache bloat
 [profile.min-res]
 inherits = "dev"
 opt-level = 0

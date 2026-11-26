@@ -17,7 +17,9 @@ pub fn diff_contracts(
         .flat_map(|u| u.layers.values().flatten().cloned())
         .collect();
     let blobs = port.read_base_blobs(base_ref, &paths);
-    dag::compute_contract_diff(base_ref, target, allow_contract_change, snap, blobs)
+    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let live = port.read_live_blobs(&root, &paths);
+    dag::compute_contract_diff(base_ref, target, allow_contract_change, snap, blobs, live)
 }
 
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {

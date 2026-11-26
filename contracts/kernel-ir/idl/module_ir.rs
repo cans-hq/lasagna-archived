@@ -86,6 +86,10 @@ pub struct ParsedModule {
     pub raw_imports: Vec<RawImport>,
     pub pragmas: Vec<InlinePragma>,
     pub captures: BTreeMap<String, Vec<AstCaptureHit>>,
+    /// §6.3 eight-input cache key (zero until the CST pool computes it);
+    /// older cache records deserialize with the zero default.
+    #[serde(default)]
+    pub cache_key: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +123,38 @@ pub struct CacheKeyInputs<'a> {
     pub external_contracts_hash: &'a [u8; 32],
     pub plugin_abi_hash: &'a [u8; 32],
     pub baseline_hash: &'a [u8; 32],
+}
+
+/// Canonical lowercase hex encoder (§4 dedup: one implementation in the
+/// shared contract surface instead of per-crate copies). Every producer of
+/// hex-text hashes/digests must go through this so byte order and case stay
+/// uniform across the workspace.
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX_DIGITS[(byte >> 4) as usize] as char);
+        out.push(HEX_DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Deterministic module cache key (§6.3 formula, shared single source:
+/// contracts host it so `domains/*`, `platform/*` and plugins all agree).
+/// Layout: `file_bytes || domain_config_hash || preset_sha256 ||
+/// lang_profile_hash || resolver_configs_hash || external_contracts_hash ||
+/// plugin_abi_hash || baseline_hash`.
+pub fn compute_module_key(inputs: &CacheKeyInputs<'_>) -> ModuleCacheKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(inputs.file_bytes);
+    hasher.update(inputs.domain_config_hash);
+    hasher.update(inputs.preset_sha256);
+    hasher.update(inputs.lang_profile_hash);
+    hasher.update(inputs.resolver_configs_hash);
+    hasher.update(inputs.external_contracts_hash);
+    hasher.update(inputs.plugin_abi_hash);
+    hasher.update(inputs.baseline_hash);
+    ModuleCacheKey(*hasher.finalize().as_bytes())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

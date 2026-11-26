@@ -47,6 +47,7 @@ impl From<WorkspaceIoError> for PipelineError {
             WorkspaceIoError::LockTamper(s) => Self::LockTamper(s),
             WorkspaceIoError::RepoMapDrift(s) => Self::RepoMapDrift(s),
             WorkspaceIoError::DelegateFault(s) => Self::DelegateFault(s),
+            WorkspaceIoError::CstFault(s) => Self::DelegateFault(s),
         }
     }
 }
@@ -118,6 +119,26 @@ fn finish_report(
     )
 }
 
+/// Baselined errors are debt, not active failures (§6.3 ratchet): the
+/// fail-fast stops and the persist gate must judge POST-RATCHET errors.
+fn ratchet_has_errors(
+    diags: &[Diagnostic],
+    baseline: &BaselineFile,
+    snap: &WorkspaceSnapshot,
+    module_hashes: &BTreeMap<PathBuf, String>,
+) -> bool {
+    has_errors(&apply_baseline_ratchet(diags.to_vec(), baseline, snap, module_hashes).0)
+}
+
+/// `path -> hex(blake3)` map consumed by the baseline ratchet's AST-hash
+/// debt verification (`ast_hash_matches`).
+fn module_hashes_of(modules: &[ParsedModule]) -> BTreeMap<PathBuf, String> {
+    modules
+        .iter()
+        .map(|module| (module.path.clone(), blake3_hex(&module.blake3_hash)))
+        .collect()
+}
+
 fn resolve_affected(
     root: &Path,
     opts: &CheckOptions,
@@ -152,12 +173,15 @@ fn persist_pass_artifacts(
     opts: &CheckOptions,
     snap: &WorkspaceSnapshot,
     baseline: &BaselineFile,
+    modules: &[ParsedModule],
     all_diags: &[Diagnostic],
     hooks: &HookBundle<'_>,
     writer: Option<&dyn WorkspaceWriterPort>,
     git_sha: Option<&str>,
 ) -> Result<(), PipelineError> {
-    if has_errors(all_diags) { return Ok(()); }
+    // Gate on POST-RATCHET errors: a passing-with-debt run (Exit 0) still
+    // refreshes REPO_MAP.md and syncs harnesses (§6.1 on-pass artifacts).
+    if ratchet_has_errors(all_diags, baseline, snap, &module_hashes_of(modules)) { return Ok(()); }
     let Some(w) = writer else { return Ok(()); };
     if opts.prune_baseline {
         w.write_baseline(root, &prune_resolved_baseline(baseline, all_diags))?;
@@ -171,7 +195,13 @@ fn persist_pass_artifacts(
                 depends_on: u.manifest.depends_on.iter().map(|d| d.contract_id.clone()).collect(),
             }).collect();
             let body = sync.render_fence(&RepoMapSummary { units, config: snap.config.clone() });
-            let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();
+            // Inject the fence into each target's *existing* content — a
+            // fence-body clobber would destroy the unfenced harness text.
+            let mut updates: Vec<(PathBuf, String)> = Vec::new();
+            for path in sync.target_files(root) {
+                let existing = std::fs::read_to_string(&path).unwrap_or_default();
+                updates.push((path, sync.inject_fence(&existing, &body)));
+            }
             w.write_harnesses(&updates)?;
         }
     }
@@ -229,14 +259,16 @@ fn run_l1_l2_stages(
     opts: &CheckOptions,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
+    baseline: &BaselineFile,
     light: &[ParsedModule],
     health: &mut [LayerStatus; 7],
     all_diags: &mut Vec<Diagnostic>,
 ) -> Option<PipelineLayer> {
+    let hashes = module_hashes_of(light);
     let l1_diags = run_l1_static(hooks, light, snap);
     health[1] = layer_status_from(&l1_diags);
     all_diags.extend(l1_diags);
-    if opts.fail_fast && has_errors(all_diags) {
+    if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
         return Some(PipelineLayer::L1);
     }
     let mut l2_diags = run_l2_static(hooks, light, snap);
@@ -245,7 +277,7 @@ fn run_l1_l2_stages(
     }
     health[2] = layer_status_from(&l2_diags);
     all_diags.extend(l2_diags);
-    if opts.fail_fast && has_errors(all_diags) {
+    if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
         return Some(PipelineLayer::L2);
     }
     None
@@ -257,23 +289,31 @@ fn run_static_stages(
     ports: &PipelinePorts<'_>,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
+    baseline: &BaselineFile,
     cache: Option<&dyn ModuleCacheHook>,
     health: &mut [LayerStatus; 7],
     all_diags: &mut Vec<Diagnostic>,
 ) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, Option<PipelineLayer>), PipelineError> {
     let light = ports.reader.collect_modules(snap)?;
-    if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, &light, health, all_diags) {
-        return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
-    }
+    // §6.3 baseline digest input for the 8-input cache keys.
+    let baseline_digest: Option<[u8; 32]> = Some(*blake3::hash(
+        &serde_json::to_vec(baseline).unwrap_or_default(),
+    ).as_bytes());
+    // CST-first L2 (§6.1: L2 = lexical bans, silent slop, stub caps): the
+    // pool owns the capture route, so L2 evaluates against CST modules when
+    // a pool is mounted and file-level modules otherwise.
     let (modules, hit_pct) = if ports.cst_pool.is_some() {
-        collect_cst_modules(ports, hooks, snap, cache)?
+        collect_cst_modules(ports, hooks, snap, cache, baseline_digest)?
     } else {
         (light, None)
     };
+    if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, baseline, &modules, health, all_diags) {
+        return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
+    }
     let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
     health[3] = layer_status_from(&l3_diags);
     all_diags.extend(l3_diags);
-    let stop = (opts.fail_fast && has_errors(all_diags)).then_some(PipelineLayer::L3);
+    let stop = (opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &module_hashes_of(&modules))).then_some(PipelineLayer::L3);
     Ok((modules, graph, hit_pct, stop))
 }
 
@@ -289,19 +329,21 @@ fn run_post_static_stages(
     scoped_units: &BTreeSet<UnitId>,
     affected_units: Option<&BTreeSet<UnitId>>,
     scope_guard: Option<&dyn ScopeVerifyHook>,
+    baseline: &BaselineFile,
     health: &mut [LayerStatus; 7],
     all_diags: &mut Vec<Diagnostic>,
 ) -> Result<Option<PipelineLayer>, PipelineError> {
-    let l4_diags = run_l4_compiler(ports, hooks, snap, modules, graph, scoped_units, affected_units)?;
+    let hashes = module_hashes_of(modules);
+    let l4_diags = run_l4_compiler(root, ports, hooks, snap, modules, graph, scoped_units, affected_units)?;
     health[4] = layer_status_from(&l4_diags);
     all_diags.extend(l4_diags);
-    if opts.fail_fast && has_errors(all_diags) {
+    if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
         return Ok(Some(PipelineLayer::L4));
     }
     let l5_diags = run_l5_tests(ports, hooks, snap, scoped_units, affected_units)?;
     health[5] = layer_status_from(&l5_diags);
     all_diags.extend(l5_diags);
-    if opts.fail_fast && has_errors(all_diags) {
+    if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
         return Ok(Some(PipelineLayer::L5));
     }
     let l6_diags = run_l6_containment(root, &opts.scope, snap, scope_guard)?;
@@ -351,20 +393,17 @@ pub fn execute_check_full(
     }
     let affected_units = resolve_affected(root, opts, &snap, scope_guard)?;
     let (modules, graph, cache_hit_pct, mut stop_layer) =
-        run_static_stages(root, opts, ports, hooks, &snap, cache, &mut health, &mut all_diags)?;
+        run_static_stages(root, opts, ports, hooks, &snap, &baseline, cache, &mut health, &mut all_diags)?;
     if stop_layer.is_none() {
         stop_layer = run_post_static_stages(
             root, opts, ports, hooks, &snap, &modules, &graph, &scoped_units,
-            affected_units.as_ref(), scope_guard, &mut health, &mut all_diags,
+            affected_units.as_ref(), scope_guard, &baseline, &mut health, &mut all_diags,
         )?;
     }
     if stop_layer.is_none() {
-        persist_pass_artifacts(root, opts, &snap, &baseline, &all_diags, hooks, ports.writer, git_sha.as_deref())?;
+        persist_pass_artifacts(root, opts, &snap, &baseline, &modules, &all_diags, hooks, ports.writer, git_sha.as_deref())?;
     }
-    let module_hashes: BTreeMap<PathBuf, String> = modules
-        .iter()
-        .map(|module| (module.path.clone(), blake3_hex(&module.blake3_hash)))
-        .collect();
+    let module_hashes = module_hashes_of(&modules);
     let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &module_hashes, health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);
     emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
     Ok(report)

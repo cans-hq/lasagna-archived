@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::LifecycleSchema;
-use kernel_ir::idl::module_ir::{CacheError, ModuleCacheHook, ModuleCacheKey, ParsedModule};
+use kernel_ir::idl::module_ir::{hex_encode, CacheError, ModuleCacheHook, ModuleCacheKey, ParsedModule};
 use kernel_ir::idl::workspace::DomainId;
 use crate::core::codec::{
     decode_lifecycle, decode_module, encode_lifecycle, encode_module, MAX_CACHE_RECORD_BYTES,
@@ -46,15 +46,10 @@ impl FsCacheStore {
         self.cache_dir.join("lifecycles")
     }
 }
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
+
+/// Stable 32-byte file key for the `(domain, content hash)` namespace.
+/// `0x00` tags `None`; `0x01 || domain bytes` tags `Some`. The fixed-width
+/// 32-byte content hash at the tail keeps the encoding unambiguous.
 fn module_content_file_key(domain: &Option<DomainId>, content_hash: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     match domain {
@@ -152,7 +147,15 @@ impl ModuleCacheHook for FsCacheStore {
         let dir = self.module_content_dir();
         for module in modules {
             let payload = encode_module(module)?;
-            let file_key = module_content_file_key(&module.domain, &module.blake3_hash);
+            // §6.3: records file under the module's 8-input cache key when
+            // the pool computed one; the file-content hash remains the
+            // fallback for legacy callers.
+            let effective = if module.cache_key == [0u8; 32] {
+                module.blake3_hash
+            } else {
+                module.cache_key
+            };
+            let file_key = module_content_file_key(&module.domain, &effective);
             write_record(&record_path(&dir, &file_key), &payload)?;
         }
         Ok(())

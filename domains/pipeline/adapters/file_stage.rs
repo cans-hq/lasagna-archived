@@ -95,8 +95,18 @@ pub(crate) fn stage_module(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Par
         raw_imports: Vec::new(),
         pragmas: scan_inline_pragmas(snap, staged),
         captures: std::collections::BTreeMap::new(),
+        cache_key: [0u8; 32],
     }
 }
+
+/// Textual `InlinePragma` extraction (P3): bounded line scan for the
+/// canonical inline-suppression grammar (ARCH §5.2):
+/// `// lasagna-ignore: <rule_id> (reason: <text>, until: P<n>[, approved_by: <user>])`.
+/// Markers missing a non-empty `reason:` or `until: P<n>` are not extracted
+/// (malformed suppressions never silence a rule); the CST pool owns the
+/// capture route, this scan stays the auditable waiver ledger source until
+/// then.
+
 fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<kernel_ir::idl::module_ir::InlinePragma> {
     use kernel_ir::idl::lifecycle::PhaseId;
     use kernel_ir::idl::module_ir::{InlinePragma, LineColSpan};
@@ -108,21 +118,36 @@ fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<ker
     let mut pragmas = Vec::new();
     for (index, line) in content.lines().enumerate() {
         let trimmed = line.trim_start();
-        let marker = match trimmed.find("lasagna:waive ") {
-            Some(pos) => &trimmed[pos + "lasagna:waive ".len()..],
+        let Some(pos) = trimmed.find("lasagna-ignore:") else { continue };
+        let marker = trimmed[pos + "lasagna-ignore:".len()..].trim_start();
+        // <rule-id> up to the opening paren of the field list.
+        let (head, fields_raw) = match marker.find('(') {
+            Some(open) => (&marker[..open], marker[open..].trim()),
             None => continue,
         };
-        let rule_id = marker.split_whitespace().next().unwrap_or_default().to_string();
-        if rule_id.is_empty() {
+        let rule_id = head.trim().to_string();
+        if rule_id.is_empty() || rule_id.contains(char::is_whitespace) {
             continue;
         }
-        let rest = &marker[rule_id.len()..];
-        let until = extract_field(rest, "until:").map(str::to_string).unwrap_or_default();
-        if until.is_empty() {
+        let Some(fields) = fields_raw.trim().strip_prefix('(') else { continue };
+        let Some(fields) = fields.strip_suffix(')') else { continue };
+        let mut reason = String::new();
+        let mut until = String::new();
+        let mut approved_by: Option<String> = None;
+        for field in split_pragma_fields(fields) {
+            let Some((key, value)) = field.split_once(':') else { continue };
+            let key = key.trim();
+            let value = value.trim();
+            match key {
+                "reason" if !value.is_empty() => reason = value.to_string(),
+                "until" if phase_like(value) => until = value.to_string(),
+                "approved_by" if !value.is_empty() => approved_by = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        if reason.is_empty() || until.is_empty() {
             continue;
         }
-        let reason = extract_field(rest, "reason:").map(str::to_string).unwrap_or_default();
-        let approved_by = extract_field(rest, "approved_by:").map(str::to_string);
         pragmas.push(InlinePragma {
             rule_id,
             reason,
@@ -138,32 +163,69 @@ fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<ker
     }
     pragmas
 }
-fn rename_with_backoff(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    const ATTEMPTS: usize = 5;
-    let mut delay_ms = 10u64;
-    for attempt in 0..ATTEMPTS {
-        match std::fs::rename(src, dst) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                let retryable = cfg!(windows)
-                    && err.kind() == std::io::ErrorKind::PermissionDenied
-                    && attempt + 1 < ATTEMPTS;
-                if !retryable {
-                    return Err(err);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                delay_ms = delay_ms.saturating_mul(2);
+
+/// `P<n>` phase-id shape (used verbatim as `PhaseId`).
+fn phase_like(value: &str) -> bool {
+    value.len() >= 2
+        && value.starts_with('P')
+        && value[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+/// Split `reason: x, until: P4` style field lists on top-level commas
+/// (nested commas inside quotes/parens stay in the field).
+fn split_pragma_fields(fields: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in fields.char_indices() {
+        match ch {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&fields[start..idx]);
+                start = idx + 1;
             }
+            _ => {}
         }
     }
-    Err(std::io::Error::other("atomic rename retry exhausted"))
+    out.push(&fields[start..]);
+    out
 }
-fn extract_field<'a>(marker: &'a str, key: &str) -> Option<&'a str> {
-    let start = marker.find(key)? + key.len();
-    let value = &marker[start..];
-    let end = value.find(" approved_by:").unwrap_or(value.len());
-    let end = end.min(value.find(" reason:").unwrap_or(value.len()));
-    Some(value[..end].trim_end())
+
+
+/// Bounded exponential backoff around the final atomic rename (ARCH
+/// §0.4/§9.2): on Windows, concurrent readers (AV scanners, indexers,
+/// competing agent processes) hold the destination and surface
+/// `ERROR_ACCESS_DENIED` (5) / `ERROR_SHARING_VIOLATION` (32) transiently.
+/// Six retries at 1/2/4/8/16/32 ms keep the write honest instead of failing
+/// the whole pipeline on a millisecond-scale lock. Unix rename is atomic
+/// and never retried.
+fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    const MAX_RETRIES: u32 = 6;
+    const BASE_DELAY_MS: u64 = 1;
+    let mut attempt: u32 = 0;
+    loop {
+        match std::fs::rename(tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < MAX_RETRIES && rename_retryable(&err) => {
+                let delay_ms = BASE_DELAY_MS << attempt;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Transient Windows lock-contention codes only; every other error
+/// (missing parent, disk full, real permission loss) fails immediately.
+fn rename_retryable(err: &std::io::Error) -> bool {
+    if cfg!(windows) {
+        matches!(err.raw_os_error(), Some(5) | Some(32))
+            || err.kind() == std::io::ErrorKind::PermissionDenied
+    } else {
+        false
+    }
 }
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;

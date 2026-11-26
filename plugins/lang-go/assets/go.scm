@@ -1,11 +1,49 @@
-(function_declaration name: (identifier) @export_sym)
-(import_spec path: (interpreted_string_literal) @raw_import)
-(call_expression function: (identifier) @stub_macro (#eq? @stub_macro "panic"))
-(interpreted_string_literal) @sql_table
-(function_declaration name: (identifier) @test_fn (#match? @test_fn "^Test"))
-(selector_expression) @purity_call
-(binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math
-(for_statement body: (block) @loop_io)
-(type_identifier) @lossy_primitive
-(block) @silent_slop
-(identifier) @banned_stem
+; LASAGNA canonical query sections (ARCH §7.2/§8.4) — Go grammar.
+
+; @lasagna-query exports
+(function_declaration name: (identifier) @exports body: (block) @body) @decl
+(method_declaration name: (field_identifier) @exports body: (block) @body) @decl
+(type_declaration (type_spec name: (type_identifier) @exports)) @decl
+
+; @lasagna-query imports
+(import_declaration) @imports
+
+; @lasagna-query stubs
+(call_expression function: (identifier) @stub_id (#eq? @stub_id "panic")) @stubs
+
+; @lasagna-query sql_tables
+((interpreted_string_literal) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
+((raw_string_literal) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
+
+; @lasagna-query tests
+(function_declaration name: (identifier) @tests_fn (#match? @tests_fn "^(Test|Benchmark)")) @tests
+
+; @lasagna-query purity
+((call_expression) @purity) @purity_call
+
+; @lasagna-query flow_math
+(binary_expression operator: "+" @flow_math)
+(binary_expression operator: "-" @flow_math)
+(binary_expression operator: "*" @flow_math)
+(binary_expression operator: "/" @flow_math)
+(binary_expression operator: "%" @flow_math)
+
+; @lasagna-query loop_io
+(for_statement body: (block (expression_statement (call_expression function: (selector_expression operand: (identifier) @loop_recv (#eq? @loop_recv "ports")) @loop_io))))
+
+
+; @lasagna-query primitives
+(field_declaration name: (field_identifier) @field type: (type_identifier) @type) @primitives
+(field_declaration name: (field_identifier) @field type: (qualified_type) @type) @primitives
+
+; @lasagna-query slop
+(return_statement (identifier) @slop_nil (#eq? @slop_nil "nil")) @slop
+(return_statement (int_literal)) @slop
+(function_declaration name: (identifier) @fn parameters: (parameter_list) @params body: (block (expression_statement (call_expression arguments: (argument_list) @args) @call))) @slop
+
+
+; @lasagna-query stems
+(function_declaration name: (identifier) @stems)
+(method_declaration name: (field_identifier) @stems)
+(type_declaration (type_spec name: (type_identifier) @stems))
+(field_declaration name: (field_identifier) @stems)
