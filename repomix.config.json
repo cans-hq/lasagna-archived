@@ -12,7 +12,7 @@
     "files": true,
     "removeComments": true,
     "removeEmptyLines": false,
-    "compress": true,
+    "compress": false,
     "topFilesLength": 5,
     "showLineNumbers": false,
     "truncateBase64": false,
@@ -52,7 +52,8 @@
        //     "lasagna-cli.architecture.md",
             "docs/lasagna.whitepaper.md",
             "**/tests/**",
-        "docs/"
+   //     "docs/"
+   "docs/examples/test-plan/"
     ]
   },
   "security": {
