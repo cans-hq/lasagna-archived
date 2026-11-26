@@ -1,19 +1,3 @@
-//! System adapters for the containment domain.
-//!
-//! Two collaborators:
-//!
-//! * [`GixWorktreeAdapter`] — in-process `gix` for all read-only inspection
-//!   (status / HEAD / tree walks) plus bounded filesystem mutations: the
-//!   `.lasagna/.lock` create-new lock file transaction, atomic
-//!   tmp→fsync→rename writes, non-destructive quarantine moves, and
-//!   `checkout_restore` implemented as an in-process ODB tree walk (the
-//!   read-only object walk keeps the mutation bounded and hermetic — no
-//!   unbounded system `git` invocation, no shell).
-//! * [`SshSignerAdapter`] — detached OpenSSH signature verification through
-//!   `ssh-keygen -Y verify` against `.lasagna/allowed_signers` (bounded
-//!   subprocess: fixed argv, payload piped over stdin, hard timeout) and
-//!   atomic `manifest.yaml` batch writes. When `ssh-keygen` is missing the
-//!   adapter denies deterministically instead of degrading silently.
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: gix oracle breadth; split lock/restore/quarantine adapters at P4, until: P4, approved_by: p3-boot-slice)
 use std::fs;
@@ -84,13 +68,6 @@ fn unique_suffix() -> String {
     format!("{}-{}", std::process::id(), nanos)
 }
 
-/// Bounded exponential backoff around the final atomic rename (ARCH
-/// §0.4/§9.2): on Windows, concurrent readers (AV scanners, indexers,
-/// competing agent processes) hold the destination and surface
-/// `ERROR_ACCESS_DENIED` (5) / `ERROR_SHARING_VIOLATION` (32) transiently.
-/// Six retries at 1/2/4/8/16/32 ms keep the write honest instead of failing
-/// the whole pipeline on a millisecond-scale lock. Unix rename is atomic
-/// and never retried.
 fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
     const MAX_RETRIES: u32 = 6;
     const BASE_DELAY_MS: u64 = 1;
@@ -108,8 +85,6 @@ fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Transient Windows lock-contention codes only; every other error
-/// (missing parent, disk full, real permission loss) fails immediately.
 fn rename_retryable(err: &std::io::Error) -> bool {
     if cfg!(windows) {
         matches!(err.raw_os_error(), Some(5) | Some(32))
@@ -863,10 +838,6 @@ impl WorktreePort for GixWorktreeAdapter {
         Ok(())
     }
 
-    /// Fenced harness sync: for each target the provided fence body replaces
-    /// the content strictly inside the `<!-- lasagna:begin/end -->` markers
-    /// (appended at EOF when markers are missing) and the result is written
-    /// atomically. User-authored text outside the fence is preserved.
     fn read_head_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
         let repo = open_repo(root)?;
         let rel = path.to_str().ok_or_else(|| {
@@ -886,10 +857,6 @@ impl WorktreePort for GixWorktreeAdapter {
     }
 
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault> {
-        // §6.4 pruning set: names differing between the base tree and the
-        // HEAD tree (base-side three-dot merge-base approximation: diffing
-        // the base tree directly is over-inclusive on rebased bases, which
-        // only widens the affected set — never narrows it).
         let repo = open_repo(root)?;
         let base_id = repo
             .rev_parse_single(base_ref)
@@ -1018,10 +985,6 @@ fn verify_detached(
     )))
 }
 
-/// `--sign` flow: enumerate the ssh-agent's resident keys (`ssh-add -L`),
-/// sign the payload with each (bounded), and verify the fresh signature
-/// against allowed_signers. Returns the verified principal. When no agent or
-/// no matching key is available the caller is directed to `--sig`.
 fn sign_via_agent_then_verify(
     signers_path: &Path,
     payload: &[u8],
@@ -1094,7 +1057,6 @@ fn write_staging(path: &Path, bytes: &[u8]) -> Result<(), ContainmentFault> {
     fs::write(path, bytes).map_err(|err| io_fault("sign scratch write", path, &err))
 }
 
-/// Best-effort scratch directory removal on scope exit.
 struct StagingFile(PathBuf);
 
 impl StagingFile {
@@ -1110,14 +1072,10 @@ impl Drop for StagingFile {
     }
 }
 
-/// Serialize a `DomainManifest` for `manifest.yaml`. JSON is a strict subset
-/// of YAML 1.2, so the pretty-printed JSON round-trips through any YAML
-/// loader — this keeps manifest writes machine-compatible without adding a
-/// YAML emitter dependency to the crate (comment round-tripping is out of
-/// scope for kernel-generated manifests).
 
 fn serialize_manifest(manifest: &DomainManifest) -> Result<Vec<u8>, ContainmentFault> {
-    serde_json::to_vec_pretty(manifest)
+    serde_yml::to_string(manifest)
+        .map(|body| body.into_bytes())
         .map_err(|err| ContainmentFault::GitFault(format!("manifest serialize: {err}")))
 }
 fn manifest_tmp_path(target: &Path) -> PathBuf {

@@ -12,7 +12,6 @@ pub enum WorkspaceIoError {
     LockTamper(String),
     RepoMapDrift(String),
     DelegateFault(String),
-    /// CST pool faults: grammar or `.scm` query compilation failures (L3).
     CstFault(String),
 }
 pub trait WorkspaceReaderPort: Send + Sync {

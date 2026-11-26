@@ -457,13 +457,8 @@ fn execute_restore_checkout(
         if mounts_demoted {
             worktree.checkout_restore(root, sha, &app.root_dir)?;
         }
+    }
 
-    // §8.3 demote-restore hygiene: `checkout_restore` restores tracked
-    // bytes but leaves worktree-only files (agent debris, uncommitted
-    // experiments) on disk. Sweep them into quarantine — non-destructive,
-    // and the tree is byte-clean against the anchor afterwards
-    // (SCN-LIFE-DEMOTE-RESTORE-TN-RS-005: `uncommitted.rs` is absent).
-    // The demote flow already holds `.lasagna/.lock`.
     let unit_root = normalize_lexical(&unit.root_dir);
     let leftovers: Vec<PathBuf> = worktree
         .dirty_files(root)?
@@ -475,7 +470,6 @@ fn execute_restore_checkout(
         worktree.move_to_quarantine(root, &leftovers, &quarantine_dir)?;
     }
 
-    }
     Ok(Some(hash))
 }
 #[allow(clippy::too_many_arguments)]

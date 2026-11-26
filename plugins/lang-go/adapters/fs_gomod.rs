@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use crate::ports::GoWorkspacePort;
 
-/// Bounded per-manifest read ceiling (16 MiB).
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Default)]

@@ -119,8 +119,6 @@ fn finish_report(
     )
 }
 
-/// Baselined errors are debt, not active failures (§6.3 ratchet): the
-/// fail-fast stops and the persist gate must judge POST-RATCHET errors.
 fn ratchet_has_errors(
     diags: &[Diagnostic],
     baseline: &BaselineFile,
@@ -130,8 +128,6 @@ fn ratchet_has_errors(
     has_errors(&apply_baseline_ratchet(diags.to_vec(), baseline, snap, module_hashes).0)
 }
 
-/// `path -> hex(blake3)` map consumed by the baseline ratchet's AST-hash
-/// debt verification (`ast_hash_matches`).
 fn module_hashes_of(modules: &[ParsedModule]) -> BTreeMap<PathBuf, String> {
     modules
         .iter()
@@ -179,8 +175,6 @@ fn persist_pass_artifacts(
     writer: Option<&dyn WorkspaceWriterPort>,
     git_sha: Option<&str>,
 ) -> Result<(), PipelineError> {
-    // Gate on POST-RATCHET errors: a passing-with-debt run (Exit 0) still
-    // refreshes REPO_MAP.md and syncs harnesses (§6.1 on-pass artifacts).
     if ratchet_has_errors(all_diags, baseline, snap, &module_hashes_of(modules)) { return Ok(()); }
     let Some(w) = writer else { return Ok(()); };
     if opts.prune_baseline {
@@ -195,8 +189,6 @@ fn persist_pass_artifacts(
                 depends_on: u.manifest.depends_on.iter().map(|d| d.contract_id.clone()).collect(),
             }).collect();
             let body = sync.render_fence(&RepoMapSummary { units, config: snap.config.clone() });
-            // Inject the fence into each target's *existing* content — a
-            // fence-body clobber would destroy the unfenced harness text.
             let mut updates: Vec<(PathBuf, String)> = Vec::new();
             for path in sync.target_files(root) {
                 let existing = std::fs::read_to_string(&path).unwrap_or_default();
@@ -295,13 +287,9 @@ fn run_static_stages(
     all_diags: &mut Vec<Diagnostic>,
 ) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, Option<PipelineLayer>), PipelineError> {
     let light = ports.reader.collect_modules(snap)?;
-    // §6.3 baseline digest input for the 8-input cache keys.
     let baseline_digest: Option<[u8; 32]> = Some(*blake3::hash(
         &serde_json::to_vec(baseline).unwrap_or_default(),
     ).as_bytes());
-    // CST-first L2 (§6.1: L2 = lexical bans, silent slop, stub caps): the
-    // pool owns the capture route, so L2 evaluates against CST modules when
-    // a pool is mounted and file-level modules otherwise.
     let (modules, hit_pct) = if ports.cst_pool.is_some() {
         collect_cst_modules(ports, hooks, snap, cache, baseline_digest)?
     } else {

@@ -1,12 +1,3 @@
-//! Fixture-parity TTY screen renderers (`docs/examples/screens/*.tty`).
-//!
-//! Every renderer here reproduces the screen registry's frozen grammar:
-//! 92-column `═` rules, the six-zone `check` anatomy, the glyph table
-//! (`✓ ✗ · ! ✔ ~ ──▶`), aligned table columns, cluster drill-downs, and the
-//! boxed `EXIT` state footer with executable next actions.
-//!
-//! Purity contract: no fs/net/env/clock access, no panics, byte-deterministic
-//! output for a given report value.
 
 use kernel_ir::idl::reports::{
     ActionReceiptReport, CheckReport, CheckUnitDetail, CodegenReport, ContextPackReport,
@@ -21,22 +12,15 @@ use kernel_ir::idl::workspace::UnitKind;
 
 use super::footer::status_for_exit_code;
 
-/// Frozen screen width: the `═` rules in every golden fixture are 92 columns.
 pub(crate) const SCREEN_WIDTH: usize = 92;
 
-/// Dense-screen row cap for the cross-phase coupling table.
 const COUPLING_ROWS: usize = 6;
 
-// ---------------------------------------------------------------------------
-// Shared screen primitives
-// ---------------------------------------------------------------------------
 
-/// The full-width horizontal rule (`═` × 92).
 pub(crate) fn rule_line() -> String {
     "═".repeat(SCREEN_WIDTH)
 }
 
-/// Frozen layer glyph grammar: `✓` pass · `✗` fail · `·` skip · `!` warn.
 fn layer_glyph(status: LayerStatus) -> char {
     match status {
         LayerStatus::Pass => '✓',
@@ -46,7 +30,6 @@ fn layer_glyph(status: LayerStatus) -> char {
     }
 }
 
-/// `L1✓ … L6✓` transition-gate strip (the check screens own the L0 stage).
 fn layer_strip_l1(health: &[LayerStatus; 7]) -> String {
     let mut s = String::new();
     for (i, status) in health.iter().enumerate().skip(1) {
@@ -58,7 +41,6 @@ fn layer_strip_l1(health: &[LayerStatus; 7]) -> String {
     s
 }
 
-/// `L0✓ L1✗ … L6!` engine strip.
 fn layer_strip(health: &[LayerStatus; 7]) -> String {
     let mut s = String::new();
     for (i, status) in health.iter().enumerate() {
@@ -70,7 +52,6 @@ fn layer_strip(health: &[LayerStatus; 7]) -> String {
     s
 }
 
-/// Thousands grouping: `1284` → `1,284`.
 fn group_thousands(value: u64) -> String {
     let raw = value.to_string();
     let mut out = String::with_capacity(raw.len() + raw.len() / 3);
@@ -84,7 +65,6 @@ fn group_thousands(value: u64) -> String {
     out
 }
 
-/// Rounded percentage share (used/budget) for the ctx budget header.
 fn pct_of(used: u32, budget: u32) -> u32 {
     match budget {
         0 => 0,
@@ -92,7 +72,6 @@ fn pct_of(used: u32, budget: u32) -> u32 {
     }
 }
 
-/// Compact mass label: `24_800` → `24.8k`.
 fn k_label(value: u64) -> String {
     if value < 1000 {
         return value.to_string();
@@ -145,12 +124,10 @@ fn footer_status_word(status: FooterStatus) -> &'static str {
     }
 }
 
-/// Format a backticked next-action argv (`lasagna check --page 2`).
 fn action_cmd(action: &AgentAction) -> String {
     format!("`{}`", action.argv.join(" "))
 }
 
-/// `Next: `a` | `b`` from a footer's next actions.
 fn next_actions_clause(actions: &[AgentAction]) -> String {
     if actions.is_empty() {
         return String::new();
@@ -159,7 +136,6 @@ fn next_actions_clause(actions: &[AgentAction]) -> String {
     format!(" · Next: {}", cmds.join(" | "))
 }
 
-/// The boxed EXIT state footer: rule, ` EXIT <code> · <reason> · Next: …`, rule.
 fn exit_box(exit_code: u8, reason: &str, actions: &[AgentAction]) -> Vec<String> {
     vec![
         rule_line(),
@@ -171,7 +147,6 @@ fn exit_box(exit_code: u8, reason: &str, actions: &[AgentAction]) -> Vec<String>
     ]
 }
 
-/// Hex helpers shared with the envelope renderers.
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 pub(crate) fn hex_id(bytes: &[u8; 16]) -> String {
@@ -183,8 +158,6 @@ pub(crate) fn hex_id(bytes: &[u8; 16]) -> String {
     s
 }
 
-/// Dense-screen hash form: full hashes collapse to their first 8 hex digits
-/// (`2a71d0e8`), short/absent hashes pass through (`--`).
 fn short_hash(hash: Option<&str>) -> String {
     match hash {
         None => "--".to_string(),
@@ -222,7 +195,6 @@ fn layer_name(layer: PipelineLayer) -> &'static str {
     }
 }
 
-/// Exit-precedence rank: lower rank wins (`7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`).
 fn exit_precedence_rank(exit_code: u8) -> u8 {
     match exit_code {
         7 => 0,
@@ -241,7 +213,6 @@ fn phase_rank_of(phase: &str) -> u8 {
     phase.trim_start_matches('P').parse::<u8>().unwrap_or(0)
 }
 
-/// `file:line:col` from a diagnostic (span when present).
 fn diagnostic_location(diag: &Diagnostic) -> String {
     let mut loc = diag.file.display().to_string();
     if let Some(span) = &diag.span {
@@ -250,7 +221,6 @@ fn diagnostic_location(diag: &Diagnostic) -> String {
     loc
 }
 
-/// `unit@P3` / `unit` / `P3` / `-` from a diagnostic's owner fields.
 fn unit_phase_of(diag: &Diagnostic) -> String {
     match (&diag.unit, &diag.phase) {
         (Some(unit), Some(phase)) => format!("{unit}@{}", phase.0),
@@ -260,11 +230,7 @@ fn unit_phase_of(diag: &Diagnostic) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// check.global / check.scoped — the six-zone anatomy (screens README §2)
-// ---------------------------------------------------------------------------
 
-/// Distinct exit classes among the page's diagnostics.
 fn exit_classes(items: &[Diagnostic]) -> Vec<u8> {
     let mut classes: Vec<u8> = items.iter().map(|d| d.exit_code).collect();
     classes.sort_unstable();
@@ -272,15 +238,12 @@ fn exit_classes(items: &[Diagnostic]) -> Vec<u8> {
     classes
 }
 
-/// Collision-matrix posture: `--no-fail-fast` run with ≥ 2 colliding exit
-/// classes renders the precedence matrix instead of clustered violations.
 fn collision_mode(report: &CheckReport) -> bool {
     report.no_fail_fast && exit_classes(&report.diagnostics_page.items).len() >= 2
 }
 
 fn errors_total(report: &CheckReport) -> u32 {
     if report.errors_total == 0 && report.warnings_total == 0 {
-        // Legacy reports without totals: fall back to the visible page.
         report
             .diagnostics_page
             .items
@@ -322,13 +285,11 @@ fn summary_or(report: &CheckReport) -> UnitSummary {
     })
 }
 
-/// Render the `check` TTY screen (global, wave, and scoped postures).
 pub fn render_check_screen(report: &CheckReport) -> String {
     let scoped = matches!(report.scope, ExecutionScope::Domain { .. });
     let collision = collision_mode(report);
     let mut lines: Vec<String> = Vec::new();
 
-    // Zone 1 — telemetry header box.
     let total_pages = report.diagnostics_page.total_pages.max(1);
     let scope_word = if report.no_fail_fast && matches!(report.scope, ExecutionScope::Global) {
         "scope: global".to_string()
@@ -380,7 +341,6 @@ pub fn render_check_screen(report: &CheckReport) -> String {
     lines.push(rule_line());
     lines.push(String::new());
 
-    // Zone 2 — phase posture strip.
     if scoped {
         lines.push(scoped_posture_line(report));
     } else {
@@ -388,7 +348,6 @@ pub fn render_check_screen(report: &CheckReport) -> String {
     }
     lines.push(String::new());
 
-    // Zone 3 — non-nominal unit table (global/wave only).
     if !scoped {
         let section = unit_table_lines(report);
         if !section.is_empty() {
@@ -397,7 +356,6 @@ pub fn render_check_screen(report: &CheckReport) -> String {
         }
     }
 
-    // Zone 4 — cross-phase couplings & quarantines (global/wave only).
     if !scoped {
         let section = coupling_lines(report);
         if !section.is_empty() {
@@ -406,7 +364,6 @@ pub fn render_check_screen(report: &CheckReport) -> String {
         }
     }
 
-    // Zone 5 — clustered diagnostics or the precedence collision matrix.
     let diagnostics = if collision {
         precedence_matrix_lines(report)
     } else {
@@ -417,8 +374,6 @@ pub fn render_check_screen(report: &CheckReport) -> String {
         lines.push(String::new());
     }
 
-    // Zone 6 — hygiene, budgets & debt pressure (global scope only: wave,
-    // scoped, and collision postures stay dense per the screen registry).
     if !collision && matches!(report.scope, ExecutionScope::Global) {
         let section = hygiene_lines(report);
         if !section.is_empty() {
@@ -427,7 +382,6 @@ pub fn render_check_screen(report: &CheckReport) -> String {
         }
     }
 
-    // State footer box.
     lines.extend(exit_box(
         report.exit_code,
         &check_exit_reason(report),
@@ -436,7 +390,6 @@ pub fn render_check_screen(report: &CheckReport) -> String {
     lines.join("\n")
 }
 
-/// POSTURE strip: unit census, phase counts, FAIL/DRIFT/OK, debt, wave label.
 fn posture_line(report: &CheckReport) -> String {
     let summary = summary_or(report);
     let total: u32 = if summary.total > 0 {
@@ -480,7 +433,6 @@ fn posture_line(report: &CheckReport) -> String {
     line
 }
 
-/// Scoped posture line: single-target census.
 fn scoped_posture_line(report: &CheckReport) -> String {
     let target = match &report.scope {
         ExecutionScope::Domain { target } | ExecutionScope::App { target } => target.clone(),
@@ -519,7 +471,6 @@ fn scoped_posture_line(report: &CheckReport) -> String {
     )
 }
 
-/// NON-NOMINAL / PRESSURE unit table with aligned columns.
 fn unit_table_lines(report: &CheckReport) -> Vec<String> {
     if report.units.is_empty() {
         return Vec::new();
@@ -588,7 +539,6 @@ fn unit_table_lines(report: &CheckReport) -> Vec<String> {
     lines
 }
 
-/// One aligned unit table row.
 fn unit_row(unit: &UnitPhaseStatus, detail: Option<&CheckUnitDetail>) -> String {
     let layers = detail
         .map(|d| d.layer_badges.join(" "))
@@ -625,7 +575,6 @@ fn unit_row(unit: &UnitPhaseStatus, detail: Option<&CheckUnitDetail>) -> String 
     )
 }
 
-/// CROSS-PHASE COUPLINGS & QUARANTINES zone (degraded / fake-bound edges only).
 fn coupling_lines(report: &CheckReport) -> Vec<String> {
     let degraded: Vec<&kernel_ir::idl::telemetry::CrossPhaseCoupling> = report
         .cross_phase_edges
@@ -664,7 +613,6 @@ fn coupling_lines(report: &CheckReport) -> Vec<String> {
     lines
 }
 
-/// One coupling row: `! consumer@P3 ──▶ contracts.billing@P2 ABI_PIN_MISMATCH (…)`.
 fn coupling_row(edge: &kernel_ir::idl::telemetry::CrossPhaseCoupling) -> String {
     let consumer = format!("{}@{}", edge.consumer.0, edge.consumer_phase.0);
     let dependency = format!("{}@{}", edge.dependency.0, edge.dependency_phase.0);
@@ -699,7 +647,6 @@ fn coupling_row(edge: &kernel_ir::idl::telemetry::CrossPhaseCoupling) -> String 
     format!("  {marker} {consumer:<14}──▶ {dependency:<23}{clause}")
 }
 
-/// Clustered violations zone (or the non-blocking warnings variant).
 fn cluster_lines(report: &CheckReport) -> Vec<String> {
     if report.clusters.is_empty() {
         return Vec::new();
@@ -742,7 +689,6 @@ fn cluster_lines(report: &CheckReport) -> Vec<String> {
     lines
 }
 
-/// One cluster: header, sample rows, drill-down tail.
 fn cluster_block(cluster: &DiagnosticCluster, index: usize) -> Vec<String> {
     let sev = cluster
         .samples
@@ -802,22 +748,17 @@ fn cluster_block(cluster: &DiagnosticCluster, index: usize) -> Vec<String> {
     lines
 }
 
-/// One clustered sample row: `path:line:col  unit@phase  evidence`. The
-/// unit cell is at least 15 columns and stretches to the cluster's longest
-/// unit id + 2 so long ids keep the evidence column aligned.
 fn sample_line(diag: &Diagnostic, unit_width: usize) -> String {
     let loc = diagnostic_location(diag);
     let unit_phase = unit_phase_of(diag);
     let evidence = diag.snippet.clone().unwrap_or_else(|| diag.message.clone());
     if loc.len() >= 44 {
-        // Overflowing locations keep a 3-space gap and a tight unit cell.
         format!("      {loc}   {unit_phase}  {evidence}")
     } else {
         format!("      {loc:<44}{unit_phase:<unit_width$}{evidence}")
     }
 }
 
-/// PRECEDENCE COLLISION MATRIX zone (`--no-fail-fast` multi-class failures).
 fn precedence_matrix_lines(report: &CheckReport) -> Vec<String> {
     let over: Vec<String> = report
         .precedence_over
@@ -832,8 +773,6 @@ fn precedence_matrix_lines(report: &CheckReport) -> Vec<String> {
     let mut lines = vec![format!(
         "PRECEDENCE COLLISION MATRIX (Winner: E{winner} over [{over_title}])"
     )];
-    // One numbered entry per colliding exit class in precedence order
-    // (7 > 6 > 3 > 2 > 1 > 5 > 4 > 0).
     let mut items: Vec<&Diagnostic> = report.diagnostics_page.items.iter().collect();
     items.sort_by_key(|d| exit_precedence_rank(d.exit_code));
     let mut seen: Vec<u8> = Vec::new();
@@ -868,12 +807,10 @@ fn precedence_matrix_lines(report: &CheckReport) -> Vec<String> {
     lines
 }
 
-/// HYGIENE, BUDGETS & DEBT PRESSURE zone.
 fn hygiene_lines(report: &CheckReport) -> Vec<String> {
     let h = &report.hygiene;
     let mut lines = vec!["HYGIENE, BUDGETS & DEBT PRESSURE".to_string()];
     if report.exit_code == 0 {
-        // Nominal posture: budget/debt/legacy view.
         if h.baseline_debt_count > 0 {
             let frozen = report
                 .hygiene_ext
@@ -976,7 +913,6 @@ fn hygiene_lines(report: &CheckReport) -> Vec<String> {
     lines
 }
 
-/// Derived EXIT reason for the check state footer.
 fn check_exit_reason(report: &CheckReport) -> String {
     if let Some(label) = &report.footer.status_label {
         return label.clone();
@@ -1026,9 +962,6 @@ fn check_exit_reason(report: &CheckReport) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// ctx.pack
-// ---------------------------------------------------------------------------
 
 pub fn render_ctx_screen(r: &ContextPackReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -1075,14 +1008,12 @@ pub fn render_ctx_screen(r: &ContextPackReport) -> String {
     lines.push(rule_line());
     lines.push(String::new());
 
-    // Containment & write boundary.
     lines.push("CONTAINMENT & WRITE BOUNDARY".to_string());
     lines.push(format!("  WRITABLE NOW : {}", join_dash(&r.writable_now)));
     lines.push(format!("  LOCKED       : {}", join_dash(&r.locked)));
     lines.push(format!("  EXCLUDED     : {}", join_dash(&r.excluded)));
     lines.push(String::new());
 
-    // Packed slice inventory (skipped on the empty overflow slice).
     if !r.files.is_empty() {
         lines.push(format!(
             "PACKED SLICE INVENTORY ({} files total · {} in chunk {}/{} · {} deferred in chunks {}–{})",
@@ -1100,8 +1031,6 @@ pub fn render_ctx_screen(r: &ContextPackReport) -> String {
         ));
         for f in &r.files {
             let bpe = match f.cap {
-                // Small budgets render wide (`540 / 600`), packed ones dense
-                // (`4,032/4,200`).
                 Some(cap) if f.tokens < 1000 => {
                     format!("{} / {}", group_thousands(u64::from(f.tokens)), cap)
                 }
@@ -1126,7 +1055,6 @@ pub fn render_ctx_screen(r: &ContextPackReport) -> String {
     }
     lines.push(String::new());
 
-    // Tier sections with packed file bodies.
     let mut tier_order: Vec<String> = Vec::new();
     if r.files.is_empty() {
         return finish_ctx(lines, r);
@@ -1160,7 +1088,6 @@ pub fn render_ctx_screen(r: &ContextPackReport) -> String {
     finish_ctx(lines, r)
 }
 
-/// ctx tail: deferred slice, overflow narrative, and the chunk/EXIT footer.
 fn finish_ctx(lines: Vec<String>, r: &ContextPackReport) -> String {
     let mut lines = lines;
     let deferred_tokens: u32 = r.deferred.iter().map(|d| d.tokens).sum();
@@ -1191,7 +1118,6 @@ fn finish_ctx(lines: Vec<String>, r: &ContextPackReport) -> String {
         lines.push(String::new());
     }
 
-    // Overflow narrative (numbered remediation paragraphs).
     if let Some(remediation) = &r.overflow_remediation {
         lines.push("CONTEXT PACKING FAILURE (overflow_action: error · EXIT 4)".to_string());
         let mut index = 0;
@@ -1208,7 +1134,6 @@ fn finish_ctx(lines: Vec<String>, r: &ContextPackReport) -> String {
         lines.push(String::new());
     }
 
-    // Chunk footer: chunk progress on success, EXIT box on overflow.
     if r.exit_code != 0 {
         let over = r.tokens_used.saturating_sub(r.tokens_budget);
         lines.extend(exit_box(
@@ -1250,9 +1175,6 @@ fn join_dash(parts: &[String]) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// promote
-// ---------------------------------------------------------------------------
 
 pub fn render_promote_screen(r: &PromoteReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -1278,7 +1200,6 @@ pub fn render_promote_screen(r: &PromoteReport) -> String {
         gate.push_str(" (strict)");
     }
     if r.verifier_label.is_some() {
-        // The verified gate names the frozen policy file (ARCH §9.2).
         gate.push_str(" · verifier: allowed_signers");
     } else {
         gate.push_str(&format!(" · approval: {}", approval_word(r.approval)));
@@ -1291,7 +1212,6 @@ pub fn render_promote_screen(r: &PromoteReport) -> String {
     lines.push(String::new());
 
     if !denied {
-        // Success posture: transition plan, mutability shift, commit ledger.
         lines.push(format!(
             "TRANSITION PLAN & GATE CHECKLIST ({} ──▶ {})",
             r.from_phase.0, r.to_phase.0
@@ -1329,7 +1249,6 @@ pub fn render_promote_screen(r: &PromoteReport) -> String {
             lines.push(String::new());
         }
     } else {
-        // Denied posture: gate checklist, blocking evidence, no-state-mutated.
         let signature_denied = signature_posture(r);
         let failed_gates = r.gates.iter().filter(|g| !g.passed).count();
         let label_width = if signature_denied { 16 } else { 21 };
@@ -1415,8 +1334,6 @@ pub fn render_promote_screen(r: &PromoteReport) -> String {
     lines.join("\n")
 }
 
-/// Plan-style gate row: `  Current Phase   : detail…` (wrapped details
-/// continue on 20-space indented lines; `[PASS]` markers ride the data).
 fn plan_gate_line(g: &kernel_ir::idl::reports::GateCheckItem) -> String {
     let mut lines: Vec<String> = Vec::new();
     for (i, line) in g.detail.lines().enumerate() {
@@ -1439,7 +1356,6 @@ fn approval_word(policy: kernel_ir::idl::lifecycle::ApprovalPolicy) -> &'static 
     }
 }
 
-/// `  E3/L3 · RULE_ID            path:line   message` evidence row.
 fn blocking_evidence_line(d: &Diagnostic) -> String {
     let mut loc = d.file.display().to_string();
     if let Some(span) = &d.span {
@@ -1457,7 +1373,6 @@ fn blocking_evidence_line(d: &Diagnostic) -> String {
     )
 }
 
-/// Signature-denied posture: EXIT 2 with a missing crypto blocker.
 fn signature_posture(r: &PromoteReport) -> bool {
     r.exit_code == 2
         && r.blockers.iter().any(|d| {
@@ -1482,9 +1397,6 @@ fn promote_exit_reason(r: &PromoteReport) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// demote
-// ---------------------------------------------------------------------------
 
 pub fn render_demote_screen(r: &DemoteReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -1615,9 +1527,6 @@ fn demote_exit_reason(r: &DemoteReport) -> String {
     format!("Demotion Denied ({} blockers)", r.blockers.len())
 }
 
-// ---------------------------------------------------------------------------
-// sweep
-// ---------------------------------------------------------------------------
 
 pub fn render_sweep_screen(r: &SweepReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -1728,8 +1637,6 @@ fn sweep_violation_word(kind: kernel_ir::idl::reports::SweepViolationKind) -> &'
     }
 }
 
-/// One sweep artifact row (count suffix collapses into the violation cell;
-/// the `(xN)` suffix drops its space when the cell would overflow 19 columns).
 fn sweep_row(row: &kernel_ir::idl::reports::SweepArtifactRow) -> String {
     let violation = sweep_violation_word(row.violation);
     let count = if row.count > 1 {
@@ -1748,7 +1655,6 @@ fn sweep_row(row: &kernel_ir::idl::reports::SweepArtifactRow) -> String {
     )
 }
 
-/// Total artifacts represented by the grouped sweep rows.
 fn sweep_shown(rows: &[kernel_ir::idl::reports::SweepArtifactRow]) -> u32 {
     rows.iter().map(|row| row.count).sum()
 }
@@ -1782,9 +1688,6 @@ fn sweep_exit_reason(r: &SweepReport) -> String {
     format!("Workspace Contained ({} swept)", r.total_artifacts)
 }
 
-// ---------------------------------------------------------------------------
-// contract diff
-// ---------------------------------------------------------------------------
 
 pub fn render_contract_diff_screen(r: &ContractDiffReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -1830,7 +1733,6 @@ pub fn render_contract_diff_screen(r: &ContractDiffReport) -> String {
         .clone()
         .unwrap_or_else(|| "null".to_string());
     if r.violations.is_empty() {
-        // Nominal posture block.
         lines.push(format!(
             "CONTRACT ABI & POLICY POSTURE (Pre-Ship Branch-Mutable · published_anchor: {anchor})"
         ));
@@ -1899,7 +1801,6 @@ pub fn render_contract_diff_screen(r: &ContractDiffReport) -> String {
             ));
         }
     } else {
-        // Violations posture block.
         lines.push(format!(
             "CONTRACT ABI & TOPOLOGY VIOLATIONS (EXIT {} · {} BREAKING CLUSTERS)",
             r.exit_code,
@@ -1994,9 +1895,6 @@ fn contract_diff_entry(
 }
 
 fn violation_cluster(d: &Diagnostic, index: usize) -> Vec<String> {
-    // Evidence-backed violations carry their message as the cluster
-    // qualifier and render the snippet lines as the body; message-only
-    // violations put the message on the location row.
     let qualifier = if d.snippet.is_some() && !d.message.is_empty() {
         format!(" ({})", d.message)
     } else {
@@ -2040,9 +1938,6 @@ fn contract_diff_exit_reason(r: &ContractDiffReport) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// codegen
-// ---------------------------------------------------------------------------
 
 pub fn render_codegen_screen(r: &CodegenReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -2101,14 +1996,10 @@ pub fn render_codegen_screen(r: &CodegenReport) -> String {
     lines.join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// init.receipt
-// ---------------------------------------------------------------------------
 
 pub fn render_init_screen(r: &InitReport) -> String {
     let mut lines: Vec<String> = Vec::new();
     if r.aborted {
-        // Failure posture: warnings, failures, rollback.
         let header = format!(
             "LASAGNA INIT · {} · ABORTED · {}ms",
             r.flags_summary.clone().unwrap_or_default(),
@@ -2168,7 +2059,6 @@ pub fn render_init_screen(r: &InitReport) -> String {
         return lines.join("\n");
     }
 
-    // Receipt posture (frame 2): commit ledger, baseline clusters, day-1 verify.
     let header = format!(
         "LASAGNA INIT · preset: {} · brownfield ({} LOC) · {}ms · trace: {}",
         r.preset_ref,
@@ -2205,7 +2095,6 @@ pub fn render_init_screen(r: &InitReport) -> String {
         lines.push(String::new());
     }
 
-    // Day-1 verification.
     let posture: Vec<String> = r
         .phase_posture
         .iter()
@@ -2273,9 +2162,6 @@ fn init_failure_entry(d: &Diagnostic, index: usize) -> Vec<String> {
     lines
 }
 
-// ---------------------------------------------------------------------------
-// plugin.list_doctor
-// ---------------------------------------------------------------------------
 
 pub fn render_plugin_doctor_screen(r: &PluginDoctorReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -2362,9 +2248,6 @@ fn fault_line(d: &Diagnostic, index: usize) -> String {
     )
 }
 
-// ---------------------------------------------------------------------------
-// action receipts (domain/preset/contract add …)
-// ---------------------------------------------------------------------------
 
 pub fn render_receipt_screen(r: &ActionReceiptReport) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -2448,11 +2331,7 @@ fn pagination_line(p: &PaginationState) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Screen dispatch
-// ---------------------------------------------------------------------------
 
-/// Render any `ScreenPayload` variant as its fixture-parity TTY screen.
 pub fn render_screen(screen: &ScreenPayload<'_>) -> String {
     match screen {
         ScreenPayload::Check(r) => render_check_screen(r),

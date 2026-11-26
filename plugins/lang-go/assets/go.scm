@@ -1,4 +1,3 @@
-; LASAGNA canonical query sections (ARCH §7.2/§8.4) — Go grammar.
 
 ; @lasagna-query exports
 (function_declaration name: (identifier) @exports body: (block) @body) @decl

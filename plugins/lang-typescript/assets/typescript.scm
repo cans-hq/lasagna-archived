@@ -1,4 +1,3 @@
-; LASAGNA canonical query sections (ARCH §7.2/§8.4) — TypeScript grammar.
 
 ; @lasagna-query exports
 (function_declaration name: (identifier) @exports body: (statement_block) @body) @decl
@@ -28,6 +27,10 @@
 
 ; @lasagna-query purity
 ((call_expression) @purity) @purity_call
+(decorator
+  (call_expression
+    function: (identifier) @wire_attr_id (#eq? @wire_attr_id "JsonAlias")
+    arguments: (arguments) @wire_alias)) @purity
 
 ; @lasagna-query flow_math
 (binary_expression operator: "+" @flow_math)

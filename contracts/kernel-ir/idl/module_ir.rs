@@ -86,8 +86,6 @@ pub struct ParsedModule {
     pub raw_imports: Vec<RawImport>,
     pub pragmas: Vec<InlinePragma>,
     pub captures: BTreeMap<String, Vec<AstCaptureHit>>,
-    /// §6.3 eight-input cache key (zero until the CST pool computes it);
-    /// older cache records deserialize with the zero default.
     #[serde(default)]
     pub cache_key: [u8; 32],
 }
@@ -125,10 +123,6 @@ pub struct CacheKeyInputs<'a> {
     pub baseline_hash: &'a [u8; 32],
 }
 
-/// Canonical lowercase hex encoder (§4 dedup: one implementation in the
-/// shared contract surface instead of per-crate copies). Every producer of
-/// hex-text hashes/digests must go through this so byte order and case stay
-/// uniform across the workspace.
 pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -139,11 +133,6 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Deterministic module cache key (§6.3 formula, shared single source:
-/// contracts host it so `domains/*`, `platform/*` and plugins all agree).
-/// Layout: `file_bytes || domain_config_hash || preset_sha256 ||
-/// lang_profile_hash || resolver_configs_hash || external_contracts_hash ||
-/// plugin_abi_hash || baseline_hash`.
 pub fn compute_module_key(inputs: &CacheKeyInputs<'_>) -> ModuleCacheKey {
     let mut hasher = blake3::Hasher::new();
     hasher.update(inputs.file_bytes);

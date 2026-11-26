@@ -1,19 +1,3 @@
-//! Pure context packer: assembles a `ContextPackReport` from a `ContextSlice`
-//! (modules + contracts + resolved config arrive by value — zero IO).
-//!
-//! Tier semantics (ARCH §5.5):
-//! * `Full` — every in-scope module ships with its full token footprint
-//!   (`ParsedModule.bpe_tokens`).
-//! * `Sigs` — signature-only entries: export lists rendered as `kind name`
-//!   lines and counted through the configured BPE tokenizer.
-//! * `Used` — target-domain modules stay full; contract modules are
-//!   tree-shaken to the crates actually referenced by the target's imports.
-//! * `Auto` — full when the slice fits `token_budget.caps.task_pack`,
-//!   otherwise falls back to `sigs`.
-//!
-//! The task_pack budget also drives chunking + cursor pagination (cursor
-//! strings are plain 0-based chunk indices; chunks are recomputed
-//! deterministically per call).
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: context packer; split tiering from pagination at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeSet;
@@ -31,7 +15,6 @@ use crate::core::counter::count_bpe_tokens;
 const EXIT_OVERFLOW: u8 = 4;
 const INITIAL_PHASE: &str = "P0";
 
-/// One packed file row (contract/control surface first, target slice second).
 #[derive(Clone)]
 struct Entry {
     rank: u8,
@@ -62,8 +45,6 @@ fn in_focus(module: &ParsedModule, slice: &ContextSlice) -> bool {
     }
 }
 
-/// Layer scope narrows the target read only — the contract surface stays in
-/// scope regardless of `--layer`.
 fn layer_matches(module: &ParsedModule, slice: &ContextSlice) -> bool {
     match slice.layer {
         Some(layer) => module.layer == Some(layer) || is_contract_module(module),
@@ -75,8 +56,6 @@ fn in_scope(module: &ParsedModule, slice: &ContextSlice) -> bool {
     (in_focus(module, slice) || is_contract_module(module)) && layer_matches(module, slice)
 }
 
-/// Crate names referenced by the target slice's imports (`kernel_ir::…` ->
-/// `kernel_ir`), with Cargo's `-`/`_` equivalence applied.
 fn referenced_crates(slice: &ContextSlice) -> BTreeSet<String> {
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     for module in &slice.modules {
@@ -112,10 +91,6 @@ fn symbol_prefix(kind: SymbolKind) -> &'static str {
 }
 
 fn module_signature_text(module: &ParsedModule) -> String {
-    // §5.5 tier-C signatures: declaration heads carry their parameter and
-    // return shapes (CST `decl` metadata) and aggregates keep their field
-    // lists — not bare symbol names. Capture-less modules (older snapshots)
-    // fall back to the staged symbol table.
     let mut lines: Vec<String> = Vec::new();
     for hit in module.captures.get("exports").into_iter().flatten() {
         let Some(decl) = hit.metadata.get("decl") else { continue };
@@ -125,11 +100,8 @@ fn module_signature_text(module: &ParsedModule) -> String {
             || trimmed.starts_with("async fn ")
             || trimmed.starts_with("pub async fn ");
         let head = if is_fn {
-            // strip the body block; the signature line(s) end at the first '{'
             decl.split('{').next().unwrap_or(decl).trim_end()
         } else {
-            // structs/enums/traits/consts: the whole declaration IS the
-            // signature surface (fields, variants, values included)
             decl.trim_end()
         };
         if !head.is_empty() {
@@ -162,8 +134,6 @@ fn contract_signature_text(contract: &ContractState) -> String {
     lines.join("\n")
 }
 
-/// Phase of the pack: the target domain's owned contract phase, else the
-/// highest contract phase in its dependency closure, else the initial phase.
 fn resolve_phase(slice: &ContextSlice) -> PhaseId {
     let candidates: Vec<&ContractState> = match &slice.target_domain {
         Some(target) => {
@@ -207,8 +177,6 @@ fn scope_of(slice: &ContextSlice) -> ExecutionScope {
     }
 }
 
-/// Longest common directory of the target modules — the `{unit_root}` the
-/// phase write rules talk about.
 fn unit_root_of(slice: &ContextSlice) -> Option<String> {
     let mut prefix: Option<Vec<String>> = None;
     for module in &slice.modules {
@@ -247,11 +215,7 @@ fn access_label(access: WriteAccess) -> &'static str {
 }
 
 fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<String>) {
-    // §3.1/§5.2 merge semantics: write rules inherit cumulatively from the
-    // initial phase up to the pack's phase — the same target resolves to
-    // the STRICTEST access across the stack (Locked/Forbidden dominate).
     let unit_root = unit_root_of(slice);
-    // `{unit}` is the unit id — the tail segment of the resolved root.
     let unit_id = unit_root
         .as_deref()
         .and_then(|root| root.rsplit('/').next().map(str::to_string));
@@ -366,7 +330,6 @@ fn contract_state_entry(contract: &ContractState, text: &str, tokens: u32) -> En
     }
 }
 
-/// Assemble the `ContextPackReport` for one slice.
 pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, PluginErr> {
     if slice.modules.is_empty() && slice.contracts.is_empty() {
         return Err(PluginErr {
@@ -384,8 +347,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
     let phase = resolve_phase(slice);
     let referenced = referenced_crates(slice);
 
-    // Contract modules present in the slice (their crate names, so
-    // ContractState fallbacks are only emitted when no file module covers it).
     let mut covered_contracts: BTreeSet<String> = BTreeSet::new();
     for module in &slice.modules {
         if is_contract_module(module) {
@@ -395,7 +356,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         }
     }
 
-    // Tier resolution (auto falls back to sigs when full exceeds the budget).
     let (tier_label, use_sigs) = match slice.tier {
         ContextTier::Full => ("full".to_string(), false),
         ContextTier::Sigs => ("sigs".to_string(), true),
@@ -418,8 +378,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
     let mut entries: Vec<Entry> = Vec::new();
     let mut excluded: Vec<String> = Vec::new();
 
-    // Contract-state fallback surface (crate-level signatures) for contracts
-    // whose file modules are not part of the slice.
     for contract in &slice.contracts {
         let short = contract
             .id
@@ -444,7 +402,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         entries.push(contract_state_entry(contract, &text, tokens));
     }
 
-    // Module entries: target slice + (filtered) contract modules.
     let mut module_rows: Vec<(&ParsedModule, bool)> = Vec::new();
     for module in &slice.modules {
         if !layer_matches(module, slice) {
@@ -453,7 +410,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         }
         if !in_focus(module, slice) {
             if is_contract_module(module) {
-                // contract surface module — include unless tree-shaken below
                 let crate_name = contract_crate(module).unwrap_or_default();
                 let keep = match slice.tier {
                     ContextTier::Used => referenced.contains(&crate_name),
@@ -495,7 +451,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
 
     entries.sort_by(|a, b| (a.rank, a.path.clone()).cmp(&(b.rank, b.path.clone())));
 
-    // Budget-only mode: ranked token footprint, single chunk, no pagination.
     if slice.budget_only {
         let mut ranked = entries;
         ranked.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.path.cmp(&b.path)));
@@ -530,8 +485,6 @@ pub fn pack_context_slice(slice: &ContextSlice) -> Result<ContextPackReport, Plu
         });
     }
 
-    // Chunking: greedy fill against task_pack; single files above the budget
-    // still get their own chunk (reported as overflow).
     let mut chunks: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     let mut current_tokens = 0u32;

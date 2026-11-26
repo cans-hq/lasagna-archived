@@ -1,10 +1,3 @@
-//! Pure cargo delegate specs + Rust semantic evaluation.
-//!
-//! All functions are pure: they build `CompilerSpec` descriptions for the
-//! pipeline's `DelegateRunner` (which owns process spawning) and inspect
-//! `ParsedModule` captures for P2/P3 semantic-purity signals. Diagnostics
-//! follow the lang-* exit family (`5` = compiler / semantic failure, ARCH
-//! §5.6) and are emitted from pipeline stage L4.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -15,7 +8,6 @@ use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
 
-/// Exit family for lang-* compiler/semantic faults (ARCH §5.6 precedence ladder).
 const EXIT_LANG: u8 = 5;
 
 fn base_env() -> BTreeMap<String, String> {
@@ -30,7 +22,6 @@ fn phase_rank(id: &PhaseId) -> u32 {
     u32::from(id.rank_or_zero())
 }
 
-/// `cargo check` (fast compile gate) for one workspace unit.
 pub fn cargo_check_spec(unit: &UnitState, package_name: &str) -> Option<CompilerSpec> {
     if !is_rust(unit) {
         return None;
@@ -50,7 +41,6 @@ pub fn cargo_check_spec(unit: &UnitState, package_name: &str) -> Option<Compiler
     })
 }
 
-/// `cargo clippy` (semantic analyzer delegate) for one workspace unit.
 pub fn cargo_clippy_spec(unit: &UnitState, package_name: &str) -> Option<CompilerSpec> {
     if !is_rust(unit) {
         return None;
@@ -70,9 +60,6 @@ pub fn cargo_clippy_spec(unit: &UnitState, package_name: &str) -> Option<Compile
     })
 }
 
-/// Behavioral contract suite for a `contracts/*` crate: only contract-shaped
-/// ids (`contracts.<pkg>`) get a spec; the suite lives in
-/// `contracts/<pkg>/tests/**` and is discovered by cargo itself.
 pub fn cargo_contract_test_spec(contract: &ContractState) -> Option<CompilerSpec> {
     let short = contract.id.0.strip_prefix("contracts.")?;
     if short.is_empty() || short.contains('/') || short.contains("..") {
@@ -92,10 +79,6 @@ pub fn cargo_contract_test_spec(contract: &ContractState) -> Option<CompilerSpec
     })
 }
 
-/// Tiered unit/app test suite for one workspace unit. Tier-shaped globs
-/// (`*.smoke.*` → `*.flow.*` → …) map to a single cargo test-name filter;
-/// path-shaped globs (`contracts/*/tests/**`) describe file locations and are
-/// left to cargo's target discovery.
 pub fn cargo_unit_test_spec(unit: &UnitState, globs: &[String]) -> Option<CompilerSpec> {
     if !is_rust(unit) {
         return None;
@@ -159,8 +142,6 @@ fn semantic_diag(
     }
 }
 
-/// `semantic_diag` with a rule-owned exit code (registry-driven rules
-/// emitted from the L4 language pass carry their §9.3 exit family).
 #[allow(clippy::too_many_arguments)]
 fn semantic_diag_exit(
     rule_id: &str,
@@ -178,9 +159,6 @@ fn semantic_diag_exit(
     diag
 }
 
-/// `rule-dag-purity/zero-unused-deps` (P4): the workspace already compiles
-/// with `cargo::unused_dependencies`; surface the compiler's findings as
-/// governed diagnostics instead of loose build noise.
 fn unused_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
@@ -201,7 +179,7 @@ fn unused_dependency_gate(
             semantic_diag_exit(
                 "rule-dag-purity/zero-unused-deps",
                 Severity::Error,
-                3, // EXIT_PURITY per the rule registry
+                3,
                 unit,
                 phase,
                 &d.file,
@@ -213,9 +191,6 @@ fn unused_dependency_gate(
         .collect()
 }
 
-/// `rule-dag-purity/require-pinned-dependencies` (P4): SemVer wildcards and
-/// caret/tilde ranges are floating supply-chain surfaces; only `=x.y.z`
-/// (or path/git-with-`#sha`) pins are exact.
 fn unpinned_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
@@ -242,7 +217,6 @@ fn unpinned_dependency_gate(
             if !in_deps {
                 continue;
             }
-            // `crate = "ver"` / `crate = { version = "ver", ... }`
             let Some((crate_name, rest)) = trimmed.split_once('=') else { continue };
             let rest = rest.trim();
             let version = if let Some(v) = rest.strip_prefix('"') {
@@ -254,8 +228,6 @@ fn unpinned_dependency_gate(
                     .and_then(|at| inner[at..].split('"').nth(1))
                     .unwrap_or("")
             } else {
-                // `.workspace = true` inherits the pinned workspace table;
-                // git/path deps without versions carry their own pins.
                 continue;
             };
             let floating = version.is_empty()
@@ -268,7 +240,7 @@ fn unpinned_dependency_gate(
             diags.push(semantic_diag_exit(
                 "rule-dag-purity/require-pinned-dependencies",
                 Severity::Error,
-                1, // EXIT_MANIFEST per the rule registry
+                1,
                 unit,
                 phase,
                 &unit.root_dir.join(name),
@@ -281,9 +253,6 @@ fn unpinned_dependency_gate(
     diags
 }
 
-/// `rule-dag-purity/no-stale-feature-flags` (P4): cargo features declared in
-/// `[features]` that nothing references — not the manifest body, not a
-/// `cfg(feature = ...)` gate on any captured declaration.
 fn stale_feature_flag_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
@@ -296,7 +265,6 @@ fn stale_feature_flag_gate(
     let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n.ends_with("Cargo.toml")) else {
         return Vec::new();
     };
-    // declared features
     let mut declared: Vec<String> = Vec::new();
     let mut in_features = false;
     for line in text.lines() {
@@ -315,7 +283,6 @@ fn stale_feature_flag_gate(
     if declared.is_empty() {
         return Vec::new();
     }
-    // usage: cfg feature gates ride on `stems` capture metadata (stems_cfg)
     let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for module in input.modules {
         if !module_in_unit(module, unit) {
@@ -331,7 +298,6 @@ fn stale_feature_flag_gate(
             }
         }
     }
-    // manifest-internal references (dep feature wiring) also count as used
     for feature in &declared {
         if text.matches(&format!("\"{feature}\"")).count() > 1 {
             used.insert(feature.clone());
@@ -344,7 +310,7 @@ fn stale_feature_flag_gate(
             semantic_diag_exit(
                 "rule-dag-purity/no-stale-feature-flags",
                 Severity::Error,
-                3, // EXIT_PURITY per the rule registry
+                3,
                 unit,
                 phase,
                 &unit.root_dir.join("Cargo.toml"),
@@ -358,7 +324,7 @@ fn stale_feature_flag_gate(
 
 fn port_boundary_severity(rank: u32) -> Severity {
     if rank >= 3 {
-        Severity::Error // require-valid-port-boundaries on ports/** at P3
+        Severity::Error
     } else if rank == 2 {
         Severity::Warning
     } else {
@@ -381,7 +347,6 @@ fn import_root(specifier: &str) -> &str {
     }
 }
 
-/// Evaluate Rust semantic purity, loop IO, and port boundaries for one unit.
 pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let phase = &input.target_phase;
@@ -394,7 +359,6 @@ pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         }
         let layer = module.layer;
 
-        // 4. Port boundaries: core/ reaching straight into adapters/.
         if layer == Some(LayerKind::Core) {
             for import in &module.raw_imports {
                 let root = import_root(&import.specifier);
@@ -418,8 +382,6 @@ pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    // 5. Behavioral contract posture at P3+ (`require-behavioral-contract-pass`):
-    //    pinned deps should reference published contracts.
     if rank >= 3 {
         for pin in &unit.manifest.depends_on {
             if !input.published_contracts.contains(&pin.contract_id) {
@@ -437,14 +399,10 @@ pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    // 5b. Manifest gates (P4): unused deps, unpinned versions, stale features.
     diags.extend(unused_dependency_gate(input, unit, phase, rank));
     diags.extend(unpinned_dependency_gate(input, unit, phase, rank));
     diags.extend(stale_feature_flag_gate(input, unit, phase, rank));
 
-    // 6. Compiler diagnostics: escalate stub-shaped findings to Error for P3+
-    //    units (P2 tolerates loud sentinels). Pass-through diagnostics are
-    //    already owned by the L4 compiler stage and are not re-emitted.
     for diag in input.compiler_diagnostics {
         let stub_shaped = diag.message.contains("todo")
             || diag.message.contains("unimplemented")

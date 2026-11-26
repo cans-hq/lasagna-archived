@@ -29,8 +29,6 @@ pub trait WorktreePort: Send + Sync {
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault>;
     fn head_sha(&self, root: &Path) -> Result<String, ContainmentFault>;
     fn dirty_state(&self, root: &Path) -> Result<DirtyState, ContainmentFault>;
-    /// Flat dirty set (tracked modifications + staged/untracked additions),
-    /// sorted and deduped — the classic single-list oracle over `dirty_state`.
     fn dirty_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
         let state = self.dirty_state(root)?;
         let mut all = state.dirty;

@@ -78,8 +78,6 @@ pub struct CheckStateFooter {
     pub token_count: u32,
     #[serde(default)]
     pub next_actions: Vec<AgentAction>,
-    /// Human-facing exit reason for the TTY `EXIT` line (screen-registry
-    /// wording). `None` falls back to the renderer's derived reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_label: Option<String>,
 }
@@ -204,8 +202,6 @@ pub struct CrossPhaseCoupling {
     pub fake_adapter: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fake_drops_at: Option<String>,
-    /// Verbatim degraded-edge clause (e.g. `DIAMOND_CONFLICT (a vs b vs
-    /// live c)`); `None` renders the pin-status default clause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

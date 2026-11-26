@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use crate::ports::TsWorkspacePort;
 
-/// Bounded per-manifest read ceiling (16 MiB).
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Default)]
@@ -17,8 +16,6 @@ fn read_bounded(path: &Path) -> Result<String, String> {
 }
 
 fn walk_manifests(root: &Path, names: &[&str]) -> Result<Vec<(PathBuf, String)>, String> {
-    // Bounded BFS (depth <= 4) from the unit roots only — never a free-form
-    // filesystem walk; `.git`, `target`, `node_modules` are skipped.
     let mut out: Vec<(PathBuf, String)> = Vec::new();
     let mut queue: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = queue.pop() {

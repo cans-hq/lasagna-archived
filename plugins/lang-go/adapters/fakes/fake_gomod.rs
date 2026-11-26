@@ -2,9 +2,6 @@ use std::path::{Path, PathBuf};
 
 use crate::ports::GoWorkspacePort;
 
-/// Test-only workspace oracle: no manifests, no probes.
-/// Bound to `*.unit.*` / `*.prop.*` tests only — production flows
-/// inject the FS adapter.
 #[derive(Debug, Default)]
 pub struct FakeGomodAdapter;
 

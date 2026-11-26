@@ -146,7 +146,9 @@
       "p1_empty_contract",
       "p2_flow_stubbed",
       "p3_full_domain",
+      "p4_shipped",
       "polyglot_workspace",
+      "self_host_repo",
       "custom"
      ]
     },

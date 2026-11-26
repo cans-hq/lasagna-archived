@@ -2,12 +2,6 @@ use std::path::{Path, PathBuf};
 
 use crate::ports::ContractDiffGitPort;
 
-/// Reads blobs at `base_ref` via the gix git oracle.
-///
-/// Uses git's `rev:path` resolution so tree traversal stays in the library.
-/// Paths absent from the base ref are skipped (they are additions, which the
-/// diff core treats as evidence of change).
-/// Bounded live-blob read ceiling for contract diff parity (16 MiB).
 const MAX_LIVE_BLOB_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Default)]

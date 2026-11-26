@@ -1,9 +1,3 @@
-//! Pure render + pagination logic for the LASAGNA telemetry unit.
-//!
-//! Purity contract (P3): this module performs no filesystem, network, clock,
-//! or environment access, no panicking or infallible-extraction calls, no
-//! `unsafe` blocks, and no print macros — all variability flows in via the
-//! typed report structs, so every renderer here is byte-deterministic.
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: renderer family; split hud/envelope/screen renderers at P4, until: P4, approved_by: p3-boot-slice)
 use kernel_ir::idl::config::PaginationConfig;
@@ -18,33 +12,9 @@ use kernel_ir::idl::telemetry::{
 };
 use kernel_ir::idl::workspace::{UnitId, UnitKind};
 
-/// Envelope schema version pinned by `docs/examples/screens/screen-envelope.schema.json`.
 const SCREEN_ENVELOPE_SCHEMA_VERSION: &str = "1.0";
 
-// ---------------------------------------------------------------------------
-// Exit-code / footer-status mapping (§9.3 of docs/lasagna-cli.architecture.md)
-// ---------------------------------------------------------------------------
 
-/// Map the deterministic exit-code table onto `FooterStatus`.
-///
-/// Meaning-based mapping of the eight governed codes (precedence
-/// `7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`):
-///
-/// | code | subsystem                                    | status                 |
-/// |------|----------------------------------------------|------------------------|
-/// | 0    | Pass                                         | `Pass`                 |
-/// | 1    | Spatial topology / nominal type / manifest   | `ScopeViolation`       |
-/// | 2    | Lifecycle / contract / approval gates        | `GateBlocked`          |
-/// | 3    | Dependency / purity / AST (incl. ABI pins)   | `BreakingContractDrift`|
-/// | 4    | Token budget / stub ceiling / slop           | `TokenCapBreached`     |
-/// | 5    | Compiler / test / zombie failure             | `CompilerFault`        |
-/// | 6    | Scope / git containment violation            | `ContainmentFault`     |
-/// | 7    | Plugin / sandbox / lockfile / disk fault     | `InternalFault`        |
-///
-/// `PhaseIncomplete` is deliberately not produced here: it is a flow-level
-/// posture (set by lifecycle/promote evaluation), not an exit-code artifact.
-/// Unknown codes (`>= 8`) degrade to `InternalFault` so the footer can never
-/// claim a false pass for an unclassified exit.
 pub fn status_for_exit_code(exit_code: u8) -> FooterStatus {
     match exit_code {
         0 => FooterStatus::Pass,
@@ -59,7 +29,6 @@ pub fn status_for_exit_code(exit_code: u8) -> FooterStatus {
     }
 }
 
-/// Exit-precedence rank: lower rank wins (matches `7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`).
 fn exit_precedence_rank(exit_code: u8) -> u8 {
     match exit_code {
         7 => 0,
@@ -74,21 +43,7 @@ fn exit_precedence_rank(exit_code: u8) -> u8 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pagination policy (§4.0.2)
-// ---------------------------------------------------------------------------
 
-/// Resolve pagination policy: effective limit (default + clamp), bypass rules
-/// for SARIF / file sinks, and out-of-range page warnings.
-///
-/// Bypass semantics (per `reporting.pagination`):
-/// * `bypass_for_sarif` + `--format sarif` → single flat full report,
-///   `bypass_reason: Sarif`.
-/// * `bypass_on_file_output` + file sink → full diffable artifact,
-///   `bypass_reason: FileOutput`.
-///
-/// All `WARN` side conditions are returned as deterministic strings in
-/// `warnings` so the adapter layer can route them to stderr (core stays pure).
 pub fn resolve_pagination_policy(
     page: u32,
     requested_limit: Option<u32>,
@@ -100,7 +55,6 @@ pub fn resolve_pagination_policy(
 ) -> PaginationResolution {
     let mut warnings: Vec<String> = Vec::new();
 
-    // Defensive ceilings: L1 config validation rejects 0, but never trust it.
     let max_size = if cfg.max_page_size == 0 {
         1
     } else {
@@ -112,10 +66,8 @@ pub fn resolve_pagination_policy(
         cfg.default_page_size
     };
 
-    // Effective limit: explicit request, else default page size; clamped to ceiling.
     let mut effective_limit = requested_limit.unwrap_or(default_size);
     if effective_limit == 0 {
-        // Parse-time rejects `--limit 0`; defensively fall back to the default.
         effective_limit = default_size;
     }
     if effective_limit > max_size {
@@ -125,7 +77,6 @@ pub fn resolve_pagination_policy(
         effective_limit = max_size;
     }
 
-    // total_pages is 1-indexed per the envelope schema (minimum 1).
     let normalized_total_pages = if total_pages == 0 { 1 } else { total_pages };
 
     let sarif_bypass = cfg.bypass_for_sarif && format.trim().eq_ignore_ascii_case("sarif");
@@ -161,7 +112,6 @@ pub fn resolve_pagination_policy(
 
     let mut page = page;
     if page == 0 {
-        // Parse-time rejects `--page 0`; defensively normalize to first page.
         page = 1;
     }
     if page > normalized_total_pages {
@@ -193,12 +143,6 @@ pub fn resolve_pagination_policy(
     }
 }
 
-/// Apply a resolved pagination policy onto a `PaginationState` slot.
-///
-/// * `None` / `PageLimit` / `None`-variant states are (re)written from the
-///   resolution as a `page_limit` projection.
-/// * An active `Cursor` state is preserved untouched: cursor flows (`ctx`)
-///   advance via `next_cursor`, never via page/limit windows.
 pub fn apply_pagination_state(state: &mut Option<PaginationState>, res: &PaginationResolution) {
     if matches!(state.as_ref(), Some(PaginationState::Cursor { .. })) {
         return;
@@ -214,8 +158,6 @@ pub fn apply_pagination_state(state: &mut Option<PaginationState>, res: &Paginat
     });
 }
 
-/// Strip ANSI escape sequences (CSI parameter/intermediate/final bytes, OSC
-/// payloads, and two-byte escapes) so file artifacts stay plain and diffable.
 pub fn strip_ansi_escapes(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -225,8 +167,6 @@ pub fn strip_ansi_escapes(input: &str) -> String {
         if b == 0x1b {
             match bytes.get(i + 1) {
                 Some(b'[') => {
-                    // CSI: consume parameter/intermediate bytes up to the final
-                    // byte in 0x40..=0x7E (inclusive).
                     i += 2;
                     while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
                         i += 1;
@@ -236,7 +176,6 @@ pub fn strip_ansi_escapes(input: &str) -> String {
                     }
                 }
                 Some(b']') => {
-                    // OSC: consume until BEL (0x07) or string terminator ESC \.
                     i += 2;
                     while i < bytes.len() {
                         if bytes[i] == 0x07 {
@@ -251,11 +190,9 @@ pub fn strip_ansi_escapes(input: &str) -> String {
                     }
                 }
                 Some(_) => {
-                    // Other two-byte escape sequences.
                     i += 2;
                 }
                 None => {
-                    // Trailing lone ESC byte.
                     i += 1;
                 }
             }
@@ -264,18 +201,10 @@ pub fn strip_ansi_escapes(input: &str) -> String {
             i += 1;
         }
     }
-    // We only removed whole ASCII-lead escape sequences from valid UTF-8, so
-    // the lossy conversion is exact; lossy keeps the function total (no panic).
     String::from_utf8_lossy(&out).into_owned()
 }
 
-// ---------------------------------------------------------------------------
-// TTY renderers (deterministic, ANSI-free, compact)
-// ---------------------------------------------------------------------------
 
-/// Render the `< 250` token `CheckStateFooter` line: exit code, status reason
-/// (the `status_label` override when present, else the snake-case status),
-/// and executable next actions.
 pub fn render_tty_footer(footer: &CheckStateFooter) -> String {
     let reason = footer
         .status_label
@@ -293,7 +222,6 @@ pub fn render_tty_footer(footer: &CheckStateFooter) -> String {
     line
 }
 
-/// Serialize a `LasagnaAgentScreenEnvelope` as pretty agent-json.
 pub fn render_agent_json(
     envelope: &LasagnaAgentScreenEnvelope,
 ) -> Result<String, kernel_ir::idl::telemetry::TelemetryError> {
@@ -301,18 +229,14 @@ pub fn render_agent_json(
         .map_err(|e| kernel_ir::idl::telemetry::TelemetryError::SerializationFault(e.to_string()))
 }
 
-/// Render the six-zone `check` TTY screen (fixture parity: screens.rs).
 pub fn render_tty_hud(report: &CheckReport) -> String {
     super::screens::render_check_screen(report)
 }
 
-/// Render any `ScreenPayload` variant as its fixture-parity TTY screen.
 pub fn render_tty_screen(screen: &ScreenPayload<'_>) -> String {
     super::screens::render_screen(screen)
 }
 
-/// Render a `LasagnaAgentScreenEnvelope` back into a compact TTY screen
-/// (the human mirror of the agent-json contract).
 pub fn render_tty_envelope(envelope: &LasagnaAgentScreenEnvelope) -> String {
     let mut lines: Vec<String> = Vec::new();
 
@@ -387,13 +311,7 @@ pub fn render_tty_envelope(envelope: &LasagnaAgentScreenEnvelope) -> String {
     lines.join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// Envelope conversions (CheckReport / ScreenPayload → LasagnaAgentScreenEnvelope)
-// ---------------------------------------------------------------------------
 
-/// Convert a `CheckReport` into the uniform agent-json envelope, mapping the
-/// current diagnostics page into `items` (sorted by exit precedence) and
-/// carrying posture, units, couplings, hygiene, pagination, and footer.
 pub fn check_report_to_envelope(
     report: &CheckReport,
     command: &str,
@@ -424,10 +342,6 @@ pub fn check_report_to_envelope(
     }
 }
 
-/// Map any `ScreenPayload` variant into the uniform agent-json envelope.
-/// Non-check screens carry no footer (per the screen registry: footers are
-/// required only for `check.global` / `check.scoped`); their next actions are
-/// surfaced by the TTY renderers and by per-item `actions`.
 pub fn screen_to_envelope(
     screen: &ScreenPayload<'_>,
     command: &str,
@@ -447,9 +361,6 @@ pub fn screen_to_envelope(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Per-screen envelope builders
-// ---------------------------------------------------------------------------
 
 fn base_envelope(
     command: &str,
@@ -484,8 +395,6 @@ fn base_envelope(
     }
 }
 
-/// Heuristic unit scope: `apps.*` units map to `App`, everything else to
-/// `Domain` (deterministic, derived from the unit id namespace).
 fn unit_scope(unit: &UnitId) -> ExecutionScope {
     if unit.0.starts_with("apps.") {
         ExecutionScope::App {
@@ -853,9 +762,6 @@ fn receipt_envelope(
     env
 }
 
-// ---------------------------------------------------------------------------
-// Shared mapping + label helpers (all pure)
-// ---------------------------------------------------------------------------
 
 fn empty_screen_item() -> ScreenItem {
     ScreenItem {
@@ -927,7 +833,6 @@ fn diagnostic_to_screen_item(d: &Diagnostic, index: usize) -> ScreenItem {
     }
 }
 
-/// Stable sort by exit precedence, then severity, then rule id (§3.4 HUD law).
 fn precedence_sorted(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
     let mut sorted: Vec<&Diagnostic> = diagnostics.iter().collect();
     sorted.sort_by(|a, b| {

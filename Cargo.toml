@@ -48,7 +48,6 @@ globset = "0.4.15"
 which = "7.0.0"
 sha2 = "0.10"
 
-# Minimum-resource profile: minimal RAM, zero debug symbols, single codegen unit, no incremental cache bloat
 [profile.min-res]
 inherits = "dev"
 opt-level = 0

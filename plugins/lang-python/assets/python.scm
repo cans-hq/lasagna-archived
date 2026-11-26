@@ -1,4 +1,3 @@
-; LASAGNA canonical query sections (ARCH §7.2/§8.4) — Python grammar.
 
 ; @lasagna-query exports
 (function_definition name: (identifier) @exports body: (block) @body) @decl
@@ -23,6 +22,11 @@
 
 ; @lasagna-query purity
 ((call) @purity) @purity_call
+(call
+  arguments: (argument_list
+    (keyword_argument
+      name: (identifier) @wire_kw (#eq? @wire_kw "alias")
+      value: (_) @wire_alias))) @purity
 
 ; @lasagna-query flow_math
 (binary_operator) @flow_math

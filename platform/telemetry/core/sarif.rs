@@ -1,26 +1,3 @@
-//! SARIF 2.1.0 emitter (pure, deterministic).
-//!
-//! Builds a single flat `runs[0]` document from the full (unpaginated — SARIF
-//! bypasses pagination per §4.0.2) diagnostic set, with:
-//!
-//! * `$schema` pinned to the SARIF 2.1.0 schemastore document,
-//! * `version` fixed to `"2.1.0"`,
-//! * `tool.driver` = `lasagna` (version from the crate manifest, a
-//!   compile-time constant — no runtime clock/env access),
-//! * `tool.driver.rules[]` deduplicated in first-appearance order,
-//! * governance taxonomies (`CWE` / `SOC2` / `ISO27001`) surfaced as
-//!   `tool.driver.taxa` reportingDescriptors (§6.5) *and* mirrored as
-//!   `tool.extensions[]` tool components for 2.1.0 consumers that scan
-//!   extensions only,
-//! * `results[]` with `ruleId`, severity `level` mapping
-//!   (Error→`"error"`, Warning→`"warning"`, Info→`"note"`), `message.text`,
-//!   and `locations[0].physicalLocation` with `artifactLocation.uri` +
-//!   `region.startLine`/`startColumn`,
-//! * `invocations[0].exitCode`/`executionSuccessful` from the `CheckReport`
-//!   (no timestamps — determinism law).
-//!
-//! Empty diagnostic input still renders a fully valid SARIF document with an
-//! empty `results[]` array.
 
 
 use kernel_ir::idl::reports::CheckReport;
@@ -64,8 +41,6 @@ pub fn render_sarif_2_1_0(
     driver.insert("name".to_string(), json!("lasagna"));
     driver.insert("version".to_string(), json!(env!("CARGO_PKG_VERSION")));
     driver.insert("rules".to_string(), Value::Array(rules));
-    // §6.5 governance taxonomies as `tool.driver.taxa` (SARIF 2.1.0
-    // toolComponent.taxa reportingDescriptors: CWE / SOC2 / ISO27001).
     if !taxonomies.is_empty() {
         let taxa: Vec<Value> = taxonomies
             .iter()

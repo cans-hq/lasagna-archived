@@ -10,9 +10,6 @@ pub(crate) enum SandboxFault {
     SpawnFault(String),
 }
 
-/// Default-deny per-hook capability matrix (ARCH §7.4): a hook only mounts
-/// when the granted `CapabilitySpec` covers every capability class the hook
-/// kind requires. `CommandPlugin` additionally requires `exec` entries.
 pub fn validate_hook_capabilities(
     hooks: &[PluginHookKind],
     caps: &CapabilitySpec,
@@ -37,8 +34,6 @@ pub fn validate_hook_capabilities(
     Ok(())
 }
 
-/// Requested caps must be a subset of granted caps (per class, element-wise;
-/// `net: true` requested requires `net: true` granted).
 pub fn validate_caps_subset(
     requested: &CapabilitySpec,
     granted: &CapabilitySpec,
@@ -64,8 +59,6 @@ pub fn validate_caps_subset(
     Ok(())
 }
 
-/// Glob-style `env_scrub` matching (ARCH §7.3 `isolation.env_scrub`):
-/// `LD_*` matches `LD_PRELOAD` but not `GOLD`; exact names match verbatim.
 pub fn filter_scrubbed_env_keys(env_keys: &[String], env_scrub: &[String]) -> Vec<String> {
     env_keys
         .iter()

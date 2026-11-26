@@ -422,9 +422,6 @@ pub fn compute_contract_diff(
     let live_files: Vec<std::path::PathBuf> = contract_unit
         .map(|u| u.layers.values().flatten().cloned().collect())
         .unwrap_or_default();
-    // Live blobs come from the git adapter's bounded worktree read, not the
-    // snapshot: `read_live_blob` used to return `None` unconditionally, which
-    // flagged every base file as `REMOVED` and hashed empty bytes.
     let live_map: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> =
         live.into_iter().collect();
     let mut diffs = Vec::new();
@@ -569,8 +566,6 @@ fn line_at(bytes: &[u8], idx: usize) -> String {
     String::from_utf8_lossy(&bytes[start..end]).into_owned()
 }
 fn blake3_of(bytes: impl Iterator<Item = u8>) -> [u8; 32] {
-    // Real BLAKE3 (ARCH §6.3 / `platform.hash_algorithm: blake3`); the rule
-    // core's zero-dep FNV-1a stand-in era ended with its P3 promotion.
     let collected: Vec<u8> = bytes.collect();
     let digest = blake3::hash(&collected);
     let mut out = [0u8; 32];

@@ -47,9 +47,6 @@ impl FsCacheStore {
     }
 }
 
-/// Stable 32-byte file key for the `(domain, content hash)` namespace.
-/// `0x00` tags `None`; `0x01 || domain bytes` tags `Some`. The fixed-width
-/// 32-byte content hash at the tail keeps the encoding unambiguous.
 fn module_content_file_key(domain: &Option<DomainId>, content_hash: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     match domain {
@@ -147,9 +144,6 @@ impl ModuleCacheHook for FsCacheStore {
         let dir = self.module_content_dir();
         for module in modules {
             let payload = encode_module(module)?;
-            // §6.3: records file under the module's 8-input cache key when
-            // the pool computed one; the file-content hash remains the
-            // fallback for legacy callers.
             let effective = if module.cache_key == [0u8; 32] {
                 module.blake3_hash
             } else {

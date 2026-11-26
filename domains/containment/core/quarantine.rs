@@ -24,9 +24,6 @@ pub fn plan_sweep_targets(
     hard_control_locks: &[String],
 ) -> SweepPlan {
     let allowed_roots = scope_allowed_roots(scope, &[]);
-    // §4.0.1/§8.3: the strangler freeze set comes from
-    // `config.topology.legacy_paths` (canonical `legacy/**` only when the
-    // table is empty — no more hardcoded single root).
     let legacy_roots: Vec<PathBuf> = if legacy_paths.is_empty() {
         vec![normalize_lexical(Path::new(LEGACY_ROOT))]
     } else {
@@ -43,9 +40,6 @@ pub fn plan_sweep_targets(
             .any(|pattern| matches_glob_pattern(pattern, &rel_path));
         let legacy = legacy_roots.iter().any(|root| path_starts_with_os(&rel_path, root));
         let stray = out_of_scope(&rel_path, &allowed_roots);
-        // Dirty control-plane files (`hard_control_locks`: lasagna.yaml,
-        // lasagna.lock, AGENTS.md, manifests, .lasagna/**) are swept as
-        // tamper debris regardless of scope.
         let tamper = hard_control_locks
             .iter()
             .any(|lock| matches_glob_pattern(lock, &rel_path));

@@ -1,8 +1,3 @@
-//! Pure TS delegate specs + TypeScript semantic evaluation (ARCH §5.6).
-//!
-//! Specs describe work for the pipeline `DelegateRunner` (which owns process
-//! spawning); semantic evaluation inspects `ParsedModule` captures. The core
-//! is pure: no IO, all inputs arrive as data.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,7 +8,6 @@ use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
 
-/// Exit family for lang-* compiler/semantic faults (ARCH §5.6).
 const EXIT_LANG: u8 = 5;
 
 fn base_env() -> BTreeMap<String, String> {
@@ -28,7 +22,6 @@ fn phase_rank(id: &PhaseId) -> u32 {
     u32::from(id.rank_or_zero())
 }
 
-/// `tsc --noEmit` compile gate for one unit.
 pub fn tsc_spec(unit: &UnitState) -> Option<CompilerSpec> {
     if !is_ts(unit) {
         return None;
@@ -41,7 +34,6 @@ pub fn tsc_spec(unit: &UnitState) -> Option<CompilerSpec> {
     })
 }
 
-/// ESLint semantic analyzer delegate (JSON reporter for machine parsing).
 pub fn eslint_spec(unit: &UnitState) -> Option<CompilerSpec> {
     if !is_ts(unit) {
         return None;
@@ -58,8 +50,6 @@ pub fn eslint_spec(unit: &UnitState) -> Option<CompilerSpec> {
     })
 }
 
-/// Behavioral contract suite for TS-shaped contract units: vitest drives
-/// `contracts/<id>/tests/**`.
 pub fn vitest_contract_spec(contract: &ContractState) -> Option<CompilerSpec> {
     let short = contract.id.0.strip_prefix("contracts.")?;
     if short.is_empty() || short.contains('/') || short.contains("..") {
@@ -73,8 +63,6 @@ pub fn vitest_contract_spec(contract: &ContractState) -> Option<CompilerSpec> {
     })
 }
 
-/// Tiered unit/app tests; tier-shaped globs (`*.smoke.*`) map to vitest
-/// `--grep` filters, path-shaped globs fall through to default discovery.
 pub fn vitest_unit_test_spec(unit: &UnitState, globs: &[String]) -> Option<CompilerSpec> {
     if !is_ts(unit) {
         return None;
@@ -143,11 +131,6 @@ fn port_boundary_severity(rank: u32) -> Severity {
     }
 }
 
-/// Evaluate TypeScript L4 semantics for one unit: core port-boundary
-/// bypass, behavioral-contract posture, and compiler-diagnostic escalation
-/// (purity/stub/loop-IO detection is owned by rule-dag-purity at L3).
-/// `rule-dag-purity/require-pinned-dependencies` (P4): `package.json`
-/// ranges (`^`, `~`, `*`, `latest`) are floating supply-chain surfaces.
 fn unpinned_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
@@ -185,7 +168,7 @@ fn unpinned_dependency_gate(
                 format!("UNPINNED_DEPENDENCY_ERROR: `{name}` pinned as `{version}`"),
                 "pin the exact version (x.y.z) or a content-addressed ref",
             );
-            diag.exit_code = 1; // EXIT_MANIFEST per the rule registry
+            diag.exit_code = 1;
             diags.push(diag);
         }
     }
@@ -208,7 +191,6 @@ pub fn eval_ts_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         if layer == Some(LayerKind::Core) {
             for import in &module.raw_imports {
                 let spec = import.specifier.trim_start_matches(['{', ' ']).trim();
-                // `... from "./x"` — the module path is the quoted tail.
                 if let Some(idx) = spec.rfind(" from ") {
                     let tail = spec[idx + " from ".len()..].trim().trim_matches(['"', '\'']);
                     if tail.starts_with("./") || tail.starts_with("../") {

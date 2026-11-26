@@ -1,7 +1,3 @@
-//! L1 topology rule evaluation for `rule-topology` (P3).
-//!
-//! Enforces whitelist membership, depth, dir-layer file limits, banned
-//! stems/patterns, and zero-loc modules from the serialized topology config.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -34,8 +30,6 @@ fn topology_of(cfg: &Value) -> Option<&Value> {
     section(cfg, "topology")
 }
 
-// Canonical `**`-aware glob matcher: `plugin_abi::idl::hooks::glob_match`
-// (§4 dedup — one matcher shared by both rule plugins; `globset` dropped).
 use plugin_abi::idl::hooks::glob_match;
 
 fn diagnostic(
@@ -64,8 +58,6 @@ fn diagnostic(
     }
 }
 
-/// Word parts of a declaration identifier (`SessionManager` →
-/// `["session", "manager"]`, `shared_state` → `["shared", "state"]`).
 fn stem_words(name: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -92,9 +84,6 @@ fn stem_words(name: &str) -> Vec<String> {
     out
 }
 
-/// `SEMANTIC_STEM_EVASION` on AST declaration identifiers (ARCH §5.1:
-/// file stems AND identifiers — `SessionManager`, `FooConstants`, and
-/// versioned copies are dumping-ground names wherever they appear).
 fn semantic_stem_evasion(
     m: &ParsedModule,
     banned_stems: &[String],
@@ -138,13 +127,8 @@ fn semantic_stem_evasion(
     diags
 }
 
-/// `rule-topology/rule-of-three-clones` (P4): structurally identical
-/// function bodies across >= 3 units with a non-trivial subtree
-/// (>= 40 tokens of body). Trivial constructors and error propagation are
-/// naturally below the size floor.
 fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    // Scaffolded strictly at P4 (ARCH §5.4): the workspace phase gates it.
     let rank = cfg
         .get("current_phase")
         .or_else(|| cfg.get("phase"))
@@ -153,7 +137,6 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
     if rank.is_none_or(|r| r < 4) {
         return diags;
     }
-    // normalized body -> (unit set, sample file)
     let mut bodies: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, std::path::PathBuf, String)> =
         std::collections::BTreeMap::new();
     for m in batch {
@@ -178,7 +161,6 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            // non-trivial subtree floor: >= 40 tokens of normalized body
             if normalized.split_whitespace().count() < 40 {
                 continue;
             }
@@ -246,9 +228,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
         let path_str = m.path.to_string_lossy().into_owned();
         let rel = path_str.trim_start_matches("./").to_string();
 
-        // zero-loc: modules with zero staged content are structural refuse.
-        // (bpe_tokens is the staged content size proxy — CST-less staging
-        // still sizes the file; AST-carrying modules keep their real count.)
         if reject_zero_loc {
             let loc = m.bpe_tokens as usize
                 + m.exports.len()
@@ -257,7 +236,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             if loc == 0 {
                 diags.push(diagnostic(
                     "rule-topology/strict-single-file-dir",
-                    "ZERO_LOC_FILE",
+                    "ZERO_LOC_FILE_FORBIDDEN",
                     format!("module {} carries no lexical content", rel),
                     "delete the empty file (0-LOC files are banned)",
                     &m.path,
@@ -266,7 +245,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        // banned stems: utils/helpers/common/misc/shared/temp/scratch/debug.
         if !banned_stems.is_empty() {
             let stems: Vec<&str> = rel
                 .split('/')
@@ -275,8 +253,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 .unwrap_or_default();
             if let Some(hit) = stems.iter().find(|s| banned_stems.iter().any(|b| b == *s)) {
                 diags.push(diagnostic(
-                    "rule-topology/zero-phantom-ownership",
-                    "BANNED_STEM",
+                    "rule-topology/semantic-stem-evasion",
+                    "SEMANTIC_STEM_EVASION",
                     format!("banned stem `{}` in {}", hit, rel),
                     "rename to a domain-owned concept",
                     &m.path,
@@ -285,12 +263,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        // SEMANTIC_STEM_EVASION: AST declaration identifiers (§5.1) — the
-        // filename check above cannot see `SessionManager` in a well-named
-        // file; the `stems` capture closes the evasion.
         diags.extend(semantic_stem_evasion(m, &banned_stems, &banned_patterns));
 
-        // banned patterns: _v2, _old, _copy, .bak, .tmp.
         for pat in &banned_patterns {
             let regex_like = pat.trim_start_matches('^').trim_end_matches('$');
             let suffix = regex_like.strip_prefix("^.*").or_else(|| regex_like.strip_prefix(".*")).unwrap_or(regex_like);
@@ -299,8 +273,8 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 let name = rel.rsplit('/').next().unwrap_or(&rel);
                 if name.ends_with(suffix) {
                     diags.push(diagnostic(
-                        "rule-topology/zero-baselined-debt",
-                        "BANNED_PATTERN",
+                        "rule-topology/semantic-stem-evasion",
+                        "SEMANTIC_STEM_EVASION",
                         format!("file name {} matches banned pattern {}", name, pat),
                         "drop the duplicate/versioned copy",
                         &m.path,
@@ -310,7 +284,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        // depth: paths deeper than max_depth inside a unit root are illegal.
         if let Some(max) = max_depth {
             if let Some(root) = macro_root(&rel) {
                 let depth = rel.split('/').count().saturating_sub(2);
@@ -328,7 +301,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        // dir-layer file limits: more files than dir_layer.max in one layer dir.
         if let Some(max_files) = dir_layer_max {
             let mut parent = m.path.clone();
             parent.pop();
@@ -352,7 +324,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             }
         }
 
-        // whitelist: files outside unit roots must match root_allowlist.
         if !root_allowlist.is_empty() {
             let in_unit_root = macro_root(&rel).is_some();
             let whitelisted = root_allowlist
@@ -360,7 +331,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 .any(|g| glob_match(g, &rel) || glob_match(g, &path_str));
             if !in_unit_root && !whitelisted {
                 diags.push(diagnostic(
-                    "rule-topology/zero-phantom-ownership",
+                    "rule-topology/strict-single-file-dir",
                     "OUT_OF_ALLOWLIST",
                     format!("file {} is outside unit roots and the root allowlist", rel),
                     "move the file into a unit or extend root_allowlist",
@@ -371,13 +342,11 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
         }
     }
 
-    // max-pragmas-per-unit: waiver pressure per unit.
     let pragma_max: u32 = cfg
         .get("max_pragmas_per_unit")
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(3);
-    // rule-of-three clones (P4-only, batch level)
     diags.extend(rule_of_three_clones(batch, cfg));
 
     let mut per_unit: BTreeSet<(String, String)> = BTreeSet::new();

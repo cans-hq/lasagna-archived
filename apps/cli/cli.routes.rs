@@ -32,7 +32,7 @@ struct Cli {
     #[arg(long, global = true)]
     output: Option<String>,
     #[arg(long, global = true)]
-    allow_out_of_scope: bool,
+    allow_out_of_scope_write: bool,
     #[arg(long, global = true)]
     page: Option<u32>,
     #[arg(long, global = true)]
@@ -48,13 +48,13 @@ enum Commands {
         #[arg(long)]
         strict: bool,
         #[arg(long)]
-        base_ref: Option<String>,
+        base: Option<String>,
         #[arg(long)]
         tokens: bool,
         #[arg(long)]
         prune_baseline: bool,
         #[arg(long)]
-        prune_reason: Option<String>,
+        reason: Option<String>,
         #[arg(long)]
         no_sync: bool,
         #[arg(long)]
@@ -89,20 +89,21 @@ enum Commands {
         phase: String,
         #[arg(long)]
         reason: String,
+        #[arg(long, conflicts_with_all = ["soft", "cascade"])]
+        restore: bool,
         #[arg(long)]
         soft: bool,
         #[arg(long)]
         cascade: bool,
         #[arg(long)]
-        forced: bool,
+        force: bool,
         #[arg(long)]
         sign: bool,
         #[arg(long)]
         sig: Option<String>,
     },
     Ctx {
-        #[arg(long)]
-        unit: Option<String>,
+        dom: Option<String>,
         #[arg(long)]
         contracts_all: bool,
         #[arg(long)]
@@ -157,7 +158,7 @@ fn main() -> ExitCode {
     let scope = parse_scope(cli.scope.as_deref());
     let format = cli.format.as_deref();
     let output = cli.output.as_deref();
-    let allow_out = cli.allow_out_of_scope;
+    let allow_out = cli.allow_out_of_scope_write;
     let page = cli.page.unwrap_or(1);
     let limit = cli.limit;
     if page == 0 || limit == Some(0) {
@@ -165,11 +166,11 @@ fn main() -> ExitCode {
     }
     match cli.command {
         Commands::Check {
-            no_fail_fast, strict, base_ref, tokens, prune_baseline, prune_reason,
+            no_fail_fast, strict, base, tokens, prune_baseline, reason,
             no_sync, frozen, all, units_page,
         } => wiring::run_check_command(
-            &root, scope, !no_fail_fast, strict, base_ref, tokens, prune_baseline,
-            prune_reason, no_sync, frozen, all, units_page, format, output, allow_out,
+            &root, scope, !no_fail_fast, strict, base, tokens, prune_baseline,
+            reason, no_sync, frozen, all, units_page, format, output, allow_out,
             page, limit,
         ),
         Commands::Sweep { restore, force, reason } => wiring::run_sweep_command(
@@ -179,15 +180,15 @@ fn main() -> ExitCode {
             &root, unit.as_deref(), phase.as_deref(), wave.as_deref(), dry_run, sign,
             sig.as_deref(), format, output, allow_out,
         ),
-        Commands::Demote { unit, phase, reason, soft, cascade, forced, sign, sig } => {
+        Commands::Demote { unit, phase, reason, restore, soft, cascade, force, sign, sig } => {
             wiring::run_demote_command(
-                &root, &unit, &phase, &reason, soft, cascade, forced, sign, sig.as_deref(),
+                &root, &unit, &phase, &reason, restore, soft, cascade, force, sign, sig.as_deref(),
                 format, output, allow_out,
             )
         }
-        Commands::Ctx { unit, contracts_all, app, layer, tier, budget, cursor } => {
+        Commands::Ctx { dom, contracts_all, app, layer, tier, budget, cursor } => {
             wiring::run_ctx_command(
-                &root, unit.as_deref(), contracts_all, app.as_deref(), layer.as_deref(), &tier,
+                &root, dom.as_deref(), contracts_all, app.as_deref(), layer.as_deref(), &tier,
                 budget, cursor.as_deref(), format, output, allow_out,
             )
         }

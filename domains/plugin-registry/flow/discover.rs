@@ -117,10 +117,6 @@ pub fn plugin_binary_path(download_dir: &Path, id: &str) -> PathBuf {
     download_dir.join(format!("{id}{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// §7.3 platform-binary resolution: the on-disk name comes from the lock
-/// entry's `platform_binaries` URL for the host triple (last path segment
-/// before the `#sha256:` fragment — e.g. `sql-lint-linux-x64`), falling
-/// back to `<plugin_id>` when the entry has no platform map.
 pub fn plugin_binary_path_from_entry(
     download_dir: &Path,
     id: &str,

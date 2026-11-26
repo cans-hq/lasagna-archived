@@ -406,6 +406,7 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "serde_json",
+ "serde_yml",
 ]
 
 [[package]]

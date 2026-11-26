@@ -1,7 +1,3 @@
-//! Per-module rule evaluation for `rule-dag-purity` (P3).
-//!
-//! Every detector is phase-scoped by the rule schedule (cfg) and driven by
-//! tree-sitter captures staged on `ParsedModule` — pure data-in/data-out.
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: purity rule suite; split detector families at P4, until: P4, approved_by: p3-boot-slice)
 use kernel_ir::idl::module_ir::ParsedModule;
@@ -118,8 +114,11 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             "rule-dag-purity/no-untyped-escape-hatches" => {
                 diags.extend(untyped_escape_hatches(module, def, unit.as_ref(), phase.as_deref()));
             }
-            "rule-dag-purity/no-pre-ship-compat-shims" | "rule-dag-purity/no-wire-aliases" => {
+            "rule-dag-purity/no-pre-ship-compat-shims" => {
                 diags.extend(compat_shims(module, def, unit.as_ref(), phase.as_deref()));
+            }
+            "rule-dag-purity/no-wire-aliases" => {
+                diags.extend(wire_aliases(module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-proxy-hop" => {
                 diags.extend(proxy_hop(module, def, unit.as_ref(), phase.as_deref()));
@@ -127,8 +126,9 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             _ => {}
         }
     }
-    // Overlapping query captures (nested call expressions, chained wrappers)
-    // can emit the same (rule, file, span) more than once; collapse them.
+    for d in &mut diags {
+        d.pipeline_layer = kernel_ir::idl::telemetry::PipelineLayer::L2;
+    }
     let mut seen = std::collections::BTreeSet::new();
     diags.retain(|d| {
         let key = (
@@ -155,7 +155,6 @@ fn stub_rules(
     let is_stubbed_layer = matches!(layer, Some("core") | Some("adapters") | Some("routes") | Some("workers") | Some("wiring"));
     match def.kebab.as_str() {
         "rule-dag-purity/stubs-with-sentinels" => {
-            // A stub hit must carry a loud sentinel marker in its text.
             for h in stub_hits {
                 let text = hit_text(h);
                 if !STUB_MARKERS.iter().any(|marker| text.contains(marker)) {
@@ -267,8 +266,6 @@ fn silent_slop(
         if text.trim().is_empty() {
             continue;
         }
-        // `@slop` captures dummy-literal returns; proxy-hop bodies (aux
-        // `args` metadata) are PROXY_HOP_SLOP's lane, not silent-slop's.
         if h.metadata.contains_key("args") {
             continue;
         }
@@ -304,9 +301,6 @@ fn pure_only(
     if layer != Some("core") && layer != Some("idl") {
         return diags;
     }
-    // §7.1 zero hardcoded language syntax: the banned-call surface comes
-    // from `plugins_config.<lang>.purity_banned_in_core` in cfg, falling
-    // back to the shipped contract defaults when the key is absent.
     let lang = match m.path.extension().and_then(|e| e.to_str()) {
         Some("rs") => "lang-rust",
         Some("ts" | "tsx") => "lang-typescript",
@@ -333,8 +327,6 @@ fn pure_only(
     };
     for h in qid_hits(m, &["purity"]) {
         let text = hit_text(h).trim_start();
-        // The banned path must be the *called* path (payload starts with it),
-        // not a detector string mentioned inside another expression.
         if let Some(banned) = banned_list.iter().find(|b| text.starts_with(*b)) {
             diags.push(emit_with_code(
                 def,
@@ -409,7 +401,6 @@ fn premature_tests(
     let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
     let fires = match def.kebab.as_str() {
         "rule-dag-purity/no-premature-tests" => {
-            // P0-P2 forbid any test file in the unit.
             phase.is_none_or(|p| super::context::phase_rank_of(p).is_none_or(|r| r <= 2))
         }
         "rule-dag-purity/no-premature-domain-tests" => {
@@ -575,7 +566,7 @@ fn tty_noise(
         if let Some(noise) = TTY_NOISE_MARKERS.iter().find(|n| text.contains(*n)) {
             diags.push(emit_with_code(
                 def,
-                "TTY_NOISE_MARKERS".into(),
+                "DEBUG_NOISE".into(),
                 format!("`{}` print statement in production layer", noise),
                 "route diagnostics through the telemetry port",
                 kernel_ir::idl::telemetry::Severity::Warning,
@@ -825,6 +816,33 @@ fn compat_shims(
     diags
 }
 
+fn wire_aliases(
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for h in qid_hits(m, &["purity"]) {
+        let Some(alias) = h.metadata.get("wire_alias") else { continue };
+        diags.push(emit_with_code(
+            def,
+            "PRE_SHIP_WIRE_ALIAS".into(),
+            format!("wire alias `{}` keeps a dead wire name alive", snippet_of(alias)),
+            "delete the alias and cut consumers over (expand-and-contract lands at P4)",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            Some(snippet_of(alias)),
+        ));
+    }
+    diags
+}
+
 fn proxy_hop(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -833,10 +851,6 @@ fn proxy_hop(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for h in qid_hits(m, &["slop"]) {
-        // AST proxy-hop guard (ARCH §5.3): the `@slop` proxy pattern captures
-        // functions whose body is exactly one statement forwarding a call
-        // (auxiliary `params`/`args` captures in metadata); literal-word
-        // grepping is not a proxy-hop detector.
         if !h.metadata.contains_key("args") {
             continue;
         }
@@ -862,16 +876,7 @@ fn proxy_hop(
 }
 
 
-// ---------------------------------------------------------------------------
-// §2.2 detector families — rules that were declared in the registry with
-// zero detection logic. All are capture-driven and phase-gated by the
-// schedule (see assets/rules.json); zero hardcoded language syntax beyond
-// the per-language `.scm` grammars (ARCH §7.1/§7.2).
-// ---------------------------------------------------------------------------
 
-/// Full call text for a purity hit: the `@purity_call` metadata carries the
-/// untruncated node text (first-line-only `payload` loses method names on
-/// multiline chains).
 fn call_text(h: &kernel_ir::idl::module_ir::AstCaptureHit) -> &str {
     h.metadata
         .get("purity_call")
@@ -879,9 +884,6 @@ fn call_text(h: &kernel_ir::idl::module_ir::AstCaptureHit) -> &str {
         .unwrap_or_else(|| hit_text(h))
 }
 
-/// In-file test AST nodes (§5.3 In-File Test AST Guillotine): a `#[test]` /
-/// `#[cfg(test)]` / `describe()` capture in ANY file of the unit — not just
-/// test-path files — is premature below the phase gate.
 fn premature_test_asts(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -920,8 +922,6 @@ fn premature_test_asts(
     diags
 }
 
-/// Module-level caches inside `core/**` before any measurement justifies
-/// them (§5.3: core is pure; caching is an adapter concern).
 fn premature_caching(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -931,9 +931,6 @@ fn premature_caching(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["purity"]) {
         let text = call_text(h);
-        // Called-surface matching: the banned token must be the invoked
-        // surface (`OnceLock::new(` / `.lazy_static!`), never a detector
-        // string literal riding inside an unrelated call's arguments.
         let hit = ["OnceLock::new", "LazyLock::new", "OnceCell::new", "lazy_static!", "static mut"]
             .iter()
             .find(|b| text.starts_with(*b) || text.starts_with(&format!(".{b}")) || text.contains(&format!(" {b}")));
@@ -956,8 +953,6 @@ fn premature_caching(
     diags
 }
 
-/// `ports/**` must wrap external system boundaries; in-memory constructs
-/// (locks, channels, in-memory maps) are not system boundaries (§5.3 L4).
 fn in_memory_ports(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -967,6 +962,9 @@ fn in_memory_ports(
     const IN_MEMORY: [&str; 7] = [
         "Mutex::new", "RwLock::new", "Arc::new(Mutex", "mpsc::channel", "mpsc::unbounded",
         "HashMap::new", "VecDeque::new",
+    ];
+    const IN_MEMORY_FIELD_TYPES: [&str; 8] = [
+        "Mutex", "RwLock", "RefCell", "Cell", "Arc", "HashMap", "BTreeMap", "VecDeque",
     ];
     let mut diags = Vec::new();
     for h in qid_hits(m, &["purity"]) {
@@ -987,10 +985,30 @@ fn in_memory_ports(
             None,
         ));
     }
+    for h in qid_hits(m, &["primitives"]) {
+        let field = h.metadata.get("field").cloned().unwrap_or_default();
+        let type_ = h.metadata.get("type").cloned().unwrap_or_default();
+        if !IN_MEMORY_FIELD_TYPES.contains(&type_.as_str()) {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "IN_MEMORY_PORT_FORBIDDEN".into(),
+            format!("in-memory state field `{field}: {type_}` in port {}", m.path.display()),
+            "ports/ wrap external boundaries (DB, network, queue, clock, fs); in-memory state is a fake, not a port",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            None,
+            Some(format!("{field}: {type_}")),
+        ));
+    }
     diags
 }
 
-/// Extract `(verb, table)` from a SQL statement's leading clause.
 fn sql_verb_table(text: &str) -> Option<(String, Option<String>)> {
     let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut words = cleaned.split(' ');
@@ -999,7 +1017,6 @@ fn sql_verb_table(text: &str) -> Option<(String, Option<String>)> {
     Some((verb, table))
 }
 
-/// SQL statements riding on `@sql_stmt` metadata (untruncated).
 fn sql_statements(m: &ParsedModule) -> Vec<(String, Option<kernel_ir::idl::module_ir::LineColSpan>)> {
     m.captures
         .get("sql_tables")
@@ -1016,8 +1033,6 @@ fn sql_statements(m: &ParsedModule) -> Vec<(String, Option<kernel_ir::idl::modul
         .collect()
 }
 
-/// Sink-scoped namespace ownership (§5.3 Schema Table Isolation): mutations
-/// must hit `manifest.owns_tables`; reads must hit owns ∪ reads.
 fn namespace_ownership(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -1059,7 +1074,6 @@ fn namespace_ownership(
     diags
 }
 
-/// SELECT without an explicit bound (LIMIT / TOP / FETCH FIRST).
 fn unbounded_queries(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -1094,8 +1108,6 @@ fn unbounded_queries(
     diags
 }
 
-/// Expand-and-contract DDL: CREATE and DROP of schema objects in the same
-/// migration unit skips the compatibility window (§5.3, P4).
 fn expand_contract_ddl(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -1132,8 +1144,6 @@ fn expand_contract_ddl(
     )]
 }
 
-/// Unbounded I/O primitives in `adapters/**`: buffer-growth reads without a
-/// `take()` bound, bare channel receives, and unbounded accepts.
 fn bounded_io(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -1176,9 +1186,6 @@ fn bounded_io(
     diags
 }
 
-/// Mutating adapter entrypoints must take an explicit idempotency token or
-/// row version (§5.3 Idempotency Guard). `exports` hits carry the full
-/// declaration in `decl` metadata.
 fn idempotent_mutations(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -1196,7 +1203,6 @@ fn idempotent_mutations(
     let mut diags = Vec::new();
     for h in m.captures.get("exports").into_iter().flatten() {
         let Some(decl) = h.metadata.get("decl") else { continue };
-        // `fn <name>(<params>)` — name first, params in the first parens.
         let Some(fn_at) = decl.find("fn ") else { continue };
         let after_fn = &decl[fn_at + 3..];
         let name_end = after_fn
@@ -1230,8 +1236,6 @@ fn idempotent_mutations(
     diags
 }
 
-/// Raw identifiers or variable URLs as telemetry label keys (§5.3
-/// Telemetry Cardinality Guard).
 fn high_cardinality_labels(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -1270,8 +1274,6 @@ fn high_cardinality_labels(
     diags
 }
 
-/// Debug / backdoor shortcuts that must not survive into production
-/// adapters (§5.3).
 fn insecure_dev_shortcuts(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -1282,10 +1284,6 @@ fn insecure_dev_shortcuts(
         "debug_assert", "skip_auth", "allow_all", "dangerously_", "disable_auth",
         "bypass_auth", "catch_unwind", "unwrap_unchecked",
     ];
-    // Verified third-party API names that merely *contain* a shortcut token —
-    // e.g. `gix::index::State::dangerously_push_entry` (the only in-process
-    // way to append an index entry without a full rewrite). Calling them is
-    // not a backdoor; the shortcut list targets first-party code.
     const EXTERNAL_API_EXEMPT: [&str; 1] = ["dangerously_push_entry"];
     let mut diags = Vec::new();
     for h in qid_hits(m, &["purity"]) {

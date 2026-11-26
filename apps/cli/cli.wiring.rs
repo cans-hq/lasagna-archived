@@ -1,10 +1,3 @@
-//! `apps/cli` wiring (P3): snapshot assembly, port/plugin mounting, and the
-//! command handlers behind every `lasagna` verb.
-//!
-//! Only the check-critical boot slice is mounted with live plugins; P2
-//! plugins (`sync-harnesses`, `cmd-scaffolder`, `lang-{ts,go,python}`,
-//! `codegen-idl`, `mcp-server`) degrade to explicit exit-7 refusals instead
-//! of panicking through their `todo!()` cores (ARCH §10.3 boot order).
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: flat app layout: one wiring file per unit; split blocked until app layer hybrid at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeMap;
@@ -52,7 +45,7 @@ use plugin_lang_rust::LangRustPlugin;
 use plugin_lang_typescript::LangTypeScriptPlugin;
 use plugin_sync_harnesses::SyncHarnessesPlugin;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
-use plugin_rule_dag_purity::RuleDagPurityPlugin;
+use plugin_rule_dag_purity::{RuleDagPurityCstPlugin, RuleDagPurityPlugin};
 use plugin_rule_topology::RuleTopologyPlugin;
 use platform_cache::adapters::fs_store::FsCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
@@ -415,14 +408,10 @@ fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String>
     fs::write(&path, bytes).map_err(|err| format!("write {}: {err}", path.display()))
 }
 
-/// Structured preparation fault: `(exit code, message)` (L0 violations are
-/// exit 6/7, parse faults exit 1).
 pub(crate) struct PrepFault(pub u8, pub String);
 
 fn prepare(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot), PrepFault> {
     let cfg = load_config(root).map_err(|err| PrepFault(EXIT_USAGE, err))?;
-    // L0 pre-cache integrity (ARCH §6.1): hard-control-lock verification runs
-    // BEFORE any `.lasagna/**` write (snapshot persist included).
     let scope_hook = ContainmentScopeHook;
     let l0 = scope_hook
         .verify_l0_hard_locks(root, &cfg.containment.hard_control_locks)
@@ -467,12 +456,6 @@ fn format_str(cfg: &ResolvedGlobalConfig, cli_format: Option<&str>) -> String {
     }
 }
 
-/// Emit a rendered report (§4.0.3 sink precedence: CLI `--output` >
-/// `reporting.output` > stdout): directory/`/`-suffixed targets synthesize
-/// the filename from `reporting.filename_template`; every file target is
-/// guarded by `check_out_of_scope_output` (live-source rejection, hard-lock
-/// rejection, `output_dir` scope). Returns the exit code to fail with, or
-/// `None` on success.
 fn synthesize_filename(
     template: &str,
     command: &str,
@@ -520,6 +503,7 @@ fn ext_of(format: &str) -> &'static str {
 fn write_report(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
+    cli_format: Option<&str>,
     command: &str,
     scope: &str,
     trace_id: &str,
@@ -529,7 +513,7 @@ fn write_report(
     strip_ansi: bool,
     live_unit_files: &[PathBuf],
 ) -> Option<u8> {
-    let format = format_str(cfg, None);
+    let format = format_str(cfg, cli_format);
     let cli_target = output_path
         .filter(|raw| *raw != "-")
         .map(|raw| raw.to_string())
@@ -539,7 +523,6 @@ fn write_report(
         return None;
     };
     let target: PathBuf = if raw_target.ends_with('/') {
-        // Directory target: synthesize from the filename template.
         let filename = synthesize_filename(
             &cfg.reporting.filename_template,
             command,
@@ -627,8 +610,6 @@ fn write_report(
     }
 }
 
-/// `CheckStateFooter` on stderr (§4.0.3/§6.1): every file sink or
-/// `agent-json`/`sarif` stdout run emits it before termination.
 fn emit_state_footer(format: &str, output_path: Option<&str>, footer: Option<&kernel_ir::idl::telemetry::CheckStateFooter>) {
     let file_sink = output_path.is_some();
     let structured_stdout = output_path.is_none() && (format == "agent-json" || format == "sarif");
@@ -679,24 +660,31 @@ pub fn run_check_command(
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
-    let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 3] =
-        [&RuleTopologyPlugin, &RuleDagPurityPlugin, &CtxBpePlugin];
+    let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 4] =
+        [&RuleTopologyPlugin, &RuleDagPurityPlugin, &RuleDagPurityCstPlugin, &CtxBpePlugin];
     let lifecycle = LifecycleSddPlugin;
     let contract_diff = RuleDagPurityPlugin;
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let hooks = mounted_hooks(&cfg, &telemetry, &languages, &rules, &lifecycle, &contract_diff);
     let format = format_str(&cfg, cli_format);
+    let is_file_sink = output_path.is_some();
+    let pagination = &cfg.reporting.pagination;
+    let effective_limit = limit
+        .unwrap_or(pagination.default_page_size)
+        .clamp(1, pagination.max_page_size.max(1));
+    let bypass_pagination = (pagination.bypass_for_sarif && format == "sarif")
+        || (pagination.bypass_on_file_output && is_file_sink);
     let opts = CheckOptions {
         scope,
         fail_fast,
         strict,
         base_ref,
         page,
-        limit: limit.unwrap_or(cfg.reporting.pagination.default_page_size),
+        limit: effective_limit,
         tokens,
         all,
         units_page: units_page.max(1),
-        bypass_pagination: format == "sarif" || output_path.is_some(),
+        bypass_pagination,
         no_sync,
         frozen,
         trace_id: JsonlTelemetrySink::new_trace_id(),
@@ -705,7 +693,20 @@ pub fn run_check_command(
         hard_control_locks: cfg.containment.hard_control_locks.clone(),
     };
     match execute_check_full(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
-        Ok(report) => {
+        Ok(mut report) => {
+            let resolved = JsonlTelemetrySink::resolve_pagination(
+                page,
+                limit,
+                report.diagnostics_page.total_pages,
+                report.diagnostics_page.total_diagnostics,
+                &format,
+                is_file_sink,
+                pagination,
+            );
+            for warning in &resolved.warnings {
+                eprintln!("lasagna: WARN {warning}");
+            }
+            JsonlTelemetrySink::apply_pagination(&mut report.pagination, &resolved);
             let screen = match &opts.scope {
                 ExecutionScope::Global => ScreenId::CheckGlobal,
                 _ => ScreenId::CheckScoped,
@@ -726,6 +727,7 @@ pub fn run_check_command(
             if let Some(code) = write_report(
                 root,
                 &cfg,
+                cli_format,
                 "check",
                 &scope_label,
                 &hex_trace(opts.trace_id),
@@ -762,13 +764,13 @@ pub fn run_check_command(
 }
 #[allow(clippy::too_many_arguments)]
 pub fn run_ctx_command(
-    root: &Path, unit: Option<&str>, contracts_all: bool, app: Option<&str>, layer: Option<&str>, tier: &str,
+    root: &Path, dom: Option<&str>, contracts_all: bool, app: Option<&str>, layer: Option<&str>, tier: &str,
     budget: bool, cursor: Option<&str>, cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
-    let target = unit.or(app);
+    let target = dom.or(app);
     let Some(target) = target else {
-        return die(EXIT_USAGE, "ctx requires an explicit --unit or --app target (ARCH §4)");
+        return die(EXIT_USAGE, "ctx requires a positional <dom> (or --app <id> / --contracts-all) target (ARCH §4)");
     };
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
@@ -814,6 +816,7 @@ pub fn run_ctx_command(
             if let Some(code) = write_report(
                 root,
                 &cfg,
+                cli_format,
                 "ctx",
                 target,
                 &hex_trace(trace),
@@ -961,8 +964,6 @@ pub fn run_promote_command(
                 Some(unit) => unit,
                 None => return die(EXIT_USAGE, &format!("unknown unit `{unit_raw}`")),
             };
-            // §9.2 step 3: verification stages + test globs run green BEFORE
-            // any manifest is written (dry-run skips the side-effecting check).
             if !dry_run {
                 if let Err((code, message)) = verify_unit_before_promote(root, &cfg, &snap, unit_raw) {
                     return die(code, &message);
@@ -1035,7 +1036,6 @@ pub fn run_promote_command(
     )
 }
 
-/// Placeholder plan for an empty wave (no promotable units).
 fn empty_promote_plan(target: &PhaseId) -> TransitionPlan {
     TransitionPlan {
         unit: UnitId(String::new()),
@@ -1055,7 +1055,6 @@ fn empty_promote_plan(target: &PhaseId) -> TransitionPlan {
     }
 }
 
-/// Assemble the promote screen report from a transition plan.
 fn promote_report(
     plan: &TransitionPlan,
     signer: Option<&str>,
@@ -1104,7 +1103,6 @@ fn promote_report(
     }
 }
 
-/// Signature-denied promote report (EXIT 2 with the crypto blocker).
 fn promote_signature_denied(
     plan: &TransitionPlan,
     reason: &str,
@@ -1147,7 +1145,6 @@ fn promote_signature_denied(
     report
 }
 
-/// One backticked next action (screens grammar: `argv joined`).
 fn next_action(id: &str, argv: &[&str]) -> kernel_ir::idl::telemetry::AgentAction {
     kernel_ir::idl::telemetry::AgentAction {
         id: id.to_string(),
@@ -1160,7 +1157,6 @@ fn next_action(id: &str, argv: &[&str]) -> kernel_ir::idl::telemetry::AgentActio
     }
 }
 
-/// Render a report screen through the telemetry renderers and emit it.
 fn emit_screen_report(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
@@ -1182,6 +1178,7 @@ fn emit_screen_report(
     if let Some(code) = write_report(
         root,
         cfg,
+        cli_format,
         command,
         "-",
         &hex_trace(trace),
@@ -1196,10 +1193,6 @@ fn emit_screen_report(
     ExitCode::from(exit_code)
 }
 
-/// §9.2 step 3: before promote writes any manifest, the verification
-/// stages + test globs of the target `ci_plan` must run green for the unit
-/// (the check pipeline honors the same `ci_plan.stages`/`test_globs` the
-/// `TransitionPlan` carries — one scoped run covers both).
 fn verify_unit_before_promote(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
@@ -1214,8 +1207,8 @@ fn verify_unit_before_promote(
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
-    let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 3] =
-        [&RuleTopologyPlugin, &RuleDagPurityPlugin, &CtxBpePlugin];
+    let rules: [&dyn plugin_abi::idl::hooks::RulePlugin; 4] =
+        [&RuleTopologyPlugin, &RuleDagPurityPlugin, &RuleDagPurityCstPlugin, &CtxBpePlugin];
     let lifecycle = LifecycleSddPlugin;
     let contract_diff = RuleDagPurityPlugin;
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
@@ -1271,6 +1264,7 @@ pub fn run_demote_command(
     unit_id: &str,
     phase: &str,
     reason: &str,
+    restore: bool,
     soft: bool,
     cascade: bool,
     forced: bool,
@@ -1297,8 +1291,10 @@ pub fn run_demote_command(
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let opts = DemoteOpts {
-        mode: DemoteMode::Soft {
-            cascade: cascade || !soft,
+        mode: if restore {
+            DemoteMode::Restore
+        } else {
+            DemoteMode::Soft { cascade: cascade || !soft }
         },
         reason: reason.to_string(),
         forced,
@@ -1354,7 +1350,6 @@ pub fn run_demote_command(
     )
 }
 
-/// Assemble the demote screen report from a demotion plan.
 fn demote_report(
     plan: &DemotionPlan,
     blockers: Vec<Diagnostic>,
@@ -1415,7 +1410,6 @@ fn demote_report(
     }
 }
 
-/// Signature-denied demote report (EXIT 2 with the crypto blocker).
 fn demote_signature_denied(
     plan: &DemotionPlan,
     why: &str,
@@ -1466,8 +1460,6 @@ pub fn run_sweep_command(
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let patterns = cfg.containment.sweep.auto_purge_patterns.clone();
-    // §8.3: the sweep planner reads the strangler freeze set and the
-    // control-plane lock set from the resolved config.
     let legacy_paths: Vec<PathBuf> = cfg.topology.legacy_paths.iter().map(PathBuf::from).collect();
     let hard_locks = cfg.containment.hard_control_locks.clone();
     match domain_containment::flow::guard_scope::run_sweep_report(
@@ -1496,6 +1488,7 @@ pub fn run_sweep_command(
             if let Some(code) = write_report(
                 root,
                 &cfg,
+                cli_format,
                 "sweep",
                 &scope_label(&scope),
                 &hex_trace(trace),
@@ -1516,7 +1509,6 @@ pub fn run_sweep_command(
     }
 }
 
-/// `--scope` label for report filenames.
 fn scope_label(scope: &ExecutionScope) -> String {
     scope_label_of(scope)
 }
@@ -1530,9 +1522,6 @@ fn scope_label_of(scope: &ExecutionScope) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// plugin / external
-// ---------------------------------------------------------------------------
 
 
 pub fn run_plugin_command(
@@ -1579,6 +1568,7 @@ pub fn run_plugin_command(
                     if let Some(code) = write_report(
                         root,
                         &cfg,
+                        cli_format,
                         "plugin",
                         "list",
                         &hex_trace(trace),
@@ -1600,8 +1590,6 @@ pub fn run_plugin_command(
             "plugin add/update/remove require network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)",
         ),
         "fetch" => {
-            // §7.3: fetch honors the lockfile; with offline runtime enforced
-            // it fails honestly instead of silently no-opping.
             let uris = match domain_plugin_registry::flow::fetch::resolve_locked_fetch_uris(&lock) {
                 Ok(uris) => uris,
                 Err(err) => return die(EXIT_FAULT, &format!("lockfile uri fault: {err:?}")),
@@ -1673,9 +1661,6 @@ pub fn run_external_command(
                     &format!("external plugin binary for `{verb}` is not cached offline ({} missing)", binary.display()),
                 );
             }
-            // §7.3–§7.5: external plugin execution is sandboxed (env scrub,
-            // capability guard, bounded timeout, JSON-RPC stdio) — never a
-            // raw `std::process::Command` on the binary.
             let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
             let sandbox = OsStdioSandbox;
             let sandbox_ports =
@@ -1778,6 +1763,7 @@ pub fn run_contract_command(
             if let Some(code) = write_report(
                 root,
                 &cfg,
+                cli_format,
                 "contract",
                 "diff",
                 &hex_trace(trace),

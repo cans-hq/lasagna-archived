@@ -111,8 +111,6 @@ pub fn verify_l0_hard_locks(
     ports: &ContainmentPorts<'_>,
 ) -> Result<Vec<Diagnostic>, ContainmentError> {
     let mut state = ports.worktree.dirty_state(root)?;
-    // Kernel-managed fence exemption (ARCH §0.3/§6.1/§8.2): an AGENTS.md edit
-    // confined to the sync fence is a stamped update, not tamper.
     if hard_locks.iter().any(|l| l == "AGENTS.md") {
         let agents = Path::new("AGENTS.md");
         if state.dirty.iter().any(|p| p == agents) {

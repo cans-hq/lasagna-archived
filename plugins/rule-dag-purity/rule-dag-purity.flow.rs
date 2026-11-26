@@ -22,8 +22,12 @@ pub fn diff_contracts(
     dag::compute_contract_diff(base_ref, target, allow_contract_change, snap, blobs, live)
 }
 
-pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-    let mut diags = dag::evaluate_batch(batch, cfg);
+pub fn evaluate_dag(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+    dag::evaluate_batch(batch, cfg)
+}
+
+pub fn evaluate_purity(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
     for m in batch {
         diags.extend(purity::evaluate_core_purity(m, cfg));
     }

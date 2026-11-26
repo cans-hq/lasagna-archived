@@ -2,9 +2,6 @@ use std::path::{Path, PathBuf};
 
 use crate::ports::ContractDiffGitPort;
 
-/// Test-only contract-diff oracle: reports an empty base (every live file
-/// counts as new evidence). Bound to `*.unit.*` / `*.prop.*` tests only —
-/// production flows must inject `GixContractDiffAdapter`.
 #[derive(Debug, Default)]
 pub struct FakeContractDiffAdapter;
 

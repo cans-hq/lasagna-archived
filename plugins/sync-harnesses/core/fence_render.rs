@@ -1,8 +1,5 @@
 use plugin_abi::idl::hooks::RepoMapSummary;
 
-/// Fenced AGENTS.md summary block (<400 BPE): active phase matrix, unit
-/// inventory, and the L0–L6 rule surface. Deterministic render — identical
-/// summaries byte-equal so `--strict` parity checks are stable.
 pub fn render_summary_fence(map: &RepoMapSummary) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut phases: Vec<(String, usize)> = Vec::new();
@@ -28,8 +25,6 @@ pub fn render_summary_fence(map: &RepoMapSummary) -> String {
     lines.join("\n")
 }
 
-/// Deterministic `REPO_MAP.md` body from the summary (matches the pipeline's
-/// strict-parity format: phase header, unit table).
 pub fn render_repo_map_markdown(map: &RepoMapSummary) -> String {
     let top = map
         .units

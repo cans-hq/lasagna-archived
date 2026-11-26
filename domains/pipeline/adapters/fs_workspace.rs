@@ -1,11 +1,3 @@
-//! Filesystem-backed pipeline adapters (P3): workspace reader (prebuilt
-//! JSON snapshot + baseline), OS delegate runner (bounded `rayon` pool,
-//! direct exec via `which` resolution — never `sh -c`), cache-first CST
-//! staging pool, and the atomic workspace writer.
-//!
-//! Every adapter propagates failures as `WorkspaceIoError` values — zero
-//! `unwrap`/`expect`/panic paths, bounded reads (16 MiB staging ceiling),
-//! and snapshot-guided enumeration (no free-form directory walks).
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: fs adapter family; split reader/runner/pool/writer at P4, until: P4, approved_by: p3-boot-slice)
 use std::path::{Path, PathBuf};
@@ -25,22 +17,14 @@ use crate::ports::workspace_io::{
     CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
 };
 
-/// Snapshot cache artifact written by the snapshot assembly wiring above the
-/// pipeline (`serde_yml` is deliberately not a pipeline dependency: the
-/// pipeline consumes the resolved snapshot as JSON and never parses YAML).
 const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
 
-/// Baseline ratchet artifact (ARCH §6.3: `.lasagna/baseline.json`).
 const BASELINE_REL: &str = ".lasagna/baseline.json";
 
-/// Root `REPO_MAP.md` written on passing runs.
 const REPO_MAP_REL: &str = "REPO_MAP.md";
 
-/// Hard control locks verified at L0 for presence/readability (git-anchored
-/// tamper detection is the containment scope guard's job).
 const HARD_CONTROL_LOCKS: [&str; 3] = ["lasagna.yaml", "lasagna.lock", "AGENTS.md"];
 
-/// Bounded snapshot read ceiling (16 MiB).
 const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
@@ -57,9 +41,6 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-// ---------------------------------------------------------------------------
-// Reader
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Default)]
 pub struct FsWorkspaceReader;
@@ -75,10 +56,6 @@ impl FsWorkspaceReader {
 }
 
 impl WorkspaceReaderPort for FsWorkspaceReader {
-    /// Load the prebuilt `WorkspaceSnapshot` from
-    /// `<root>/.lasagna/cache/snapshot.json`. Snapshot assembly (YAML
-    /// parsing, unit discovery, contract hashing) lives in the wiring above
-    /// the pipeline; this adapter only performs the bounded JSON read.
     fn load_snapshot(&self, root: &Path) -> Result<WorkspaceSnapshot, WorkspaceIoError> {
         let path = Self::snapshot_cache_path(root);
         let bytes = read_bounded(&path, MAX_SNAPSHOT_BYTES)
@@ -93,9 +70,6 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
             )))
     }
 
-    /// Load `.lasagna/baseline.json`. A missing baseline (NotFound) is an
-    /// empty ratchet (fresh workspace — no debt); unreadable or malformed
-    /// baselines fault.
     fn load_baseline(&self, root: &Path) -> Result<BaselineFile, WorkspaceIoError> {
         use std::io::Read;
         let path = Self::baseline_path(root);
@@ -133,10 +107,6 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
             )))
     }
 
-    /// Verify the hard control locks exist and are readable (L0 file-level
-    /// integrity). Git-anchored tamper detection against the head anchor is
-    /// the `ScopeVerifyHook`'s responsibility; a missing or unreadable lock
-    /// faults with exit 7 diagnostics here.
     fn verify_l0_lockfiles(&self, root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
         let mut diags = Vec::new();
         for lock in HARD_CONTROL_LOCKS {
@@ -175,10 +145,6 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
         Ok(diags)
     }
 
-    /// Stage light modules for L1/L2: read + `blake3`-hash every file the
-    /// snapshot declares (layers and root files) in a bounded `rayon` map.
-    /// AST payloads stay empty here — the CST pool and language plugins own
-    /// syntax extraction.
     fn collect_modules(&self, snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
         let files = enumerate_unit_files(snap);
         let staged: Vec<Result<Option<StagedFile>, String>> = files
@@ -192,6 +158,7 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
                         layer: *layer,
                         hash,
                         bytes_len: bytes.len(),
+                        bytes,
                     })
                 })
             })
@@ -212,9 +179,6 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Delegate runner
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Default)]
 pub struct OsDelegateRunner;
@@ -230,9 +194,6 @@ impl OsDelegateRunner {
         if specs.is_empty() {
             return Ok(Vec::new());
         }
-        // Bounded by both the configured `l4_l5_max_workers` and the ambient
-        // rayon pool size (`RAYON_NUM_THREADS` under the `min` resource
-        // profile) so delegate parallelism never exceeds the resource cap.
         let workers = max_workers
             .max(1)
             .min(rayon::current_num_threads().max(1));
@@ -328,10 +289,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 impl DelegateRunnerPort for OsDelegateRunner {
-    /// Run compiler/semantic-analyzer delegates in a bounded worker pool.
-    /// Program names resolve through `which` (no shell, no `sh -c`); failures
-    /// surface as exit-5 L4 diagnostics. Timeouts and env scrubbing are the
-    /// sandbox domain's stdio dispatch responsibility.
     fn run_compilers_batch(
         &self,
         specs: &[CompilerSpec],
@@ -340,8 +297,6 @@ impl DelegateRunnerPort for OsDelegateRunner {
         self.run_specs(specs, max_workers, "COMPILER_DELEGATE_FAULT", PipelineLayer::L4)
     }
 
-    /// Run unit/contract test delegates in a bounded worker pool; failures
-    /// surface as exit-5 L5 diagnostics.
     fn run_tests_batch(
         &self,
         specs: &[CompilerSpec],
@@ -351,13 +306,7 @@ impl DelegateRunnerPort for OsDelegateRunner {
     }
 }
 
-// ---------------------------------------------------------------------------
-// CST pool
-// ---------------------------------------------------------------------------
 
-/// Statically linked built-in grammar registry (ARCH §1.1/§8.4): release
-/// binaries embed the four canonical language grammars; `BuiltIn` grammar
-/// sources resolve by `language_id` through this table.
 fn builtin_language(id: &str) -> Option<tree_sitter::Language> {
     match id {
         "rust" => Some(tree_sitter_rust::LANGUAGE.into()),
@@ -368,14 +317,6 @@ fn builtin_language(id: &str) -> Option<tree_sitter::Language> {
     }
 }
 
-/// Re-read a module's bytes for cache-key hashing (bounded, same ceiling).
-fn file_bytes_of(snap: &WorkspaceSnapshot, module: &ParsedModule) -> Vec<u8> {
-    let absolute = resolve_repo_path(snap, &module.path);
-    read_and_hash(&absolute).map(|(bytes, _)| bytes).unwrap_or_default()
-}
-
-/// File classification (routing only, not language syntax): `.rs` → rust,
-/// `.ts`/`.tsx` → typescript, `.go` → go, `.py` → python.
 fn language_of(path: &Path) -> Option<&'static str> {
     match path.extension().and_then(|e| e.to_str())? {
         "rs" => Some("rust"),
@@ -386,9 +327,6 @@ fn language_of(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Thread-local parse engine (ARCH §8.4): one `tree_sitter::Parser` plus the
-/// compiled per-key queries for a language, created lazily per worker thread
-/// and reused for every later file of that language on the same thread.
 struct CstEngine {
     parser: tree_sitter::Parser,
     queries: std::collections::BTreeMap<String, tree_sitter::Query>,
@@ -400,7 +338,6 @@ thread_local! {
         std::cell::RefCell::new(std::collections::BTreeMap::new());
 }
 
-/// First-line, length-bounded node text for `AstCaptureHit.symbol`.
 fn symbol_text(source: &str, range: std::ops::Range<usize>) -> String {
     let text = &source[range];
     let first_line = text.lines().next().unwrap_or("");
@@ -433,28 +370,61 @@ fn hash_u64(text: &str) -> u64 {
     ])
 }
 
-/// `SymbolKind` from the leading keyword of the `@decl` auxiliary capture
-/// (`fn`/`function`/`def`/`func` → Function, `struct`/`class`/`enum` → Type,
-/// `trait`/`interface` → Interface, `const`/`let`-const → Constant).
-fn symbol_kind_of_decl(decl: &str) -> kernel_ir::idl::module_ir::SymbolKind {
-    use kernel_ir::idl::module_ir::SymbolKind;
-    let keyword = decl.trim_start().split_whitespace().next().unwrap_or("");
-    match keyword {
-        "fn" | "function" | "def" | "func" => SymbolKind::Function,
-        "struct" | "class" | "enum" => SymbolKind::Type,
-        "trait" | "interface" => SymbolKind::Interface,
-        "const" | "let" => SymbolKind::Constant,
-        _ => SymbolKind::Type,
+fn split_first_token(text: &str) -> (&str, &str) {
+    match text.find(char::is_whitespace) {
+        Some(idx) => (&text[..idx], &text[idx..]),
+        None => (text, ""),
     }
 }
 
-/// Normalize an import statement into a path specifier: strip the leading
-/// `use`/`import`/`from` keyword and the trailing `;`, keeping the remainder
-/// (including grouped `{...}` tails) verbatim for the language resolver.
+fn symbol_kind_of_decl(decl: &str) -> kernel_ir::idl::module_ir::SymbolKind {
+    use kernel_ir::idl::module_ir::SymbolKind;
+    let mut rest = decl.trim_start();
+    loop {
+        let (token, tail) = split_first_token(rest);
+        if token.is_empty() {
+            return SymbolKind::Type;
+        }
+        let bare = token.trim_end_matches(|c: char| c == '(' || c == ')');
+        let visibility = bare == "pub" || bare.starts_with("pub(");
+        let qualifier = matches!(
+            bare,
+            "async" | "unsafe" | "extern" | "export" | "default" | "declare"
+                | "abstract" | "final" | "override" | "public" | "private" | "protected"
+                | "inline" | "local" | "defer"
+        );
+        let const_fn = bare == "const" && tail.trim_start().starts_with("fn");
+        if !visibility && !qualifier && !const_fn {
+            return match bare {
+                "fn" | "function" | "def" | "func" => SymbolKind::Function,
+                "struct" | "class" | "enum" | "type" | "union" => SymbolKind::Type,
+                "trait" | "interface" => SymbolKind::Interface,
+                "const" | "let" | "var" | "static" => SymbolKind::Constant,
+                _ => SymbolKind::Type,
+            };
+        }
+        rest = tail.trim_start();
+        while let Some(close) = rest.find(')') {
+            if rest.starts_with('(') {
+                rest = rest[close + 1..].trim_start();
+            } else {
+                break;
+            }
+        }
+        if bare == "extern" {
+            let (next, tail) = split_first_token(rest);
+            if next.starts_with('"') {
+                rest = tail.trim_start();
+            }
+        }
+    }
+}
+
 fn import_specifier_of(statement: &str) -> String {
     let trimmed = statement.trim();
     let stripped = trimmed
-        .strip_prefix("use ")
+        .strip_prefix("pub use ")
+        .or_else(|| trimmed.strip_prefix("use "))
         .or_else(|| trimmed.strip_prefix("import "))
         .or_else(|| trimmed.strip_prefix("from "))
         .unwrap_or(trimmed);
@@ -481,6 +451,7 @@ impl RayonTreeSitterPool {
                         layer: *layer,
                         hash,
                         bytes_len: bytes.len(),
+                        bytes,
                     })
                 })
             })
@@ -502,15 +473,6 @@ impl RayonTreeSitterPool {
 }
 
 impl CstPoolPort for RayonTreeSitterPool {
-    /// Cache-first CST staging with real tree-sitter parsing (ARCH §8.4):
-    /// every snapshot-declared file is read + `blake3`-hashed in a bounded
-    /// `rayon` map. Cache hits replay full `ParsedModule` payloads; misses
-    /// whose language has a mounted `BuiltIn` grammar parse through the
-    /// thread-local parser with a merged single-pass `QueryCursor` over the
-    /// canonical query sections, filling exports, raw imports, impl-body
-    /// presence, and the capture tables. Files without a grammar stage at
-    /// file level. Fresh modules are stored back best-effort (a failed cache
-    /// write only costs a re-parse on the next run).
     fn parse_with_grammars(
         &self,
         snap: &WorkspaceSnapshot,
@@ -524,10 +486,6 @@ impl CstPoolPort for RayonTreeSitterPool {
             return Ok((Vec::new(), None));
         }
 
-        // §6.3 eight-input cache keys: config hashes derive from the
-        // snapshot once; per-file keys hash the file bytes through the
-        // shared contract formula (editing lasagna.yaml / lock / baseline /
-        // Cargo pins now invalidates `.lasagna/cache/content/`).
         let domain_config_hash: [u8; 32] = {
             let cfg_bytes = serde_json::to_vec(&snap.config).unwrap_or_default();
             *blake3::hash(&cfg_bytes).as_bytes()
@@ -556,10 +514,47 @@ impl CstPoolPort for RayonTreeSitterPool {
         };
         let baseline_hash: [u8; 32] = baseline_digest.unwrap_or([0u8; 32]);
 
-        let parsed: Vec<Result<ParsedModule, WorkspaceIoError>> = staged
+        let keys: Vec<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32])> = staged
             .par_iter()
             .map(|file| {
-                let absolute = resolve_repo_path(snap, &file.path);
+                let inputs = kernel_ir::idl::module_ir::CacheKeyInputs {
+                    file_bytes: &file.bytes,
+                    domain_config_hash: &domain_config_hash,
+                    preset_sha256: &preset_sha256,
+                    lang_profile_hash: &lang_profile_hash,
+                    resolver_configs_hash: &snap.resolver_configs_hash,
+                    external_contracts_hash: &snap.external_contracts_hash,
+                    plugin_abi_hash: &plugin_abi_hash,
+                    baseline_hash: &baseline_hash,
+                };
+                (file.domain.clone(), kernel_ir::idl::module_ir::compute_module_key(&inputs).0)
+            })
+            .collect();
+
+        let cached: Vec<Option<ParsedModule>> = match cache {
+            Some(hook) => hook.cached_modules_batch(&keys),
+            None => vec![None; total],
+        };
+        let mut hits = 0usize;
+        let miss_indexes: Vec<usize> = staged
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| {
+                if cached[*idx].is_some() {
+                    hits += 1;
+                    false
+                } else {
+                    true
+                }
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let parsed: Vec<Result<ParsedModule, WorkspaceIoError>> = miss_indexes
+            .par_iter()
+            .map(|idx| {
+                let file = &staged[*idx];
+                let key = keys[*idx].1;
                 let Some(language) = language_of(&file.path) else {
                     return Ok(stage_module(snap, file));
                 };
@@ -570,55 +565,32 @@ impl CstPoolPort for RayonTreeSitterPool {
                 else {
                     return Ok(stage_module(snap, file));
                 };
-                parse_file(snap, file, &absolute, language, &grammar.queries_scm)
+                let mut module = parse_file(snap, file, language, &grammar.queries_scm)?;
+                module.cache_key = key;
+                Ok(module)
             })
             .collect();
 
-        let mut modules: Vec<ParsedModule> = Vec::with_capacity(total);
-        for entry in parsed {
-            modules.push(entry?);
-        }
-        for module in &mut modules {
-            let inputs = kernel_ir::idl::module_ir::CacheKeyInputs {
-                file_bytes: &file_bytes_of(snap, module),
-                domain_config_hash: &domain_config_hash,
-                preset_sha256: &preset_sha256,
-                lang_profile_hash: &lang_profile_hash,
-                resolver_configs_hash: &snap.resolver_configs_hash,
-                external_contracts_hash: &snap.external_contracts_hash,
-                plugin_abi_hash: &plugin_abi_hash,
-                baseline_hash: &baseline_hash,
-            };
-            module.cache_key = kernel_ir::idl::module_ir::compute_module_key(&inputs).0;
-        }
-
-        let mut hits = 0usize;
         let mut out_modules: Vec<ParsedModule> = Vec::with_capacity(total);
-        match cache {
-            Some(hook) => {
-                let keys: Vec<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32])> = modules
-                    .iter()
-                    .map(|m| (m.domain.clone(), m.cache_key))
-                    .collect();
-                let cached = hook.cached_modules_batch(&keys);
-                let mut fresh: Vec<ParsedModule> = Vec::new();
-                for (entry, module) in cached.into_iter().zip(modules.iter()) {
-                    match entry {
-                        Some(hit) => {
-                            hits += 1;
-                            out_modules.push(hit);
-                        }
-                        None => {
+        let mut fresh: Vec<ParsedModule> = Vec::with_capacity(miss_indexes.len());
+        {
+            let mut parsed_iter = parsed.into_iter();
+            for (idx, entry) in cached.into_iter().enumerate() {
+                match entry {
+                    Some(hit) => out_modules.push(hit),
+                    None => match parsed_iter.next() {
+                        Some(Ok(module)) => {
                             fresh.push(module.clone());
-                            out_modules.push(module.clone());
+                            out_modules.push(module);
                         }
-                    }
+                        Some(Err(err)) => return Err(err),
+                        None => out_modules.push(stage_module(snap, &staged[idx])),
+                    },
                 }
-                // Best-effort cache store: misses on the next run are only a
-                // re-parse, never a failed check.
-                let _ = hook.store_modules_batch(&fresh);
             }
-            None => out_modules = modules,
+        }
+        if let Some(hook) = cache {
+            let _ = hook.store_modules_batch(&fresh);
         }
 
         out_modules.sort_by(|a, b| a.path.cmp(&b.path));
@@ -627,12 +599,9 @@ impl CstPoolPort for RayonTreeSitterPool {
     }
 }
 
-/// Parse one staged file through the thread-local engine and enrich the
-/// file-level `ParsedModule` with AST payloads (single-pass captures).
 fn parse_file(
     snap: &WorkspaceSnapshot,
     file: &StagedFile,
-    absolute: &Path,
     language: &str,
     sections: &std::collections::BTreeMap<String, String>,
 ) -> Result<ParsedModule, WorkspaceIoError> {
@@ -641,21 +610,17 @@ fn parse_file(
     };
     use std::collections::BTreeMap as Map;
 
-    let Ok(source) = std::fs::read_to_string(absolute) else {
+    let Ok(source) = String::from_utf8(file.bytes.clone()) else {
         return Ok(stage_module(snap, file));
     };
     let lang = builtin_language(language)
         .ok_or_else(|| WorkspaceIoError::CstFault(format!("grammar `{language}` is not linked")))?;
 
-    // One thread-local engine per language: compile missing queries once,
-    // parse the file, and run the merged single-pass capture cursor.
     let mut module = stage_module(snap, file);
     let parse_out: Result<(), WorkspaceIoError> = ENGINES.with(|engines| {
         let mut engines = engines.borrow_mut();
         let engine = engines.entry(language.to_string()).or_insert_with(|| {
             let mut parser = tree_sitter::Parser::new();
-            // Built-in grammars are ABI-stable; a set_language fault downgrades
-            // the engine to file-level staging (parse returns None below).
             let _ = parser.set_language(&lang);
             CstEngine {
                 parser,
@@ -772,9 +737,6 @@ fn parse_file(
     Ok(module)
 }
 
-// ---------------------------------------------------------------------------
-// Writer
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Default)]
 pub struct FsWorkspaceWriter;
@@ -786,9 +748,6 @@ impl FsWorkspaceWriter {
 }
 
 impl WorkspaceWriterPort for FsWorkspaceWriter {
-    /// Write `REPO_MAP.md` atomically on passing runs. Under `--strict` the
-    /// map is never written: on-disk parity is asserted and drift fails with
-    /// `RepoMapDrift` (a missing map under strict also counts as drift).
     fn write_repo_map(&self, root: &Path, content: &str, strict: bool) -> Result<(), WorkspaceIoError> {
         let path = Self::repo_map_path(root);
         if strict {
@@ -807,8 +766,6 @@ impl WorkspaceWriterPort for FsWorkspaceWriter {
             .map_err(|err| WorkspaceIoError::SnapshotFault(format!("REPO_MAP.md write failed: {err}")))
     }
 
-    /// Write `.lasagna/baseline.json` atomically (JSON serialization of the
-    /// pruned ratchet).
     fn write_baseline(&self, root: &Path, baseline: &BaselineFile) -> Result<(), WorkspaceIoError> {
         let path = root.join(BASELINE_REL);
         let body = serde_json::to_vec_pretty(baseline).map_err(|err| {
@@ -818,9 +775,6 @@ impl WorkspaceWriterPort for FsWorkspaceWriter {
             .map_err(|err| WorkspaceIoError::SnapshotFault(format!("baseline write failed: {err}")))
     }
 
-    /// Write harness fence updates atomically. Paths arrive root-joined from
-    /// the sync plugin (`SyncPlugin::target_files(root)`); relative paths are
-    /// honored as given.
     fn write_harnesses(&self, updates: &[(PathBuf, String)]) -> Result<(), WorkspaceIoError> {
         for (path, body) in updates {
             atomic_write(path, body.as_bytes()).map_err(|err| {

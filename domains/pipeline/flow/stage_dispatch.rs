@@ -173,8 +173,6 @@ fn collect_l4_specs(
 
 
 
-/// Load the unit's package manifests (bounded read, unit root only) for the
-/// L4 semantic pass. Missing files are simply absent from the list.
 fn read_package_manifests(
     root: &Path,
     lang: &dyn LanguagePlugin,

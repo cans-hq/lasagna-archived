@@ -11,6 +11,7 @@ pub(crate) struct StagedFile {
     pub layer: Option<LayerKind>,
     pub hash: [u8; 32],
     pub bytes_len: usize,
+    pub bytes: Vec<u8>,
 }
 pub(crate) fn enumerate_unit_files(snap: &WorkspaceSnapshot) -> Vec<(PathBuf, Option<DomainId>, Option<LayerKind>)> {
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
@@ -99,28 +100,17 @@ pub(crate) fn stage_module(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Par
     }
 }
 
-/// Textual `InlinePragma` extraction (P3): bounded line scan for the
-/// canonical inline-suppression grammar (ARCH §5.2):
-/// `// lasagna-ignore: <rule_id> (reason: <text>, until: P<n>[, approved_by: <user>])`.
-/// Markers missing a non-empty `reason:` or `until: P<n>` are not extracted
-/// (malformed suppressions never silence a rule); the CST pool owns the
-/// capture route, this scan stays the auditable waiver ledger source until
-/// then.
 
-fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<kernel_ir::idl::module_ir::InlinePragma> {
+fn scan_inline_pragmas(_snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<kernel_ir::idl::module_ir::InlinePragma> {
     use kernel_ir::idl::lifecycle::PhaseId;
     use kernel_ir::idl::module_ir::{InlinePragma, LineColSpan};
-    let abs = resolve_repo_path(snap, &staged.path);
-    let content = match std::fs::read_to_string(&abs) {
-        Ok(content) => content,
-        Err(_) => return Vec::new(),
-    };
+    let content = String::from_utf8_lossy(&staged.bytes);
+    let content = content.as_ref();
     let mut pragmas = Vec::new();
     for (index, line) in content.lines().enumerate() {
         let trimmed = line.trim_start();
         let Some(pos) = trimmed.find("lasagna-ignore:") else { continue };
         let marker = trimmed[pos + "lasagna-ignore:".len()..].trim_start();
-        // <rule-id> up to the opening paren of the field list.
         let (head, fields_raw) = match marker.find('(') {
             Some(open) => (&marker[..open], marker[open..].trim()),
             None => continue,
@@ -164,15 +154,12 @@ fn scan_inline_pragmas(snap: &WorkspaceSnapshot, staged: &StagedFile) -> Vec<ker
     pragmas
 }
 
-/// `P<n>` phase-id shape (used verbatim as `PhaseId`).
 fn phase_like(value: &str) -> bool {
     value.len() >= 2
         && value.starts_with('P')
         && value[1..].chars().all(|c| c.is_ascii_digit())
 }
 
-/// Split `reason: x, until: P4` style field lists on top-level commas
-/// (nested commas inside quotes/parens stay in the field).
 fn split_pragma_fields(fields: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -193,13 +180,6 @@ fn split_pragma_fields(fields: &str) -> Vec<&str> {
 }
 
 
-/// Bounded exponential backoff around the final atomic rename (ARCH
-/// §0.4/§9.2): on Windows, concurrent readers (AV scanners, indexers,
-/// competing agent processes) hold the destination and surface
-/// `ERROR_ACCESS_DENIED` (5) / `ERROR_SHARING_VIOLATION` (32) transiently.
-/// Six retries at 1/2/4/8/16/32 ms keep the write honest instead of failing
-/// the whole pipeline on a millisecond-scale lock. Unix rename is atomic
-/// and never retried.
 fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
     const MAX_RETRIES: u32 = 6;
     const BASE_DELAY_MS: u64 = 1;
@@ -217,8 +197,6 @@ fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Transient Windows lock-contention codes only; every other error
-/// (missing parent, disk full, real permission loss) fails immediately.
 fn rename_retryable(err: &std::io::Error) -> bool {
     if cfg!(windows) {
         matches!(err.raw_os_error(), Some(5) | Some(32))

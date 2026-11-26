@@ -1,6 +1,3 @@
-//! Golden screen-parity tests: every TTY renderer must reproduce the frozen
-//! fixtures in `docs/examples/screens/*.tty` byte-for-byte for the equivalent
-//! report data (the screens README's "machine truth" contract).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -28,7 +25,6 @@ fn fixture(name: &str) -> String {
         .to_string()
 }
 
-/// Assert byte parity and print a first-difference report on mismatch.
 fn assert_parity(name: &str, rendered: &str) {
     let want = fixture(name);
     if rendered == want {
@@ -53,9 +49,6 @@ fn assert_parity(name: &str, rendered: &str) {
     panic!("screen {name} does not match the golden fixture");
 }
 
-// ---------------------------------------------------------------------------
-// terse constructors
-// ---------------------------------------------------------------------------
 
 fn ph(id: &str) -> PhaseId {
     PhaseId(id.to_string())
@@ -86,7 +79,6 @@ fn cmd(actions: &[(&str, &[&str])]) -> Vec<AgentAction> {
     actions.iter().map(|(id, argv)| act(id, argv)).collect()
 }
 
-/// Diagnostic with the fields the clustered screens read.
 #[allow(clippy::too_many_arguments)]
 fn dg(
     rule: &str,
@@ -120,7 +112,6 @@ fn dg(
     }
 }
 
-/// Set the human message on a diagnostic built by `dg`.
 trait WithMessage {
     fn with_message(self, message: &str) -> Self;
 }
@@ -132,7 +123,6 @@ impl WithMessage for Diagnostic {
     }
 }
 
-/// Drop the span so freeform location strings ride the `file` field.
 trait WithoutSpan {
     fn without_span(self) -> Self;
 }
@@ -144,7 +134,6 @@ impl WithoutSpan for Diagnostic {
     }
 }
 
-/// Set the failure category word (rides the `domain` field).
 trait WithCategory {
     fn with_category(self, category: &str) -> Self;
 }
@@ -251,7 +240,6 @@ fn hygiene() -> HygieneReport {
 }
 
 fn layer_health(spec: &str) -> [LayerStatus; 7] {
-    // "P F F F F S W" style words
     let words: Vec<&str> = spec.split_whitespace().collect();
     let map = |w: &str| match w {
         "P" => LayerStatus::Pass,
@@ -280,15 +268,11 @@ fn page(items: Vec<Diagnostic>, page_no: u32, total_pages: u32, total: u32) -> D
     }
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-check.tty — global failing posture
-// ---------------------------------------------------------------------------
 
 #[test]
 fn check_global_matches_fixture() {
     let trace_id = trace([0x9f, 0x8a, 0x1c, 0x02]);
 
-    // 50 page items (only the count participates in the global layout).
     let items: Vec<Diagnostic> = (0..50)
         .map(|_| {
             dg(
@@ -469,7 +453,6 @@ fn check_global_matches_fixture() {
     let (units, details): (Vec<UnitPhaseStatus>, Vec<CheckUnitDetail>) =
         unit_rows.into_iter().unzip();
 
-    // 11 degraded coupling edges (6 rendered + 5 hidden), 18 total.
     let coupling = |consumer: &str,
                     cp: &str,
                     dep: &str,
@@ -999,9 +982,6 @@ fn check_global_matches_fixture() {
     assert_parity("lasagna-check.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-check.nominal.tty — global passing posture
-// ---------------------------------------------------------------------------
 
 #[test]
 fn check_nominal_matches_fixture() {
@@ -1352,9 +1332,6 @@ fn check_nominal_matches_fixture() {
     assert_parity("lasagna-check.nominal.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-check.fail.tty — scoped failing posture
-// ---------------------------------------------------------------------------
 
 #[test]
 fn check_scoped_matches_fixture() {
@@ -1785,9 +1762,6 @@ fn check_scoped_matches_fixture() {
     assert_parity("lasagna-check.fail.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-check.precedence.tty — --no-fail-fast collision matrix
-// ---------------------------------------------------------------------------
 
 #[test]
 fn check_precedence_matches_fixture() {
@@ -1914,9 +1888,6 @@ fn check_precedence_matches_fixture() {
     assert_parity("lasagna-check.precedence.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-check.early-wave.tty — wave:P1 posture
-// ---------------------------------------------------------------------------
 
 #[test]
 fn check_wave_matches_fixture() {
@@ -2386,9 +2357,6 @@ fn check_wave_matches_fixture() {
     assert_parity("lasagna-check.early-wave.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-ctx.tty — packed context slice
-// ---------------------------------------------------------------------------
 
 fn ctx_file(
     tier: &str,
@@ -2502,9 +2470,6 @@ fn ctx_pack_matches_fixture() {
     assert_parity("lasagna-ctx.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-ctx.overflow.tty — budget overflow posture (structure + footer)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn ctx_overflow_matches_fixture() {
@@ -2562,9 +2527,6 @@ fn ctx_overflow_matches_fixture() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-promote.tty — committed promotion receipt
-// ---------------------------------------------------------------------------
 
 fn gate(label: &str, passed: bool, detail: &str) -> kernel_ir::idl::reports::GateCheckItem {
     kernel_ir::idl::reports::GateCheckItem {
@@ -2652,9 +2614,6 @@ fn promote_receipt_matches_fixture() {
     assert_parity("lasagna-promote.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-promote.blocked.tty — denied promotion with blocking evidence
-// ---------------------------------------------------------------------------
 
 #[test]
 fn promote_blocked_matches_fixture() {
@@ -2675,7 +2634,6 @@ fn promote_blocked_matches_fixture() {
         )
         .without_span()
     };
-    // 24 blockers; 12 unique rule ids render as the dense evidence table.
     let unique = vec![
         ev(
             "EnforceExpandAndContractDdl",
@@ -2816,9 +2774,6 @@ fn promote_blocked_matches_fixture() {
     assert_parity("lasagna-promote.blocked.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-promote.unsigned.tty — signature-denied promotion
-// ---------------------------------------------------------------------------
 
 #[test]
 fn promote_unsigned_matches_fixture() {
@@ -2893,9 +2848,6 @@ fn promote_unsigned_matches_fixture() {
     assert_parity("lasagna-promote.unsigned.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-demote.cascade.tty — cascading revocation plan
-// ---------------------------------------------------------------------------
 
 #[test]
 fn demote_cascade_matches_fixture() {
@@ -3049,9 +3001,6 @@ fn demote_cascade_matches_fixture() {
     assert_parity("lasagna-demote.cascade.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-sweep.tty — containment sweep receipt
-// ---------------------------------------------------------------------------
 
 fn sweep_row(
     violation: kernel_ir::idl::reports::SweepViolationKind,
@@ -3196,9 +3145,6 @@ fn sweep_receipt_matches_fixture() {
     assert_parity("lasagna-sweep.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-sweep.tamper.tty — hard-lock tamper revert
-// ---------------------------------------------------------------------------
 
 #[test]
 fn sweep_tamper_matches_fixture() {
@@ -3290,9 +3236,6 @@ fn sweep_tamper_matches_fixture() {
     assert_parity("lasagna-sweep.tamper.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-contract-diff.tty — pre-ship contract evolution
-// ---------------------------------------------------------------------------
 
 #[test]
 fn contract_diff_matches_fixture() {
@@ -3383,9 +3326,6 @@ fn contract_diff_matches_fixture() {
     assert_parity("lasagna-contract-diff.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-contract-diff.blast.tty — blast radius violations
-// ---------------------------------------------------------------------------
 
 #[test]
 fn contract_diff_blast_matches_fixture() {
@@ -3619,9 +3559,6 @@ fn contract_diff_blast_matches_fixture() {
     assert_parity("lasagna-contract-diff.blast.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-codegen.fail.tty — codegen parity mismatch
-// ---------------------------------------------------------------------------
 
 #[test]
 fn codegen_fail_matches_fixture() {
@@ -3704,9 +3641,6 @@ fn codegen_fail_matches_fixture() {
     assert_parity("lasagna-codegen.fail.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-init.frame2.tty — transactional init receipt
-// ---------------------------------------------------------------------------
 
 #[test]
 fn init_receipt_matches_fixture() {
@@ -3812,9 +3746,6 @@ fn init_receipt_matches_fixture() {
     assert_parity("lasagna-init.frame2.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-init.fail.tty — aborted init with rollback
-// ---------------------------------------------------------------------------
 
 #[test]
 fn init_fail_matches_fixture() {
@@ -3893,9 +3824,6 @@ fn init_fail_matches_fixture() {
     assert_parity("lasagna-init.fail.tty", &rendered);
 }
 
-// ---------------------------------------------------------------------------
-// lasagna-plugin.doctor.fail.tty — plugin verification faults
-// ---------------------------------------------------------------------------
 
 #[test]
 fn plugin_doctor_matches_fixture() {

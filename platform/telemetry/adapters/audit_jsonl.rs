@@ -13,13 +13,6 @@ pub struct JsonlTelemetrySink {
     pub audit_log_path: PathBuf,
 }
 
-/// Bounded exponential backoff around the final atomic rename (ARCH
-/// §0.4/§9.2): on Windows, concurrent readers (AV scanners, indexers,
-/// competing agent processes) hold the destination and surface
-/// `ERROR_ACCESS_DENIED` (5) / `ERROR_SHARING_VIOLATION` (32) transiently.
-/// Six retries at 1/2/4/8/16/32 ms keep the write honest instead of failing
-/// the whole pipeline on a millisecond-scale lock. Unix rename is atomic
-/// and never retried.
 fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
     const MAX_RETRIES: u32 = 6;
     const BASE_DELAY_MS: u64 = 1;
@@ -37,8 +30,6 @@ fn rename_with_backoff(tmp: &Path, path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Transient Windows lock-contention codes only; every other error
-/// (missing parent, disk full, real permission loss) fails immediately.
 fn rename_retryable(err: &std::io::Error) -> bool {
     if cfg!(windows) {
         matches!(err.raw_os_error(), Some(5) | Some(32))
@@ -88,8 +79,6 @@ impl JsonlTelemetrySink {
             let original_bytes = rendered.len();
             rendered.truncate(cut);
             truncated = true;
-            // §9.3: a truncated JSON/SARIF artifact must stay VALID JSON —
-            // emit the `truncated: true` stub instead of a sliced document.
             let trimmed = rendered.trim_start();
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
                 rendered = format!(
@@ -120,8 +109,6 @@ impl JsonlTelemetrySink {
                     .map_err(|e| TelemetryError::IoFault(e.to_string()))?;
             }
             if let Err(e) = rename_with_backoff(&tmp, path) {
-                // Best-effort cleanup of the orphaned temp file; the rename
-                // failure itself is the propagated governance fault.
                 let _ = std::fs::remove_file(&tmp);
                 return Err(TelemetryError::IoFault(e.to_string()));
             }
@@ -200,9 +187,6 @@ impl JsonlTelemetrySink {
                 crate::core::footer::render_agent_json(&envelope)
             }
             "sarif" => {
-                // §9.3: SARIF projection for non-check screens — the
-                // envelope embeds as `runs[0].properties.envelope`; any
-                // embedded diagnostic arrays surface as `results[]`.
                 let envelope =
                     crate::core::footer::screen_to_envelope(payload, command, screen_id);
                 let envelope_value =
@@ -296,7 +280,6 @@ fn normalize_format(format: &str) -> String {
     format.trim().to_ascii_lowercase()
 }
 
-/// Recursively lift embedded diagnostic-shaped objects into SARIF results.
 fn collect_sarif_results(value: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
     match value {
         serde_json::Value::Array(items) => {

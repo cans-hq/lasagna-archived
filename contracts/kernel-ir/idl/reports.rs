@@ -67,8 +67,6 @@ pub struct DiagnosticCluster {
     pub unit_count: u32,
     pub fix_hint: String,
     pub samples: Vec<Diagnostic>,
-    /// Hit qualifier after the count (`hits across 6 units`, `ports violate
-    /// boundary laws`, …); `None` derives `hits [across N units]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qualifier: Option<String>,
 }
@@ -113,13 +111,10 @@ pub struct CheckReport {
     pub pagination: Option<PaginationState>,
     #[serde(default)]
     pub truncated: bool,
-    /// Error/warning totals across **all** diagnostics (not just the current
-    /// page) — the engine strip and EXIT footer quote these.
     #[serde(default)]
     pub errors_total: u32,
     #[serde(default)]
     pub warnings_total: u32,
-    /// `true` when the run continued past failing layers (`--no-fail-fast`).
     #[serde(default)]
     pub no_fail_fast: bool,
     #[serde(default)]
@@ -205,7 +200,6 @@ pub struct PromoteReport {
     pub from_phase: PhaseId,
     pub to_phase: PhaseId,
     pub dry_run: bool,
-    /// Strict gate posture (L1–L6 strict + strict e2e suite) for the gate line.
     #[serde(default)]
     pub strict: bool,
     pub approval: ApprovalPolicy,

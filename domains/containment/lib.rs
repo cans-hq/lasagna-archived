@@ -39,7 +39,6 @@ impl ScopeVerifyHook for ContainmentScopeHook {
     fn dirty_paths(&self, root: &Path, base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
         let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
         let paths = match base_ref {
-            // §6.4 pruning set: committed names between base and HEAD.
             Some(base) => {
                 ports
                     .worktree

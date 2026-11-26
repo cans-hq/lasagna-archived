@@ -1,4 +1,3 @@
-//! Pure Python delegate specs + Python semantic evaluation (ARCH §5.6).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +22,6 @@ fn phase_rank(id: &PhaseId) -> u32 {
     u32::from(id.rank_or_zero())
 }
 
-/// Ruff semantic analyzer delegate (JSON output for machine parsing).
 pub fn ruff_spec(unit: &UnitState) -> Option<CompilerSpec> {
     if !is_python(unit) {
         return None;
@@ -41,7 +39,6 @@ pub fn ruff_spec(unit: &UnitState) -> Option<CompilerSpec> {
     })
 }
 
-/// `mypy` semantic analyzer delegate.
 pub fn mypy_spec(unit: &UnitState) -> Option<CompilerSpec> {
     if !is_python(unit) {
         return None;
@@ -54,7 +51,6 @@ pub fn mypy_spec(unit: &UnitState) -> Option<CompilerSpec> {
     })
 }
 
-/// Behavioral contract suite for Python-shaped contract units.
 pub fn pytest_contract_spec(contract: &ContractState) -> Option<CompilerSpec> {
     let short = contract.id.0.strip_prefix("contracts.")?;
     if short.is_empty() || short.contains('/') || short.contains("..") {
@@ -68,7 +64,6 @@ pub fn pytest_contract_spec(contract: &ContractState) -> Option<CompilerSpec> {
     })
 }
 
-/// Tiered unit tests; tier-shaped globs map to `pytest -k <tier>`.
 pub fn pytest_unit_test_spec(unit: &UnitState, globs: &[String]) -> Option<CompilerSpec> {
     if !is_python(unit) {
         return None;
@@ -127,10 +122,6 @@ fn semantic_diag(
     }
 }
 
-/// Evaluate Python semantic purity, stub sentinels, loop IO, and core
-/// boundary posture for one unit.
-/// `rule-dag-purity/require-pinned-dependencies` (P4): `pyproject.toml`
-/// range specifiers (`^`, `>=`, `*`, empty) are floating surfaces.
 fn unpinned_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
@@ -146,7 +137,6 @@ fn unpinned_dependency_gate(
     let mut diags = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
-        // crude dependency line: `name = "^1.2"` / `name = ">=1.0"` / `name = "*"`
         let Some((name, rest)) = trimmed.split_once('=') else { continue };
         let rest = rest.trim().trim_start_matches('[');
         let Some(spec) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) else { continue };
@@ -168,7 +158,7 @@ fn unpinned_dependency_gate(
             format!("UNPINNED_DEPENDENCY_ERROR: `{}` pinned as `{}`", name.trim(), spec),
             "pin the exact version (==x.y.z)",
         );
-        diag.exit_code = 1; // EXIT_MANIFEST per the rule registry
+        diag.exit_code = 1;
         diags.push(diag);
     }
     diags
@@ -191,7 +181,7 @@ pub fn eval_python_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
             for import in &module.raw_imports {
                 let spec = import.specifier.trim();
                 if spec.starts_with('.') && !spec.starts_with("..") {
-                    continue; // intra-package relative import: legal
+                    continue;
                 }
                 if spec.starts_with("..") {
                     diags.push(semantic_diag(

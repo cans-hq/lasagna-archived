@@ -1,26 +1,3 @@
-//! Pure Cargo import resolution.
-//!
-//! Given the workspace manifests supplied by `RustWorkspacePort::read_manifests`
-//! (path + raw `Cargo.toml` text — never disk reads) and the CST pool's
-//! `ParsedModule`s, resolve `raw_imports` specifiers into canonical
-//! `ImportEdge`s.
-//!
-//! Resolution rules (LASAGNA DAG law, ARCH §2.2 / §3.1):
-//! * `crate::`, `self::`, `super::` prefixes resolve inside the module's own
-//!   crate (`dst_domain: None`, layer derived from the resolved path).
-//! * Specifiers rooted at a **contract crate** (`contracts/*`) resolve to the
-//!   contract surface file with `dst_domain: Some("contracts.<pkg>")` — this is
-//!   the only cross-unit binding allowed by the DAG law.
-//! * Specifiers rooted at another `domains/*` / `plugins/*` / `apps/*` crate
-//!   are cross-domain imports and deliberately resolve to **no edge** here;
-//!   flagging them is the job of the AST purity rules (`CROSS_DOMAIN_IMPORT`).
-//! * External crates (`std`, `serde`, …) resolve to nothing.
-//!
-//! File mapping is lexical (the pure core cannot stat files): the module path
-//! after the crate name maps to `<dir>/<seg…>/<last>.rs`, a trailing
-//! UpperCamelCase segment is treated as an imported symbol and dropped, and a
-//! bare final layer segment (`crate::core`) maps to `<layer>/mod.rs` matching
-//! the repo's dir-layout convention.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,17 +5,12 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
 
-/// One indexed workspace crate (a `Cargo.toml` with a `[package]` table).
 #[derive(Debug, Clone)]
 struct CrateEntry {
-    /// Directory containing the manifest (repo-relative by port contract).
     dir: PathBuf,
-    /// `[package].name` verbatim (hyphenated form).
     package_name: String,
 }
 
-/// Extract `[package].name` from raw `Cargo.toml` text (pure line scan; the
-/// adapters hand over manifest *strings*, so no TOML dependency is needed).
 pub fn package_name_of(manifest: &str) -> Option<String> {
     let mut in_package_table = false;
     for raw_line in manifest.lines() {
@@ -70,16 +42,75 @@ fn unquote(value: &str) -> Option<String> {
     }
 }
 
-/// Cargo treats `-` and `_` in crate names as equivalent.
 fn normalize_crate(name: &str) -> String {
     name.replace('-', "_")
 }
 
-fn is_contract_dir(dir: &Path) -> bool {
-    dir.components()
-        .next()
-        .and_then(|c| c.as_os_str().to_str())
-        .is_some_and(|seg| seg == "contracts")
+fn split_group_body(body: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in body.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                out.push(&body[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&body[start..]);
+    out
+}
+
+fn expand_group_specifier(spec: &str) -> Vec<String> {
+    let trimmed = spec.trim().trim_end_matches(';').trim();
+    let Some(open) = trimmed.find('{') else {
+        return vec![trimmed.to_string()];
+    };
+    let bytes = trimmed.as_bytes();
+    let mut depth = 0usize;
+    let mut close = None;
+    for (idx, &byte) in bytes.iter().enumerate().skip(open) {
+        if byte == b'{' {
+            depth += 1;
+        } else if byte == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                close = Some(idx);
+                break;
+            }
+        }
+    }
+    let Some(close) = close else {
+        return vec![trimmed.to_string()];
+    };
+    let prefix = trimmed[..open]
+        .trim()
+        .trim_end_matches("::")
+        .trim()
+        .to_string();
+    let mut out = Vec::new();
+    for part in split_group_body(&trimmed[open + 1..close]) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        for sub in expand_group_specifier(part) {
+            if sub == "self" {
+                if !prefix.is_empty() {
+                    out.push(prefix.clone());
+                }
+            } else if prefix.is_empty() {
+                out.push(sub);
+            } else {
+                out.push(format!("{prefix}::{sub}"));
+            }
+        }
+    }
+    out
 }
 
 fn layer_of_segment(segment: &str) -> Option<LayerKind> {
@@ -104,9 +135,6 @@ fn layer_of_segment(segment: &str) -> Option<LayerKind> {
     Some(layer)
 }
 
-/// Layer of a resolved destination file: first path segment under the crate
-/// root, or — for flat-layout roots (`<unit>.<layer>.rs`) — the second dot
-/// segment of the file name.
 fn layer_for_file(crate_dir: &Path, file: &Path) -> Option<LayerKind> {
     if let Ok(rel) = file.strip_prefix(crate_dir) {
         if let Some(first) = rel.components().next() {
@@ -124,7 +152,6 @@ fn layer_for_file(crate_dir: &Path, file: &Path) -> Option<LayerKind> {
     layer_of_segment(layer_seg)
 }
 
-/// UpperCamelCase trailing segments are imported symbols, not modules.
 fn is_symbol_segment(segment: &str) -> bool {
     segment.chars().next().is_some_and(|c| c.is_uppercase())
 }
@@ -135,11 +162,9 @@ fn module_file(dir: &Path, segments: &[&str]) -> PathBuf {
         segs.pop();
     }
     if segs.is_empty() {
-        // Bare crate import: the crate surface is `lib.rs`.
         return dir.join("lib.rs");
     }
     if segs.len() == 1 && layer_of_segment(segs[0]).is_some() {
-        // `crate::core` etc. — dir-layout layer modules live in `<layer>/mod.rs`.
         return dir.join(segs[0]).join("mod.rs");
     }
     let mut path = dir.to_path_buf();
@@ -183,8 +208,6 @@ fn resolve_specifier(
     spec: &str,
 ) -> Option<Resolved> {
     let crate_dir = src_entry.dir.clone();
-    // Relative prefixes: `crate::` re-roots at the crate, `self::` keeps the
-    // module dir, `super::` walks up (clamped at the crate root).
     let mut dir = src_file.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut rest = spec;
     let mut relative = false;
@@ -206,7 +229,7 @@ fn resolve_specifier(
     }
     if relative {
         if rest.is_empty() {
-            return None; // `use crate;` / `use super;` — not module edges.
+            return None;
         }
         let segments: Vec<&str> = rest.split("::").collect();
         let dst = module_file(&dir, &segments);
@@ -214,7 +237,6 @@ fn resolve_specifier(
         return Some((dst, None, layer));
     }
 
-    // Crate-qualified specifier: first segment is a crate name.
     let mut parts = spec.split("::");
     let first = parts.next()?;
     if first.is_empty() {
@@ -223,7 +245,6 @@ fn resolve_specifier(
     let rest: Vec<&str> = parts.collect();
     let first_norm = normalize_crate(first);
     if first_norm == normalize_crate(&src_entry.package_name) {
-        // Fully-qualified same-crate import (`plugin_lang_rust::core::x`).
         if rest.is_empty() {
             return None;
         }
@@ -232,17 +253,17 @@ fn resolve_specifier(
         return Some((dst, None, layer));
     }
     let entry = by_name.get(&first_norm)?;
-    if !is_contract_dir(&entry.dir) {
-        // DAG law: domains/plugins/apps crates never resolve as import edges.
-        return None;
-    }
+    let unit_id = entry
+        .dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())?;
     let dst = module_file(&entry.dir, &rest);
-    let domain = Some(DomainId(format!("contracts.{}", entry.package_name)));
+    let domain = Some(DomainId(unit_id.to_string()));
     let layer = rest.first().and_then(|seg| layer_of_segment(seg));
     Some((dst, domain, layer))
 }
 
-/// Resolve every module's `raw_imports` against the workspace crate index.
 pub fn resolve_cargo_imports(
     manifests: &[(PathBuf, String)],
     modules: &[ParsedModule],
@@ -258,31 +279,29 @@ pub fn resolve_cargo_imports(
     for module in modules {
         let Some(src_entry) = crate_entry_for(&by_name, &module.path) else { continue };
         for import in &module.raw_imports {
-            let spec = import
-                .specifier
-                .split('{')
-                .next()
-                .unwrap_or(import.specifier.as_str())
-                .trim()
-                .trim_end_matches('*')
-                .trim();
-            if spec.is_empty() {
-                continue;
+            for spec in expand_group_specifier(&import.specifier) {
+                let spec = spec
+                    .trim()
+                    .trim_end_matches('*')
+                    .trim();
+                if spec.is_empty() {
+                    continue;
+                }
+                let Some((dst_file, dst_domain, dst_layer)) =
+                    resolve_specifier(&by_name, src_entry, &module.path, &spec)
+                else {
+                    continue;
+                };
+                if dst_file == module.path {
+                    continue;
+                }
+                edges.push(ImportEdge {
+                    src_file: module.path.clone(),
+                    dst_file,
+                    dst_domain,
+                    dst_layer,
+                });
             }
-            let Some((dst_file, dst_domain, dst_layer)) =
-                resolve_specifier(&by_name, src_entry, &module.path, spec)
-            else {
-                continue;
-            };
-            if dst_file == module.path {
-                continue;
-            }
-            edges.push(ImportEdge {
-                src_file: module.path.clone(),
-                dst_file,
-                dst_domain,
-                dst_layer,
-            });
         }
     }
 

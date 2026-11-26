@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use kernel_ir::idl::lifecycle::CapabilitySpec;
@@ -15,17 +16,13 @@ use crate::core::capability_guard::{filter_scrubbed_env_keys, SandboxFault};
 use crate::core::wire_codec as codec;
 use crate::ports::process_sandbox::StdioProcessPort;
 
-/// Line-delimited JSON-RPC 2.0 stdio sandbox (ARCH §7.5): spawn with a
-/// scrubbed environment, handshake (`init` → `PluginManifest`), issue one
-/// request, read one response, and hard-kill the process tree on timeout.
 #[derive(Debug, Default)]
 pub struct OsStdioSandbox;
 
-/// One live sandboxed plugin process.
 struct Session {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    lines: Receiver<Result<String, SandboxFault>>,
 }
 
 impl Session {
@@ -52,11 +49,9 @@ impl Session {
             .stdout
             .take()
             .ok_or_else(|| SandboxFault::SpawnFault("plugin stdout unavailable".into()))?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-        })
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || read_lines(stdout, tx));
+        Ok(Self { child, stdin, lines })
     }
 
     fn send(&mut self, payload: &Value) -> Result<(), SandboxFault> {
@@ -71,35 +66,36 @@ impl Session {
             .map_err(|err| SandboxFault::ProtocolFault(format!("request flush: {err}")))
     }
 
-    fn recv(&mut self) -> Result<JsonRpcResponse, SandboxFault> {
-        let mut line = String::new();
-        let read = self
-            .stdout
-            .read_line(&mut line)
-            .map_err(|err| SandboxFault::ProtocolFault(format!("response read: {err}")))?;
-        if read == 0 {
-            return Err(SandboxFault::ProtocolFault("plugin closed stdout".into()));
-        }
+    fn recv(&mut self, timeout_ms: u64) -> Result<JsonRpcResponse, SandboxFault> {
+        let line = match self.lines.recv_timeout(Duration::from_millis(timeout_ms.max(1))) {
+            Ok(Ok(line)) => line,
+            Ok(Err(fault)) => return Err(fault),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err(SandboxFault::TimeoutKilled { timeout_ms });
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(SandboxFault::ProtocolFault("plugin closed stdout".into()));
+            }
+        };
         serde_json::from_str(line.trim())
             .map_err(|err| SandboxFault::ProtocolFault(format!("response decode: {err}")))
     }
 
-    fn handshake(&mut self, init: &InitRequest) -> Result<PluginManifest, SandboxFault> {
+    fn handshake(&mut self, init: &InitRequest, timeout_ms: u64) -> Result<PluginManifest, SandboxFault> {
         let params = serde_json::to_value(init)
             .map_err(|err| SandboxFault::ProtocolFault(format!("init encode: {err}")))?;
         let request = codec::encode_hook_rpc(0, "init", &params)?;
         self.send(&serde_json::to_value(&request).map_err(|err| {
             SandboxFault::ProtocolFault(format!("init frame: {err}"))
         })?)?;
-        let resp = self.recv()?;
+        let resp = self.recv(timeout_ms)?;
         let manifest_value = codec::decode_hook_result(&resp)?;
         serde_json::from_value(manifest_value)
             .map_err(|err| SandboxFault::ProtocolFault(format!("PluginManifest decode: {err}")))
     }
 
-    /// Bounded wait with a hard kill: poll `try_wait` at 5 ms intervals and
-    /// `kill()` (process-tree termination via the shell-less child handle)
-    /// once the deadline passes.
     fn finish(&mut self, timeout_ms: u64) -> Result<(), SandboxFault> {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
         loop {
@@ -118,13 +114,32 @@ impl Session {
 
     fn close(&mut self) {
         let _ = self.stdin.flush();
-        // Dropping stdin closes the pipe; give the plugin a beat to exit.
         let _ = self.child.wait();
     }
 }
 
-/// Run one request end-to-end: spawn, handshake, request, response,
-/// bounded teardown.
+fn read_lines(stdout: ChildStdout, tx: std::sync::mpsc::Sender<Result<String, SandboxFault>>) {
+    let mut reader = BufReader::new(stdout);
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                let _ = tx.send(Err(SandboxFault::ProtocolFault("plugin closed stdout".into())));
+                break;
+            }
+            Ok(_) => {
+                if tx.send(Ok(line)).is_err() {
+                    break;
+                }
+            }
+            Err(err) => {
+                let _ = tx.send(Err(SandboxFault::ProtocolFault(format!("response read: {err}"))));
+                break;
+            }
+        }
+    }
+}
+
 fn run_session<T>(
     bin_path: &Path,
     granted_caps: &CapabilitySpec,
@@ -136,7 +151,7 @@ fn run_session<T>(
     read_response: impl FnOnce(&JsonRpcResponse) -> Result<T, SandboxFault>,
 ) -> Result<(PluginManifest, T), SandboxFault> {
     let mut session = Session::spawn(bin_path, env_scrub)?;
-    let manifest = session.handshake(init)?;
+    let manifest = session.handshake(init, timeout_ms)?;
     crate::core::capability_guard::validate_hook_capabilities(expected_hooks, granted_caps)?;
     if !manifest
         .hooks
@@ -153,7 +168,7 @@ fn run_session<T>(
     let id = 1_u64;
     let request = build_request(id)?;
     session.send(&request)?;
-    let resp = session.recv()?;
+    let resp = session.recv(timeout_ms)?;
     let out = read_response(&resp)?;
     session.finish(timeout_ms)?;
     session.close();

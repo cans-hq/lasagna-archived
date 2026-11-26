@@ -14,12 +14,8 @@ use serde_json::Value;
 
 pub struct RuleDagPurityPlugin;
 
-// ---------------------------------------------------------------------------
-// Canonical rule registry (§4.5): assets/rules.json is the single schedule
-// source. The parse-once cache lives at the crate root — the plugin's
-// composition surface — so core/ stays free of module-level caches
-// (rule-dag-purity/no-premature-caching, ARCH §5.3).
-// ---------------------------------------------------------------------------
+pub struct RuleDagPurityCstPlugin;
+
 use self::core::context::{Gate, RuleDef};
 
 #[derive(serde::Deserialize)]
@@ -40,12 +36,8 @@ struct RegistryRule {
     non_suppressible: bool,
 }
 
-/// Canonical rule registry, embedded at compile time. Malformed content is
-/// impossible to hit at runtime without a build break: `just test-plan-lint`
-/// validates the JSON shape and `include_str!` pins the exact bytes.
 const RULES_REGISTRY_JSON: &str = include_str!("assets/rules.json");
 
-/// The canonical rule registry (parsed exactly once per process).
 pub(crate) fn rule_defs() -> &'static [RuleDef] {
     static REGISTRY: std::sync::OnceLock<Vec<RuleDef>> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
@@ -86,5 +78,10 @@ impl ContractDiffHook for RuleDagPurityPlugin {
 
 impl RulePlugin for RuleDagPurityPlugin {
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L2 }
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate_batch(batch, cfg) }
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate_purity(batch, cfg) }
+}
+
+impl RulePlugin for RuleDagPurityCstPlugin {
+    fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate_dag(batch, cfg) }
 }

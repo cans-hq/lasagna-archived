@@ -1,10 +1,3 @@
-//! Pure SDD-5 lifecycle planner: current-phase gate evaluation, promote/demote
-//! transition planning, manifest-update batches, and transition-event
-//! validation. All functions take immutable kernel-ir structs and perform zero
-//! IO — anchors come in as strings and manifests are returned as data.
-//!
-//! Exit family: lifecycle / approval violations -> exit `2` (ARCH §5.6),
-//! emitted from pipeline stage L3 (`run_l3_static` folds lifecycle evals).
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: promote/demote planning; split gates from manifests at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::BTreeSet;

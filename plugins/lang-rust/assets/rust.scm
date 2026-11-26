@@ -1,6 +1,3 @@
-; LASAGNA canonical query sections (ARCH §7.2/§8.4).
-; One block per canonical key; exactly one canonical capture per pattern.
-; Extra named captures become AstCaptureHit metadata.
 
 ; @lasagna-query exports
 (function_item name: (identifier) @exports body: (block) @body) @decl
@@ -36,6 +33,11 @@
 ((call_expression) @purity) @purity_call
 (static_item (mutable_specifier)) @purity
 (attribute_item (attribute (identifier) @purity_cfg_id (#eq? @purity_cfg_id "cfg") (token_tree) @purity_cfg)) @purity
+(attribute_item
+  (attribute
+    (identifier) @wire_attr_id (#eq? @wire_attr_id "serde")
+    (token_tree) @wire_alias (#match? @wire_alias "(?i)\\balias\\b"))) @purity
+(macro_invocation macro: (identifier) @purity_macro (#match? @purity_macro "^debug_assert")) @purity
 
 ; @lasagna-query flow_math
 (binary_expression operator: "+" @flow_math)
@@ -55,6 +57,7 @@
 
 ; @lasagna-query primitives
 (field_declaration name: (field_identifier) @field type: (type_identifier) @type) @primitives
+(field_declaration name: (field_identifier) @field type: (generic_type type: (type_identifier) @type)) @primitives
 (function_item parameters: (parameters (parameter pattern: (identifier) @field type: (type_identifier) @type))) @primitives
 
 ; @lasagna-query slop

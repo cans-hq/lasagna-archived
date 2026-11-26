@@ -12,9 +12,9 @@ owns:
   - mcp-tool-bindings
 depends_on:
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "c9ba75429416776e34e3c7ddf3d3fe89ff465defb2d7f741144681917aec012a"
+    pinned_abi_hash: "c441456f8c208b471e27be5c3f408ac52dfc201cd9dde7df7feccf95ca5dac47"
   - contract_id: contracts.plugin-abi
-    pinned_abi_hash: "6d75775d24ecbdb019133f6b0541c95ea43e0b92907c55b8b475e924c1dd4470"
+    pinned_abi_hash: "9bf6270ab7677126f10ff5aaff900511cf36d4ed205b4e1edb61ba6a686117e8"
 quarantined_fakes: {}
 phase_anchors:
   P0: "d2a167b4146eca57a2935cc5811b0a325416c8da"
