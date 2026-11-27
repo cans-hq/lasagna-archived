@@ -1,12 +1,11 @@
 //! MCP tool workers: thin composition over the shared domain flows (the
 //! same adapters `apps/cli` binds; WO-3.3.1 moved the snapshot assembler
-//! behind `SnapshotAssemblerPort` so both apps share it).
-use std::collections::BTreeMap;
+//! behind `SnapshotAssemblerPort` so both apps share it). The contract
+//! tools live in `mcp-server.contracts.rs` and the promote tool in
+//! `mcp-server.promote.rs` (one tool family per flat file).
 use std::path::{Path, PathBuf};
 
-use kernel_ir::idl::audit::{
-    ActorIdentity, AuditCategory, AuditEvent, AuditOutcome, RepoContext, TelemetrySink,
-};
+use kernel_ir::idl::audit::TelemetrySink;
 use kernel_ir::idl::telemetry::{CheckOptions, ExecutionScope};
 use serde_json::{json, Value};
 
@@ -16,17 +15,15 @@ use domain_pipeline::adapters::fs_snapshot::{
     enforce_yaml_strict, FsSnapshotAssembler,
 };
 use domain_pipeline::adapters::fs_workspace::{
-    FsWorkspaceReader, OsDelegateRunner, RayonTreeSitterPool,
+    FsWorkspaceReader, FsWorkspaceWriter, OsDelegateRunner, RayonTreeSitterPool,
 };
 use domain_pipeline::adapters::{SnapshotAssemblerPort, WorkspaceReaderPort};
 use domain_pipeline::flow::run_check::{execute_check_full, PipelinePorts};
 use domain_pipeline::flow::stage_dispatch::collect_cst_modules;
-use domain_plugin_registry::flow::discover::parse_locked_source_uri;
 use plugin_abi::idl::hooks::{
-    CommandPlugin, ContextPlugin, ContextSlice, ContextTier, ContractDiffHook, HookBundle,
-    LanguagePlugin, LifecyclePlugin, RulePlugin,
+    ContextPlugin, ContextSlice, ContextTier, HookBundle, LanguagePlugin, LifecyclePlugin,
+    RulePlugin,
 };
-use plugin_cmd_scaffolder::CmdScaffolderPlugin;
 use plugin_ctx_bpe::CtxBpePlugin;
 use plugin_lang_go::LangGoPlugin;
 use plugin_lang_python::LangPythonPlugin;
@@ -39,7 +36,7 @@ use plugin_sync_harnesses::SyncHarnessesPlugin;
 
 use domain_containment::ContainmentScopeHook;
 use plugin_abi::idl::hooks::ScopeVerifyHook;
-use platform_cache::adapters::fs_store::{FsCacheStore, ModuleCacheStore};
+use platform_cache::adapters::fs_store::FsCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 
 const IO_FAULT: i64 = -32603;
@@ -123,8 +120,13 @@ pub fn tool_check(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let reader = FsWorkspaceReader;
     let runner = delegate_runner(&prepared.cfg);
     let cst_pool = RayonTreeSitterPool;
+    // The workspace writer rides the same ports as the CLI composition
+    // root: MCP `lasagna_check` refreshes REPO_MAP.md, syncs harness fences
+    // and validates `--strict` identically to `lasagna check` instead of
+    // running a write-blind check (codegendrop Agent 4).
+    let writer = FsWorkspaceWriter;
     let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
-    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), None, Some(prepared.snap.clone()))
+    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer), Some(prepared.snap.clone()))
         .with_affected_dirty(arg_bool(args, "affected"));
     let cache = FsCacheStore::new(root.join(&prepared.cfg.platform.cache_dir));
     let opts = CheckOptions {
@@ -225,69 +227,4 @@ pub fn tool_sweep(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     .map_err(|err| fault(format!("sweep fault: {err:?}")))?;
     let exit_code = u32::from(report.exit_code);
     Ok(json!({ "exit_code": exit_code, "quarantine_id": report.quarantine_id, "report": serde_json::to_value(&report).unwrap_or(Value::Null) }))
-}
-
-pub fn tool_contract_diff(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
-    let prepared = prepare(root)?;
-    let base = arg_str(args, "base").unwrap_or_else(|| "HEAD".into());
-    let report = RuleDagPurityPlugin.diff_contracts(
-        &base,
-        arg_str(args, "target").as_deref(),
-        arg_bool(args, "allow_contract_change"),
-        &prepared.snap,
-    );
-    let exit_code = u32::from(report.exit_code);
-    Ok(json!({ "exit_code": exit_code, "report": serde_json::to_value(&report).unwrap_or(Value::Null) }))
-}
-
-pub fn tool_contract_pin(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
-    let prepared = prepare(root)?;
-    let Some(contract) = arg_str(args, "contract") else {
-        return Err(usage("lasagna_contract_pin requires a `contract` argument"));
-    };
-    // A pin rewrites consumer manifests without a signature; it needs a
-    // reason on the record (ARCH §4.1 `pin <id> --scope <dom>|--all
-    // --reason <txt>`), forwarded to the scaffolder and into the audit log.
-    let Some(reason) = arg_str(args, "reason") else {
-        return Err(usage("lasagna_contract_pin requires a `reason` argument"));
-    };
-    let mut argv = vec!["contract".to_string(), "pin".to_string(), contract.clone()];
-    if arg_bool(args, "all") {
-        argv.push("--all".to_string());
-    } else if let Some(scope) = arg_str(args, "scope") {
-        argv.push("--scope".to_string());
-        argv.push(scope);
-    } else {
-        return Err(usage("lasagna_contract_pin requires `scope` or `all`"));
-    }
-    argv.push("--reason".to_string());
-    argv.push(reason.clone());
-    let exit = CmdScaffolderPlugin.run(&argv, Some(&prepared.snap), None, None);
-    let exit_code = u32::from(exit.0);
-    let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
-    telemetry.record_audit(AuditEvent {
-        event_id: JsonlTelemetrySink::new_trace_id(),
-        timestamp_utc_ns: 0,
-        trace_id: JsonlTelemetrySink::new_trace_id(),
-        span_id: [0u8; 8],
-        actor: ActorIdentity { key_fingerprint: None },
-        repo_state: RepoContext {
-            repo_id: String::new(),
-            branch: String::new(),
-            head_sha: String::new(),
-            worktree: root.display().to_string(),
-            lock_hash: [0u8; 32],
-        },
-        category: AuditCategory::ContractOverride,
-        outcome: if exit_code == 0 { AuditOutcome::Allow } else { AuditOutcome::Deny },
-        exit_code: u8::try_from(exit_code).unwrap_or(7),
-        forced: false,
-        reason: Some(reason),
-        target_domain: arg_str(args, "scope")
-            .map(kernel_ir::idl::workspace::DomainId),
-        transition: None,
-        supply_chain: None,
-        artifacts: Vec::new(),
-    });
-    Ok(json!({ "exit_code": exit_code, "committed": exit_code == 0 }))
 }

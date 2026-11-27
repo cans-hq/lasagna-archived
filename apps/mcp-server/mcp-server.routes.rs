@@ -4,6 +4,8 @@ mod wiring;
 mod workers;
 #[path = "mcp-server.promote.rs"]
 mod promote;
+#[path = "mcp-server.contracts.rs"]
+mod contracts;
 
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};

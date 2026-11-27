@@ -58,16 +58,53 @@ fn run_init_flow(
         Ok(pair) => pair,
         Err(err) => return plan_die(&err.message),
     };
+    // Bootstrap synthesis (ARCH §8.7 step 3): on a repo with no prior
+    // `lasagna.yaml` the 2PC batch carries the control-plane synthesis
+    // too — the CLI passes a synthesized default-config snapshot in
+    // exactly this case (codegendrop Agent 4), so `lasagna init` leaves
+    // behind a loadable `lasagna.yaml` + `lasagna.lock` + day-1 baseline.
+    if port.read_text(&snap.repo_root.join("lasagna.yaml")).is_err() {
+        writes.insert(0, (PathBuf::from("lasagna.yaml"), crate::core::init_support::default_control_plane_yaml().to_string()));
+        report.commit_steps.insert(
+            2,
+            "Synthesized lasagna.yaml from the default control-plane template".into(),
+        );
+    }
     report.elapsed_ms = started.elapsed().as_millis() as u64;
-    // Sync the AGENTS.md fences from the snapshot when the file exists;
-    // a missing AGENTS.md is left alone (init does not invent one).
-    if let Ok(existing) = port.read_text(&snap.repo_root.join("AGENTS.md")) {
-        let synced = crate::core::init_support::inject_fence(&existing, &crate::core::init_support::render_init_fence_body(snap));
-        if synced != existing {
-            writes.push((PathBuf::from("AGENTS.md"), synced));
-            report
-                .commit_steps
-                .push("Synced AGENTS.md fences from the workspace snapshot".into());
+    // Sync the AGENTS.md fences from the snapshot when the file exists.
+    // Bootstrap synthesis: on a repo with no lasagna.yaml there is no
+    // AGENTS.md either, and the L0 hard-control presence gate requires
+    // it — init creates the harness (fence + mandatory Negative
+    // Invariants anchor) so the verification check can pass (ARCH
+    // §8.7 step 5).
+    let agents_rel = PathBuf::from("AGENTS.md");
+    match port.read_text(&snap.repo_root.join("AGENTS.md")) {
+        Ok(existing) => {
+            let synced = crate::core::init_support::inject_fence(&existing, &crate::core::init_support::render_init_fence_body(snap));
+            if synced != existing {
+                writes.push((agents_rel, synced));
+                report
+                    .commit_steps
+                    .push("Synced AGENTS.md fences from the workspace snapshot".into());
+            }
+        }
+        Err(_) => {
+            // Bootstrap synthesis: on a repo with no lasagna.yaml there is
+            // no AGENTS.md either, and the L0 hard-control presence gate
+            // requires it — init creates the harness (fence + mandatory
+            // Negative Invariants anchor) so the verification check can
+            // pass (ARCH §8.7 step 5).
+            if port.read_text(&snap.repo_root.join("lasagna.yaml")).is_err() {
+                let body = crate::core::init_support::render_init_fence_body(snap);
+                let mut agents = String::from("<!-- lasagna:begin -->\n");
+                agents.push_str(&body);
+                agents.push_str("\n<!-- lasagna:end -->\n\n## Negative Invariants\n");
+                agents.push_str("- Keep the lasagna fence intact; edit only outside the markers.\n");
+                writes.push((agents_rel, agents));
+                report
+                    .commit_steps
+                    .push("Synthesized AGENTS.md harness (fence + Negative Invariants)".into());
+            }
         }
     }
     if let Ok(loc) = port.measure_repo_loc(&snap.repo_root) {

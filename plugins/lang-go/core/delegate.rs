@@ -88,13 +88,29 @@ fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
 
+/// Is `rule_id` scheduled by the target phase's `PhaseSpec.rules` in the
+/// workspace lifecycle schema? The schema (merged with the yaml
+/// `phase_overrides` by `LifecyclePlugin::describe`) is the only rule
+/// activation authority — never a hardcoded rank threshold.
+fn phase_schedules(input: &SemanticEvalInput<'_>, rule_id: &str) -> bool {
+    input
+        .lifecycle_schema
+        .phases
+        .iter()
+        .find(|spec| spec.id == input.target_phase)
+        .is_some_and(|spec| {
+            spec.rules
+                .iter()
+                .any(|configured| configured.rule_id.0 == rule_id)
+        })
+}
+
 fn unused_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
+    if !phase_schedules(input, "rule-dag-purity/zero-unused-deps") {
         return Vec::new();
     }
     let mut diags = Vec::new();
@@ -150,9 +166,8 @@ fn unpinned_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
+    if !phase_schedules(input, "rule-dag-purity/require-pinned-dependencies") {
         return Vec::new();
     }
     let mut diags = Vec::new();
@@ -198,12 +213,7 @@ fn unpinned_dependency_gate(
 // STALE_FEATURE_FLAG on every file that had not yet migrated its build
 // lines to `//go:build` syntax. Removed rather than repaired: staleness
 // needs a declaration site, and build tags do not have one.
-fn stale_feature_flag_gate(
-    _input: &SemanticEvalInput<'_>,
-    _unit: &UnitState,
-    _phase: &PhaseId,
-    _rank: u32,
-) -> Vec<Diagnostic> {
+fn stale_feature_flag_gate() -> Vec<Diagnostic> {
     Vec::new()
 }
 
@@ -259,9 +269,9 @@ pub fn eval_go_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    diags.extend(unused_dependency_gate(input, unit, phase, rank));
-    diags.extend(unpinned_dependency_gate(input, unit, phase, rank));
-    diags.extend(stale_feature_flag_gate(input, unit, phase, rank));
+    diags.extend(unused_dependency_gate(input, unit, phase));
+    diags.extend(unpinned_dependency_gate(input, unit, phase));
+    diags.extend(stale_feature_flag_gate());
 
     for diag in input.compiler_diagnostics {
         let stub_shaped = diag.message.contains("todo")

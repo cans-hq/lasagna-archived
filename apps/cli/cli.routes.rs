@@ -91,8 +91,6 @@ enum Commands {
         phase: String,
         #[arg(long)]
         reason: String,
-        #[arg(long, conflicts_with_all = ["soft", "cascade"])]
-        restore: bool,
         #[arg(long)]
         soft: bool,
         #[arg(long)]
@@ -141,10 +139,6 @@ enum Commands {
         #[arg(trailing_var_arg = true)]
         args: Vec<String>,
     },
-    Plugin {
-        #[arg(trailing_var_arg = true)]
-        args: Vec<String>,
-    },
     Mcp {
         #[arg(long)]
         stdio: bool,
@@ -168,20 +162,16 @@ fn main() -> ExitCode {
     }
     // Parse-time flag rejections (Exit 1, never silent no-ops): `mcp`
     // rejects every report/pagination flag (JSON-RPC is the sink), `ctx`
-    // is not paginated.
+    // and the transition/report commands are not paginated — `--page` /
+    // `--limit` are honored by `check` only and refused everywhere else
+    // instead of being silently dropped (codegendrop: consistent reject).
     let (page_set, limit_set) = (cli.page.is_some(), cli.limit.is_some());
-    match &cli.command {
-        Commands::Mcp { .. } => {
-            if output.is_some() || page_set || limit_set {
-                return wiring::die(1, "`mcp` rejects --output/--page/--limit (JSON-RPC is the sink)");
-            }
-        }
-        Commands::Ctx { .. } => {
-            if page_set || limit_set {
-                return wiring::die(1, "`ctx` is not paginated; --page/--limit are rejected (Exit 1)");
-            }
-        }
-        _ => {}
+    let paginated = matches!(cli.command, Commands::Check { .. });
+    if matches!(cli.command, Commands::Mcp { .. }) && (output.is_some() || page_set || limit_set) {
+        return wiring::die(1, "`mcp` rejects --output/--page/--limit (JSON-RPC is the sink)");
+    }
+    if !paginated && (page_set || limit_set) {
+        return wiring::die(1, "--page/--limit paginate `check` diagnostics only; this command is not paginated");
     }
     match cli.command {
         Commands::Check {
@@ -199,9 +189,9 @@ fn main() -> ExitCode {
             &root, unit.as_deref(), phase.as_deref(), wave.as_deref(), dry_run, sign,
             sig.as_deref(), format, output, allow_out, page, limit,
         ),
-        Commands::Demote { unit, phase, reason, restore, soft, cascade, force, sign, sig } => {
+        Commands::Demote { unit, phase, reason, soft, cascade, force, sign, sig } => {
             wiring::run_demote_command(
-                &root, &unit, &phase, &reason, restore, soft, cascade, force, sign, sig.as_deref(),
+                &root, &unit, &phase, &reason, soft, cascade, force, sign, sig.as_deref(),
                 format, output, allow_out, page, limit,
             )
         }
@@ -219,7 +209,6 @@ fn main() -> ExitCode {
         Commands::Domain { args } => wiring::run_domain_command(&root, &args, format, output, allow_out),
         Commands::Preset { args } => wiring::run_preset_command(&root, &args, format, output, allow_out, page, limit),
         Commands::Contract { args } => wiring::run_contract_command(&root, &args, format, output, allow_out, page, limit),
-        Commands::Plugin { args } => wiring::run_plugin_command(&root, &args, format, output, allow_out, page, limit),
         Commands::Mcp { stdio, sse } => wiring::run_mcp_command(stdio, sse.as_deref()),
         Commands::External(args) => wiring::run_external_command(&root, &args, scope, output),
     }

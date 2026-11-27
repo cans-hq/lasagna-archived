@@ -112,3 +112,20 @@ pub fn inject_fence(existing: &str, fence_body: &str) -> String {
         }
     }
 }
+
+/// Canonical default control plane for bootstrap `lasagna init` on a repo
+/// with no prior `lasagna.yaml` (ARCH §8.7 step 3): the embedded
+/// schema-valid template (`assets/lasagna.yaml.tmpl`) — anchor-free,
+/// duplicate-free — written alongside `lasagna.lock` and the day-1
+/// baseline, and parsed into the resolved config for the CLI's
+/// synthesized bootstrap snapshot.
+pub const DEFAULT_CONTROL_PLANE_YAML: &str = include_str!("../assets/lasagna.yaml.tmpl");
+
+pub fn default_control_plane_yaml() -> &'static str {
+    DEFAULT_CONTROL_PLANE_YAML
+}
+
+pub fn default_control_plane() -> Result<kernel_ir::idl::config::ResolvedGlobalConfig, String> {
+    serde_yml::from_str(DEFAULT_CONTROL_PLANE_YAML)
+        .map_err(|err| format!("default control plane template is not schema-valid: {err}"))
+}

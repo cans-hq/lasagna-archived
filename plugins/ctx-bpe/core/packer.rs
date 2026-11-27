@@ -143,7 +143,17 @@ fn symbol_prefix(kind: SymbolKind) -> &'static str {
     }
 }
 
-fn module_signature_text(module: &ParsedModule) -> String {
+/// Auto tier resolution order is `full -> used -> sigs` (codegendrop: the
+/// old `full -> sigs` skip lost the whole used tier). `tier_fallback: false`
+/// pins Auto at full — the overflow path reports instead of degrading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResolvedTier {
+    Full,
+    Used,
+    Sigs,
+}
+
+fn module_signature_text(module: &ParsedModule, strip_private: bool) -> String {
     let ext = module
         .path
         .extension()
@@ -152,6 +162,13 @@ fn module_signature_text(module: &ParsedModule) -> String {
     let mut lines: Vec<String> = Vec::new();
     for hit in module.captures.get("exports").into_iter().flatten() {
         let Some(decl) = hit.metadata.get("decl") else { continue };
+        // `context_packing.strip_private_impls`: private declarations
+        // (Rust `pub(crate)`/`pub(super)`, TS/Go `private`, Python `_name`)
+        // stay out of signature tiers — they are implementation surface,
+        // not context.
+        if strip_private && is_private_decl(decl) {
+            continue;
+        }
         let head = match hit.metadata.get("body") {
             Some(body) if decl.ends_with(body.as_str()) => {
                 // Tier C: brace body replaced by a language-valid no-op
@@ -181,18 +198,31 @@ fn module_signature_text(module: &ParsedModule) -> String {
 
 /// Tier C stripping for one export declaration: replace a trailing brace
 /// body with the empty-block no-op sentinel (`{}`) and verify the result
-/// still parses with tree-sitter. Returns `None` — caller falls back to
-/// Tier B — when the body is not a brace block, the language has no linked
-/// grammar, or the re-parse reports a syntax error.
+/// still parses with tree-sitter. Python colon-indented bodies get the
+/// same treatment with `pass` as the no-op sentinel (codegendrop: no
+/// Tier-B fallback just because `{` is absent). Returns `None` — caller
+/// falls back to Tier B — when the body is neither brace nor Python
+/// colon-shaped, the language has no linked grammar, or the re-parse
+/// reports a syntax error.
 fn tier_c_signature(decl: &str, body: &str, ext: &str) -> Option<String> {
-    if !body.trim_start().starts_with('{') {
-        return None;
-    }
     let head = decl[..decl.len() - body.len()].trim_end();
     if head.is_empty() {
         return None;
     }
-    let candidate = format!("{head} {{}}");
+    let candidate = if body.trim_start().starts_with('{') {
+        format!("{head} {{}}")
+    } else if ext == "py"
+        && (body.trim_start().starts_with(':') || head.trim_end().ends_with(':'))
+    {
+        let head = if head.trim_end().ends_with(':') {
+            head.to_string()
+        } else {
+            format!("{head}:")
+        };
+        format!("{head} pass")
+    } else {
+        return None;
+    };
     let language = grammar_for(ext)?;
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&language).ok()?;
@@ -201,6 +231,22 @@ fn tier_c_signature(decl: &str, body: &str, ext: &str) -> Option<String> {
         return None;
     }
     Some(candidate)
+}
+
+/// Private declaration shapes filtered out of signature tiers under
+/// `context_packing.strip_private_impls`.
+fn is_private_decl(decl: &str) -> bool {
+    let trimmed = decl.trim_start();
+    if trimmed.starts_with("pub(crate)")
+        || trimmed.starts_with("pub(super)")
+        || trimmed.starts_with("private ")
+        || trimmed.starts_with("private(")
+    {
+        return true;
+    }
+    decl_symbol_name(decl)
+        .map(|name| name.starts_with('_'))
+        .unwrap_or(false)
 }
 
 fn grammar_for(ext: &str) -> Option<tree_sitter::Language> {
@@ -610,10 +656,10 @@ pub fn pack_context_slice(
         }
     }
 
-    let (tier_label, use_sigs) = match slice.tier {
-        ContextTier::Full => ("full".to_string(), false),
-        ContextTier::Sigs => ("sigs".to_string(), true),
-        ContextTier::Used => ("used".to_string(), false),
+    let (tier_label, resolved) = match slice.tier {
+        ContextTier::Full => ("full".to_string(), ResolvedTier::Full),
+        ContextTier::Sigs => ("sigs".to_string(), ResolvedTier::Sigs),
+        ContextTier::Used => ("used".to_string(), ResolvedTier::Used),
         ContextTier::Auto => {
             let full_total: u32 = slice
                 .modules
@@ -622,12 +668,38 @@ pub fn pack_context_slice(
                 .map(|module| module.bpe_tokens)
                 .fold(0u32, |acc, tokens| acc.saturating_add(tokens));
             if full_total <= budget {
-                ("auto>full".to_string(), false)
+                ("auto>full".to_string(), ResolvedTier::Full)
+            } else if !cfg.token_budget.context_packing.tier_fallback {
+                // No degradation: the overflow path reports instead.
+                ("auto>full".to_string(), ResolvedTier::Full)
             } else {
-                ("auto>sigs".to_string(), true)
+                // Used-tier estimate: focus modules keep their bodies,
+                // contract rows collapse to signatures.
+                let used_total: u32 = slice
+                    .modules
+                    .iter()
+                    .filter(|module| in_scope(module, slice) || is_contract_module(module))
+                    .map(|module| {
+                        if in_focus(module, slice) || !is_contract_module(module) {
+                            module.bpe_tokens
+                        } else {
+                            count_bpe_tokens(tokenizer, &module_signature_text(
+                                module,
+                                cfg.token_budget.context_packing.strip_private_impls,
+                            ))
+                        }
+                    })
+                    .fold(0u32, |acc, tokens| acc.saturating_add(tokens));
+                if used_total <= budget {
+                    ("auto>used".to_string(), ResolvedTier::Used)
+                } else {
+                    ("auto>sigs".to_string(), ResolvedTier::Sigs)
+                }
             }
         }
     };
+    let use_sigs = resolved == ResolvedTier::Sigs;
+    let strip_private = cfg.token_budget.context_packing.strip_private_impls;
 
     let mut entries: Vec<Entry> = Vec::new();
     let mut excluded: Vec<String> = Vec::new();
@@ -695,10 +767,10 @@ pub fn pack_context_slice(
 
     for (module, contract_row) in module_rows {
         let (mode, tokens, snippet) = if use_sigs {
-            let text = module_signature_text(module);
+            let text = module_signature_text(module, strip_private);
             let tokens = count_bpe_tokens(tokenizer, &text);
             ("sigs".to_string(), tokens, (!text.is_empty()).then_some(text))
-        } else if slice.tier == ContextTier::Used && contract_row {
+        } else if resolved == ResolvedTier::Used && contract_row {
             // Symbol-level tree-shaking replaces the old coarse behaviour
             // (full body of every referenced crate): keep only the exports
             // the focus modules import by name. When shaking is impossible
@@ -717,7 +789,7 @@ pub fn pack_context_slice(
                     ("used".to_string(), tokens, Some(truncate_snippet(&text)))
                 }
                 None => {
-                    let text = module_signature_text(module);
+                    let text = module_signature_text(module, strip_private);
                     let tokens = count_bpe_tokens(tokenizer, &text);
                     ("used".to_string(), tokens, (!text.is_empty()).then_some(text))
                 }

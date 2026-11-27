@@ -11,13 +11,29 @@ fn imports_package(spec: &str, dep: &str) -> bool {
     spec == dep || (spec.len() > dep.len() && spec.starts_with(dep) && spec.as_bytes()[dep.len()] == b'/')
 }
 
+/// Is `rule_id` scheduled by the target phase's `PhaseSpec.rules` in the
+/// workspace lifecycle schema? The schema (merged with the yaml
+/// `phase_overrides` by `LifecyclePlugin::describe`) is the only rule
+/// activation authority — never a hardcoded rank threshold.
+fn phase_schedules(input: &SemanticEvalInput<'_>, rule_id: &str) -> bool {
+    input
+        .lifecycle_schema
+        .phases
+        .iter()
+        .find(|spec| spec.id == input.target_phase)
+        .is_some_and(|spec| {
+            spec.rules
+                .iter()
+                .any(|configured| configured.rule_id.0 == rule_id)
+        })
+}
+
 pub(super) fn unused_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
+    if !phase_schedules(input, "rule-dag-purity/zero-unused-deps") {
         return Vec::new();
     }
     let mut diags = Vec::new();
@@ -195,9 +211,8 @@ pub(super) fn stale_feature_flag_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
+    if !phase_schedules(input, "rule-dag-purity/no-stale-feature-flags") {
         return Vec::new();
     }
     let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n.ends_with("package.json")) else {

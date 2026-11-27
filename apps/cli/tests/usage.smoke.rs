@@ -30,18 +30,23 @@ fn no_args_exits_usage_with_hint() {
 }
 
 #[test]
-fn offline_plugin_add_refused_honestly() {
+fn plugin_command_retired() {
+    // codegendrop: the plugin registry crate is unwired from the app —
+    // `lasagna plugin ...` is no longer a subcommand. The external-
+    // subcommand catch-all owns unknown verbs, so the refusal surfaces as
+    // the usage error (`unknown command`, EXIT 1) instead of clap's
+    // exit-2 subcommand error.
     let out = binary()
         .current_dir(repo_root())
-        .args(["plugin", "add", "some-remote-plugin"])
+        .args(["plugin", "doctor"])
         .output()
-        .expect("spawn lasagna plugin add");
+        .expect("spawn lasagna plugin doctor");
     let code = out.status.code().unwrap_or(-1);
-    assert_eq!(code, 7, "plugin add must refuse offline (exit 7), got {code}");
+    assert_eq!(code, 1, "retired subcommand must exit 1 (usage via external dispatch), got {code}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("offline") || stderr.contains("network"),
-        "refusal names the offline constraint: {stderr}"
+        stderr.contains("unknown command"),
+        "refusal names the retired verb: {stderr}"
     );
 }
 

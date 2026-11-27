@@ -1,5 +1,5 @@
 //! Real-binary E2E invariants (WO-3.3.5, part 2): phase_overrides union
-//! merge, SARIF taxonomy emission, plugin doctor lock verification.
+//! merge, SARIF taxonomy emission, L0 control-file lock verification.
 mod harness;
 
 use harness::*;
@@ -51,22 +51,20 @@ fn sarif_output_carries_taxonomies() {
     }
 }
 
-/// `plugin doctor` verifies the lockfile/index (exit 0 clean; exit 7 on a
-/// plugin pin without a verifiable artifact).
+/// L0 hard-control verification (codegendrop: the plugin-registry doctor
+/// flow is unwired; the kernel lockfile-presence gate stays): a missing
+/// `lasagna.lock` faults the run, and a readable one passes.
 #[test]
-fn plugin_doctor_verifies_lockfile() {
+fn l0_lockfile_presence_gate() {
     let fixture = Fixture::new();
-    let (code, _stdout, stderr) = fixture.run(&["plugin", "doctor"]);
-    assert_eq!(code, 0, "clean lock doctor passes: {stderr}");
-    let lock = fixture.root().join("lasagna.lock");
-    let patched = std::fs::read_to_string(&lock)
-        .expect("lock")
-        .replace(
-            "plugins: {}",
-            "plugins:\n  bogus-plugin:\n    source: \"local:builtin/bogus-plugin\"\n    runtime: rust\n    sha256: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n    hooks: [RulePlugin]\n",
-        );
-    std::fs::write(&lock, patched).expect("tamper lock");
+    let (code, _stdout, stderr) = fixture.run(&["check", "--scope", "global"]);
+    assert_eq!(code, 0, "clean lockfile run passes: {stderr}");
+    std::fs::remove_file(fixture.root().join("lasagna.lock")).expect("remove lock");
     fixture.commit_all();
-    let (code, _stdout, stderr) = fixture.run(&["plugin", "doctor"]);
-    assert_eq!(code, 7, "unverifiable plugin pin exits 7: {stderr}");
+    let (code, _stdout, stderr) = fixture.run(&["check", "--scope", "global"]);
+    assert_ne!(code, 0, "missing kernel lockfile faults the run: {stderr}");
+    assert!(
+        stderr.contains("lasagna.lock") || stderr.contains("lockfile"),
+        "the L0 fault names the missing control file: {stderr}"
+    );
 }

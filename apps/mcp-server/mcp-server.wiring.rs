@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
-use kernel_ir::idl::workspace::{LockfileManifest, LockedPlugin, LockedPreset};
+use kernel_ir::idl::workspace::{LockfileManifest, LockedPlugin, LockedPreset, SourceUri};
 
 fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
     let mut out = [0u8; 32];
@@ -16,6 +16,120 @@ fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
     }
     Ok(out)
 }
+/// Immutable `SourceUri` grammar for lockfile pins, mirrored at the app
+/// root (codegendrop: the plugin-registry crate is unwired; the grammar
+/// is `github:org/repo[//subpath]#<40-hex>`, `git+https://host/path#<40-hex>`,
+/// `https://url#sha256:<64-hex>`, `local:relative/path`). Floating sources
+/// are rejected — pins are immutable revisions.
+fn parse_locked_source_uri(raw: &str) -> Result<SourceUri, String> {
+    let floating = || format!("lockfile source `{raw}` is floating/unparsable");
+    if let Some(rest) = raw.strip_prefix("github:") {
+        parse_github_uri(rest).ok_or_else(floating)
+    } else if let Some(rest) = raw.strip_prefix("git+https://") {
+        parse_git_https_uri(rest).ok_or_else(floating)
+    } else if let Some(rest) = raw.strip_prefix("https://") {
+        parse_https_uri(rest).ok_or_else(floating)
+    } else if let Some(rest) = raw.strip_prefix("local:") {
+        parse_local_uri(rest).ok_or_else(floating)
+    } else {
+        Err(floating())
+    }
+}
+
+fn split_git_pin(spec: &str) -> Option<(&str, &str)> {
+    let idx = spec.find('#')?;
+    Some((&spec[..idx], &spec[idx + 1..]))
+}
+
+fn split_subpath(spec: &str) -> Option<(&str, Option<&str>)> {
+    match spec.find("//") {
+        Some(idx) => {
+            let subpath = &spec[idx + 2..];
+            if subpath.is_empty() { None } else { Some((&spec[..idx], Some(subpath))) }
+        }
+        None => Some((spec, None)),
+    }
+}
+
+fn decode_hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    fn nibble(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (idx, chunk) in bytes.chunks(2).enumerate() {
+        out[idx] = nibble(chunk[0])? << 4 | nibble(chunk[1])?;
+    }
+    Some(out)
+}
+
+fn parse_github_uri(rest: &str) -> Option<SourceUri> {
+    let (spec, pin) = split_git_pin(rest)?;
+    let commit_sha = decode_hex_bytes::<20>(pin)?;
+    let (org_repo, subpath) = split_subpath(spec)?;
+    let (org, repo) = org_repo.split_once('/')?;
+    if org.is_empty() || repo.is_empty() || repo.contains('/') {
+        return None;
+    }
+    Some(SourceUri::GitHub {
+        org: org.to_string(),
+        repo: repo.to_string(),
+        subpath: subpath.map(PathBuf::from),
+        commit_sha,
+    })
+}
+
+fn parse_git_https_uri(rest: &str) -> Option<SourceUri> {
+    let (spec, pin) = split_git_pin(rest)?;
+    let commit_sha = decode_hex_bytes::<20>(pin)?;
+    let (url_part, subpath) = split_subpath(spec)?;
+    if url_part.is_empty() {
+        return None;
+    }
+    Some(SourceUri::GitHttps {
+        url: format!("https://{url_part}"),
+        subpath: subpath.map(PathBuf::from),
+        commit_sha,
+    })
+}
+
+fn parse_https_uri(rest: &str) -> Option<SourceUri> {
+    let idx = rest.find('#')?;
+    let url_part = &rest[..idx];
+    let hex = rest[idx + 1..].strip_prefix("sha256:")?;
+    let sha256 = decode_hex_bytes::<32>(hex)?;
+    if url_part.is_empty() {
+        return None;
+    }
+    Some(SourceUri::Https {
+        url: format!("https://{url_part}"),
+        sha256,
+    })
+}
+
+fn parse_local_uri(rest: &str) -> Option<SourceUri> {
+    if rest.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(rest);
+    let escapes = path.has_root()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::Prefix(_)));
+    if escapes {
+        return None;
+    }
+    Some(SourceUri::Local { path })
+}
+
 pub(crate) fn locked_state_of(
     root: &Path,
     cfg: &kernel_ir::idl::config::ResolvedGlobalConfig,
@@ -31,14 +145,14 @@ pub(crate) fn locked_state_of(
     for (id, entry) in lock.presets {
         presets.insert(id.clone(), LockedPreset {
             id,
-            source: domain_plugin_registry::flow::discover::parse_locked_source_uri(&entry.source)?,
+            source: parse_locked_source_uri(&entry.source)?,
             sha256: decode_hex32(&entry.sha256)?,
         });
     }
     for (id, entry) in lock.plugins {
         plugins.insert(id.clone(), LockedPlugin {
             id,
-            source: domain_plugin_registry::flow::discover::parse_locked_source_uri(&entry.source)?,
+            source: parse_locked_source_uri(&entry.source)?,
             sha256: decode_hex32(&entry.sha256)?,
             commit_sha: entry.commit_sha,
             hooks: entry.hooks,
@@ -78,9 +192,10 @@ fn tool_def(name: &str, description: &str, properties: &[(&str, &str)]) -> Value
     })
 }
 
-/// Core tool definitions (ARCH §4.3) plus dynamic `cmd-*` tools registered
-/// in `.lasagna/plugins.idx`.
-pub fn list_tool_definitions(root: &Path) -> Vec<Value> {
+/// Core tool definitions (ARCH §4.3). The dynamic `cmd-*` index lookup is
+/// retired with the plugin-registry unwiring (codegendrop): only the
+/// statically linked tools answer.
+pub fn list_tool_definitions(_root: &Path) -> Vec<Value> {
     let mut tools = vec![
         tool_def("lasagna_check", "Run the L0-L6 gate and return structured diagnostics with the state footer", &[("scope", "string"), ("strict", "boolean"), ("base", "string"), ("affected", "boolean")]),
         tool_def("lasagna_ctx", "Pack workspace context with write locks and token budget counts", &[("domain", "string"), ("layer", "string"), ("tier", "string"), ("budget", "boolean")]),
@@ -89,24 +204,6 @@ pub fn list_tool_definitions(root: &Path) -> Vec<Value> {
         tool_def("lasagna_contract_diff", "Return semantic AST drift between refs with the consumer blast radius", &[("base", "string"), ("target", "string"), ("allow_contract_change", "boolean")]),
         tool_def("lasagna_contract_pin", "Update consumer pinned_abi_hash to the current contract ABI and check diamond parity", &[("contract", "string"), ("scope", "string"), ("all", "boolean"), ("reason", "string")]),
     ];
-    // Dynamic `cmd-*` tools come from the verified plugin index, read
-    // through domain-plugin-registry (schema + reserved-verb validated)
-    // instead of a raw read of `.lasagna/plugins.idx`.
-    let store = domain_plugin_registry::adapters::fs_registry::FsRegistryStore;
-    let registry_ports =
-        domain_plugin_registry::flow::discover::RegistryPorts::new(&store, None);
-    if let Ok(index) = domain_plugin_registry::flow::discover::load_verified_index(
-        &registry_ports,
-        &root.join(".lasagna/plugins.idx"),
-    ) {
-        for command in index.commands {
-            tools.push(json!({
-                "name": command.name,
-                "description": command.about,
-                "inputSchema": { "type": "object", "properties": {}, "required": [] },
-            }));
-        }
-    }
     tools
 }
 
@@ -117,8 +214,8 @@ pub fn dispatch_tool_call(root: &Path, tool: &str, args: &Value) -> Result<Value
         "lasagna_ctx" => super::workers::tool_ctx(root, args),
         "lasagna_promote" => super::promote::tool_promote(root, args),
         "lasagna_sweep" => super::workers::tool_sweep(root, args),
-        "lasagna_contract_diff" => super::workers::tool_contract_diff(root, args),
-        "lasagna_contract_pin" => super::workers::tool_contract_pin(root, args),
+        "lasagna_contract_diff" => super::contracts::tool_contract_diff(root, args),
+        "lasagna_contract_pin" => super::contracts::tool_contract_pin(root, args),
         other => Err((-32601, format!("unknown tool `{other}`"))),
     }
 }

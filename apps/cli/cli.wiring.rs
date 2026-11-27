@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
-use kernel_ir::idl::config::{ReportFormat, ResolvedGlobalConfig, UnitRootRule};
+use kernel_ir::idl::config::{ReportFormat, ResolvedGlobalConfig};
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::reports::ScreenPayload;
@@ -13,7 +13,7 @@ use kernel_ir::idl::telemetry::{
     CheckStateFooter, CheckOptions, Diagnostic, ExecutionScope, PaginationResolution, ScreenId,
 };
 use kernel_ir::idl::workspace::{
-    ContractId, ContractState, DomainId, LockfileManifest, LockedPlugin, LockedPreset,
+    ContractState, DomainId, LockfileManifest, LockedPlugin, LockedPreset,
     SourceUri, UnitId, UnitState, WorkspaceSnapshot,
 };
 use plugin_abi::idl::hooks::{
@@ -35,10 +35,6 @@ use domain_pipeline::adapters::fs_workspace::{
 use domain_pipeline::flow::run_check::PipelinePorts;
 use domain_pipeline::adapters::{SnapshotAssemblerPort, WorkspaceReaderPort};
 use domain_pipeline::flow::run_check::{execute_check_full, execute_check_full_with_modules};
-use domain_plugin_registry::adapters::fs_registry::{FsRegistryStore, OfflineBlockedFetcher};
-use domain_plugin_registry::flow::discover::{
-    doctor_locked_plugins, RegistryPorts,
-};
 use plugin_ctx_bpe::CtxBpePlugin;
 use plugin_lang_go::LangGoPlugin;
 use plugin_lang_python::LangPythonPlugin;
@@ -46,8 +42,6 @@ use plugin_lang_rust::LangRustPlugin;
 use plugin_lang_typescript::LangTypeScriptPlugin;
 use plugin_cmd_scaffolder::CmdScaffolderPlugin;
 use plugin_sync_harnesses::SyncHarnessesPlugin;
-use plugin_codegen_idl::CodegenIdlPlugin;
-use plugin_abi::idl::hooks::CodegenPlugin as _CodegenHook;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_rule_dag_purity::{RuleDagPurityCstPlugin, RuleDagPurityPlugin};
 use plugin_rule_topology::{RuleTopologyCstPlugin, RuleTopologyPlugin};
@@ -223,25 +217,6 @@ fn paginate_demote_report(
     report
 }
 
-/// Window a `PluginDoctorReport`'s health rows + faults (combined stream,
-/// screen order: rows first, then faults).
-fn paginate_plugin_doctor_report(
-    cfg: &ResolvedGlobalConfig,
-    format: &str,
-    is_file_sink: bool,
-    page: u32,
-    limit: Option<u32>,
-    mut report: kernel_ir::idl::reports::PluginDoctorReport,
-) -> kernel_ir::idl::reports::PluginDoctorReport {
-    let total = report.rows.len() + report.faults.len();
-    let window = report_page_window(cfg, format, is_file_sink, page, limit, total);
-    let rows = combined_window(report.rows.len(), 0, window.start, window.end);
-    let faults = combined_window(report.faults.len(), report.rows.len(), window.start, window.end);
-    report.rows = report.rows[rows].to_vec();
-    report.faults = report.faults[faults].to_vec();
-    report
-}
-
 /// Window a `ContractDiffReport`'s consumer blast rows and carry the window
 /// into its `page` state.
 fn paginate_contract_diff_report(
@@ -284,8 +259,6 @@ fn load_config(root: &Path) -> Result<ResolvedGlobalConfig, String> {
     domain_pipeline::adapters::fs_snapshot::enforce_yaml_strict(&raw, "lasagna.yaml")?;
     serde_yml::from_str(&raw).map_err(|err| format!("lasagna.yaml failed schema validation: {err}"))
 }
-
-
 
 /// L4/L5 delegate runner bound to repo policy: every spawned compiler /
 /// test delegate is scrubbed of `containment.isolation.env_scrub` globs
@@ -330,8 +303,118 @@ fn locked_state_of(
     }
     Ok((presets, plugins))
 }
+/// Immutable `SourceUri` grammar for lockfile pins, mirrored at the app
+/// root (codegendrop: the plugin-registry crate is unwired; the grammar
+/// is `github:org/repo[//subpath]#<40-hex>`, `git+https://host/path#<40-hex>`,
+/// `https://url#sha256:<64-hex>`, `local:relative/path`). Floating sources
+/// are rejected — pins are immutable revisions.
 fn source_uri_of(raw: &str) -> Result<SourceUri, String> {
-    domain_plugin_registry::flow::discover::parse_locked_source_uri(raw)
+    let floating = || format!("lockfile source `{raw}` is floating/unparsable");
+    if let Some(rest) = raw.strip_prefix("github:") {
+        parse_github_uri(rest).ok_or_else(floating)
+    } else if let Some(rest) = raw.strip_prefix("git+https://") {
+        parse_git_https_uri(rest).ok_or_else(floating)
+    } else if let Some(rest) = raw.strip_prefix("https://") {
+        parse_https_uri(rest).ok_or_else(floating)
+    } else if let Some(rest) = raw.strip_prefix("local:") {
+        parse_local_uri(rest).ok_or_else(floating)
+    } else {
+        Err(floating())
+    }
+}
+
+fn split_git_pin(spec: &str) -> Option<(&str, &str)> {
+    let idx = spec.find('#')?;
+    Some((&spec[..idx], &spec[idx + 1..]))
+}
+
+fn split_subpath(spec: &str) -> Option<(&str, Option<&str>)> {
+    match spec.find("//") {
+        Some(idx) => {
+            let subpath = &spec[idx + 2..];
+            if subpath.is_empty() { None } else { Some((&spec[..idx], Some(subpath))) }
+        }
+        None => Some((spec, None)),
+    }
+}
+
+fn decode_hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    fn nibble(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (idx, chunk) in bytes.chunks(2).enumerate() {
+        out[idx] = nibble(chunk[0])? << 4 | nibble(chunk[1])?;
+    }
+    Some(out)
+}
+
+fn parse_github_uri(rest: &str) -> Option<SourceUri> {
+    let (spec, pin) = split_git_pin(rest)?;
+    let commit_sha = decode_hex_bytes::<20>(pin)?;
+    let (org_repo, subpath) = split_subpath(spec)?;
+    let (org, repo) = org_repo.split_once('/')?;
+    if org.is_empty() || repo.is_empty() || repo.contains('/') {
+        return None;
+    }
+    Some(SourceUri::GitHub {
+        org: org.to_string(),
+        repo: repo.to_string(),
+        subpath: subpath.map(std::path::PathBuf::from),
+        commit_sha,
+    })
+}
+
+fn parse_git_https_uri(rest: &str) -> Option<SourceUri> {
+    let (spec, pin) = split_git_pin(rest)?;
+    let commit_sha = decode_hex_bytes::<20>(pin)?;
+    let (url_part, subpath) = split_subpath(spec)?;
+    if url_part.is_empty() {
+        return None;
+    }
+    Some(SourceUri::GitHttps {
+        url: format!("https://{url_part}"),
+        subpath: subpath.map(std::path::PathBuf::from),
+        commit_sha,
+    })
+}
+
+fn parse_https_uri(rest: &str) -> Option<SourceUri> {
+    let idx = rest.find('#')?;
+    let url_part = &rest[..idx];
+    let hex = rest[idx + 1..].strip_prefix("sha256:")?;
+    let sha256 = decode_hex_bytes::<32>(hex)?;
+    if url_part.is_empty() {
+        return None;
+    }
+    Some(SourceUri::Https {
+        url: format!("https://{url_part}"),
+        sha256,
+    })
+}
+
+fn parse_local_uri(rest: &str) -> Option<SourceUri> {
+    if rest.is_empty() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(rest);
+    let escapes = path.has_root()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::Prefix(_)));
+    if escapes {
+        return None;
+    }
+    Some(SourceUri::Local { path })
 }
 fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
     let mut out = [0u8; 32];
@@ -429,14 +512,9 @@ fn prepare_inner(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot
             .map_err(|err| PrepFault(EXIT_FAULT, format!("L0 scope fault: {}", err.message)))?
     };
     let reader = FsWorkspaceReader;
-    let mut l0_files = reader
+    let l0_files = reader
         .verify_l0_lockfiles(root)
         .map_err(|err| PrepFault(EXIT_FAULT, format!("L0 lockfile fault: {err:?}")))?;
-    // Lockfile-pin / plugin-index inspection lives in domain-plugin-registry
-    // (Agent 1's `verify_l0_registry_state` does not exist at this base, so
-    // the app invokes the registry's `reconcile_plugin_registry` flow,
-    // which validates the lockfile and the verified index).
-    l0_files.extend(verify_l0_registry(root, &cfg));
     let has_error = |diags: &[kernel_ir::idl::telemetry::Diagnostic]| {
         diags.iter().any(|d| d.severity == kernel_ir::idl::telemetry::Severity::Error)
     };
@@ -459,48 +537,6 @@ fn prepare_inner(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot
         persist_workspace_snapshot(root, &snap).map_err(|err| PrepFault(EXIT_FAULT, err))?;
     }
     Ok((cfg, snap, l0_fault))
-}
-
-/// L0 plugin-registry verification, invoked by the app: the lockfile and
-/// the verified plugin index are checked through domain-plugin-registry's
-/// `reconcile_plugin_registry` flow (lockfile readable, index schema and
-/// reserved-verb integrity, indexed commands routed to enabled plugins).
-/// A missing lockfile is already reported by the presence check above, so
-/// it is skipped here instead of double-reported.
-fn verify_l0_registry(root: &Path, cfg: &ResolvedGlobalConfig) -> Vec<Diagnostic> {
-    let lockfile_path = root.join(&cfg.plugins.lockfile);
-    if !lockfile_path.is_file() {
-        return Vec::new();
-    }
-    let store = FsRegistryStore;
-    let offline_fetcher = OfflineBlockedFetcher;
-    let ports = RegistryPorts::new(&store, Some(&offline_fetcher));
-    let index_path = root.join(&cfg.plugins.index_cache);
-    match domain_plugin_registry::flow::discover::reconcile_plugin_registry(
-        &ports,
-        &cfg.plugins,
-        &lockfile_path,
-        &index_path,
-    ) {
-        Ok(_) => Vec::new(),
-        Err(err) => vec![Diagnostic {
-            rule_id: "plugin-registry/l0-registry".to_string(),
-            severity: kernel_ir::idl::telemetry::Severity::Error,
-            domain: None,
-            file: cfg.plugins.lockfile.clone(),
-            span: None,
-            message: format!("plugin registry verification failed: {err:?}"),
-            agent_fix_hint: "re-pin the plugin sources and rebuild the index via `lasagna plugin doctor`"
-                .to_string(),
-            exit_code: 7,
-            pipeline_layer: kernel_ir::idl::telemetry::PipelineLayer::L0,
-            unit: None,
-            phase: None,
-            symbol: None,
-            snippet: None,
-            actions: Vec::new(),
-        }],
-    }
 }
 
 fn prep_die(err: PrepFault) -> ExitCode {
@@ -693,7 +729,6 @@ fn emit_state_footer(format: &str, output_path: Option<&str>, footer: Option<&ke
         }
     }
 }
-
 
 fn mounted_hooks<'a>(
     cfg: &ResolvedGlobalConfig,
@@ -901,13 +936,17 @@ pub fn run_ctx_command(
         contract_diff: None,
     };
     let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), None, Some(snap.clone()));
+    // `check` and `ctx` share the module cache: the same staged CST
+    // modules back both commands instead of `ctx` re-parsing from scratch
+    // (codegendrop: dead None-cache inconsistency removed).
+    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
     let baseline = match reader.load_baseline(root) {
         Ok(baseline) => baseline,
         Err(err) => return die(EXIT_USAGE, &format!("baseline read fault: {err:?}")),
     };
     let baseline_digest = *blake3::hash(&serde_json::to_vec(&baseline).unwrap_or_default()).as_bytes();
     let modules = match domain_pipeline::flow::stage_dispatch::collect_cst_modules(
-        &ports, &hooks, &snap, None, Some(baseline_digest),
+        &ports, &hooks, &snap, Some(&cache), Some(baseline_digest),
     ) {
         Ok((modules, _)) => modules,
         Err(err) => return die(EXIT_USAGE, &format!("module staging fault: {err:?}")),
@@ -1754,7 +1793,6 @@ pub fn run_demote_command(
     unit_id: &str,
     phase: &str,
     reason: &str,
-    restore: bool,
     soft: bool,
     cascade: bool,
     forced: bool,
@@ -1782,12 +1820,11 @@ pub fn run_demote_command(
     let signer = SshSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
+    // Soft phase demotion only (codegendrop: the destructive --restore
+    // code-wiping path is retired; lifecycle-sdd refuses restore-shaped
+    // modes with lifecycle-sdd/demote-noop).
     let opts = DemoteOpts {
-        mode: if restore {
-            DemoteMode::Restore
-        } else {
-            DemoteMode::Soft { cascade: cascade || !soft }
-        },
+        mode: DemoteMode::Soft { cascade: cascade || !soft },
         reason: reason.to_string(),
         forced,
     };
@@ -1943,8 +1980,6 @@ fn demote_signature_denied(
     demote_report(plan, vec![blocker], 2, soft, cascade, reason, started)
 }
 
-
-
 #[allow(clippy::too_many_arguments)]
 pub fn run_sweep_command(
     root: &Path, scope: ExecutionScope, restore: Option<&str>, force: bool, reason: Option<&str>,
@@ -2021,108 +2056,6 @@ fn scope_label(scope: &ExecutionScope) -> String {
     }
 }
 
-
-
-pub fn run_plugin_command(
-    root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
-    allow_out_of_scope: bool, page: u32, limit: Option<u32>,
-) -> ExitCode {
-    let (cfg, _snap) = match prepare(root) {
-        Ok(pair) => pair,
-        Err(err) => return prep_die(err),
-    };
-    let verb = args.first().map(String::as_str).unwrap_or("list");
-    let store = FsRegistryStore;
-    let offline_fetcher = OfflineBlockedFetcher;
-    let ports = RegistryPorts::new(&store, Some(&offline_fetcher));
-    let lockfile_path = root.join(&cfg.plugins.lockfile);
-    let download_dir = root.join(&cfg.plugins.remote.download_dir);
-    let lock = match domain_plugin_registry::flow::discover::read_lockfile_manifest(&ports, &lockfile_path) {
-        Ok(lock) => lock,
-        Err(err) => return die(EXIT_FAULT, &format!("lockfile read fault: {err:?}")),
-    };
-    match verb {
-        "list" | "doctor" => {
-            match doctor_locked_plugins(
-                &lockfile_path,
-                KERNEL_ABI_VERSION,
-                "pin plugin sources and re-run lasagna plugin doctor",
-                JsonlTelemetrySink::new_trace_id(),
-                &ports,
-            ) {
-                Ok(report) => {
-                    let format = format_str(&cfg, cli_format);
-                    let report = paginate_plugin_doctor_report(
-                        &cfg,
-                        &format,
-                        output_path.is_some(),
-                        page,
-                        limit,
-                        report,
-                    );
-                    let payload = ScreenPayload::PluginDoctor(&report);
-                    let rendered = match JsonlTelemetrySink::render_screen_output_with_taxa(
-                        &payload, "lasagna plugin", ScreenId::PluginListDoctor, &format, &[], builtin_rule_taxa()) {
-                        Ok(text) => text,
-                        Err(err) => return die(EXIT_FAULT, &format!("plugin render fault: {err:?}")),
-                    };
-                    let trace = JsonlTelemetrySink::new_trace_id();
-                    if let Some(code) = write_report(
-                        root,
-                        &cfg,
-                        cli_format,
-                        "plugin",
-                        "list",
-                        &hex_trace(trace),
-                        &rendered,
-                        output_path,
-                        allow_out_of_scope,
-                        output_path.is_some(),
-                        &[],
-                    ) {
-                        return die(code, "report sink rejected the output target");
-                    }
-                    ExitCode::from(report.exit_code)
-                }
-                Err(err) => die(EXIT_FAULT, &format!("plugin doctor fault: {err:?}")),
-            }
-        }
-        "add" | "update" | "remove" => die(
-            EXIT_FAULT,
-            "plugin add/update/remove require network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)",
-        ),
-        "fetch" => {
-            let uris = match domain_plugin_registry::flow::fetch::resolve_locked_fetch_uris(&lock) {
-                Ok(uris) => uris,
-                Err(err) => return die(EXIT_FAULT, &format!("lockfile uri fault: {err:?}")),
-            };
-            // The fetch command owns the only network window (Arch §7.3):
-            // it runs with the real HTTPS fetcher regardless of
-            // plugins.remote.enforce_offline_runtime (a runtime-only gate).
-            let https_fetcher =
-                domain_plugin_registry::adapters::fs_registry::HttpsFetcher::new(
-                    (cfg.plugins.remote.timeout_ms / 1000).max(1),
-                );
-            let fetch_ports = RegistryPorts::new(&store, Some(&https_fetcher));
-            match domain_plugin_registry::flow::fetch::fetch_locked_batch(
-                &lockfile_path,
-                &download_dir,
-                &uris,
-                &fetch_ports,
-            ) {
-                Ok(_) => {
-                    eprintln!("lasagna: plugin fetch completed; re-run lasagna plugin doctor");
-                    ExitCode::SUCCESS
-                }
-                Err(domain_plugin_registry::flow::discover::RegistryError::OfflineNetworkForbidden) => {
-                    die(EXIT_FAULT, "plugin fetch requires network egress; offline runtime refuses (plugins.remote.enforce_offline_runtime)")
-                }
-                Err(err) => die(EXIT_FAULT, &format!("plugin fetch fault: {err:?}")),
-            }
-        }
-        other => die(EXIT_USAGE, &format!("unknown plugin subcommand `{other}` (list|doctor|add|fetch|update|remove)")),
-    }
-}
 pub fn run_external_command(
     root: &Path,
     args: &[String],
@@ -2132,11 +2065,6 @@ pub fn run_external_command(
     let Some(verb) = args.first() else {
         return die(EXIT_USAGE, "external command requires a verb");
     };
-    // `lasagna x <command> <args>`: dynamic plugin-command routing through
-    // domain-plugin-registry (ARCH §4.2).
-    if verb == "x" {
-        return run_plugin_external_command(root, args, scope, output_path);
-    }
     let (cfg, _snap) = match prepare(root) {
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
@@ -2146,7 +2074,7 @@ pub fn run_external_command(
         .into_iter()
         .find(|spec| spec.name == *verb)
     else {
-        return die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna plugin list`"));
+        return die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna --help`"));
     };
     if output_path.is_some() && !spec.supports_report {
         return die(
@@ -2161,95 +2089,6 @@ pub fn run_external_command(
         );
     }
     dispatch_builtin_command(&spec, root, args, &scope, output_path)
-}
-/// `lasagna x <command> <args>` (ARCH §4.2): resolve `<command>` through
-/// domain-plugin-registry's verified index (`load_verified_index` /
-/// `route_external_command`, after `reconcile_plugin_registry` proves the
-/// lockfile/index agree) and dispatch it. The first argument after `x` is
-/// the registered command name (falling back to a plugin id that owns
-/// exactly that command); only command plugins linked into this binary
-/// can execute — the external stdio runtime was dropped (Option B) — so a
-/// command owned by a non-builtin plugin is refused honestly instead of
-/// silently falling through to the scaffolder.
-fn run_plugin_external_command(
-    root: &Path,
-    args: &[String],
-    scope: ExecutionScope,
-    output_path: Option<&str>,
-) -> ExitCode {
-    let Some(command) = args.get(1) else {
-        return die(EXIT_USAGE, "usage: lasagna x <command> <args> (ARCH §4.2)");
-    };
-    let (cfg, _snap) = match prepare(root) {
-        Ok(pair) => pair,
-        Err(err) => return prep_die(err),
-    };
-    let store = FsRegistryStore;
-    let offline_fetcher = OfflineBlockedFetcher;
-    let ports = RegistryPorts::new(&store, Some(&offline_fetcher));
-    let index_path = root.join(&cfg.plugins.index_cache);
-    let lockfile_path = root.join(&cfg.plugins.lockfile);
-    if let Err(err) = domain_plugin_registry::flow::discover::reconcile_plugin_registry(
-        &ports,
-        &cfg.plugins,
-        &lockfile_path,
-        &index_path,
-    ) {
-        return die(EXIT_FAULT, &format!("plugin registry verification failed: {err:?}"));
-    }
-    let index = match domain_plugin_registry::flow::discover::load_verified_index(&ports, &index_path) {
-        Ok(index) => index,
-        Err(err) => return die(EXIT_FAULT, &format!("plugin index read fault: {err:?}")),
-    };
-    // The verified index is authoritative; the builtin specs linked into
-    // this binary are the fallback — the index is empty until a plugin is
-    // installed, but the builtin scaffolder must still route by its command
-    // name (`scaffold`) or its plugin id (`cmd-scaffolder`).
-    let Some(spec) = domain_plugin_registry::flow::discover::route_external_command(&index, command)
-        .or_else(|| index.commands.iter().find(|spec| spec.plugin_id == *command))
-        .map(|indexed| plugin_abi::idl::hooks::CommandSpec {
-            name: indexed.name.clone(),
-            about: indexed.about.clone(),
-            plugin_id: indexed.plugin_id.clone(),
-            supports_report: indexed.supports_report,
-            supports_scope: indexed.supports_scope,
-        })
-        .or_else(|| {
-            builtin_command_specs()
-                .into_iter()
-                .find(|spec| spec.name == *command || spec.plugin_id == *command)
-        })
-    else {
-        return die(
-            EXIT_USAGE,
-            &format!("unknown plugin command `{command}`; run `lasagna plugin list`"),
-        );
-    };
-    if output_path.is_some() && !spec.supports_report {
-        return die(
-            EXIT_USAGE,
-            &format!("command `{command}` does not opt into --output (supports_report: false)"),
-        );
-    }
-    if !matches!(scope, ExecutionScope::Global) && !spec.supports_scope {
-        return die(
-            EXIT_USAGE,
-            &format!("command `{command}` does not opt into --scope (supports_scope: false)"),
-        );
-    }
-    // Only the builtin command plugin linked into this binary can run.
-    if spec.plugin_id != CmdScaffolderPlugin.spec().plugin_id {
-        return die(
-            EXIT_FAULT,
-            &format!(
-                "plugin command `{command}` is owned by non-builtin plugin `{}`; no external plugin runtime is linked (Option B)",
-                spec.plugin_id
-            ),
-        );
-    }
-    // The scaffolder dispatches on argv[0] (init/domain/contract/preset),
-    // so it receives the arguments after `x <command>`.
-    dispatch_builtin_command(&CmdScaffolderPlugin.spec(), root, &args[2..], &scope, output_path)
 }
 
 fn builtin_command_specs() -> Vec<plugin_abi::idl::hooks::CommandSpec> {
@@ -2371,25 +2210,148 @@ fn run_scaffolder_command(
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
+    run_scaffolder_with_snapshot(root, argv, &cfg, &snap, output_path, allow_out_of_scope, pagination)
+}
+
+fn run_scaffolder_with_snapshot(
+    root: &Path,
+    argv: &[String],
+    cfg: &ResolvedGlobalConfig,
+    snap: &WorkspaceSnapshot,
+    output_path: Option<&str>,
+    allow_out_of_scope: bool,
+    pagination: Option<SinkPagination>,
+) -> ExitCode {
     let sink = CliReportSink {
         root,
-        cfg: &cfg,
+        cfg,
         command: "scaffold",
         output_path,
         allow_out_of_scope,
         pagination,
     };
-    let exit = CommandPlugin::run(&CmdScaffolderPlugin, argv, Some(&snap), None, Some(&sink));
+    let exit = CommandPlugin::run(&CmdScaffolderPlugin, argv, Some(snap), None, Some(&sink));
     ExitCode::from(exit.0)
 }
+
+/// Bootstrap `lasagna init` on a repo with no prior `lasagna.yaml`
+/// (ARCH §8.7): `prepare` cannot load a control plane that does not exist
+/// yet, so the scaffolder's default control plane template is parsed into
+/// the resolved config, a synthesized snapshot (`repo_root = root`) is
+/// assembled around it, and the scaffolder's 2PC batch carries the
+/// `lasagna.yaml` / `lasagna.lock` / day-1 baseline synthesis (codegendrop
+/// Agent 4 pairs with the scaffolder side). The returned snapshot hands
+/// the post-commit verification check a freshly loadable control plane.
+#[allow(clippy::too_many_arguments)]
+fn bootstrap_init(
+    root: &Path,
+    argv: &[String],
+    output_path: Option<&str>,
+    allow_out_of_scope: bool,
+) -> ExitCode {
+    let cfg = match plugin_cmd_scaffolder::default_control_plane() {
+        Ok(cfg) => cfg,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let (presets, plugins) = match locked_state_of(root, &cfg) {
+        Ok(pair) => pair,
+        Err(err) => return die(EXIT_USAGE, &err),
+    };
+    let mut snap = match domain_pipeline::adapters::fs_snapshot::FsSnapshotAssembler
+        .assemble_snapshot(root, &cfg, &presets, &plugins)
+    {
+        Ok(snap) => snap,
+        Err(err) => return die(EXIT_USAGE, &format!("snapshot assembly fault: {err:?}")),
+    };
+    if let Err(err) = resolve_lifecycle_schema(&mut snap) {
+        return die(EXIT_LIFECYCLE, &err);
+    }
+    run_scaffolder_with_snapshot(root, argv, &cfg, &snap, output_path, allow_out_of_scope, None)
+}
+/// Does the repo have a resolvable git HEAD (a commit whose tree the L0
+/// scope verification can diff against)? `.git/HEAD` either points at a
+/// ref with a stamped commit or carries a detached sha.
+fn has_git_head(root: &Path) -> bool {
+    let head = fs::read_to_string(root.join(".git").join("HEAD")).unwrap_or_default();
+    let head = head.trim();
+    if head.len() == 40 && head.chars().all(|c| c.is_ascii_hexdigit()) {
+        return true;
+    }
+    let Some(branch) = head.strip_prefix("ref: refs/heads/") else {
+        return false;
+    };
+    let branch = branch.trim();
+    if root.join(".git").join("refs").join("heads").join(branch).is_file() {
+        return true;
+    }
+    fs::read_to_string(root.join(".git").join("packed-refs"))
+        .map(|packed| {
+            packed
+                .lines()
+                .any(|line| line.ends_with(&format!("refs/heads/{branch}")) && !line.starts_with('#'))
+        })
+        .unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_init_command(
-    root: &Path, args: &[String], _yes: bool, _is_tty: bool, _cli_format: Option<&str>,
+    root: &Path, args: &[String], _yes: bool, _is_tty: bool, cli_format: Option<&str>,
     output_path: Option<&str>, allow_out_of_scope: bool,
 ) -> ExitCode {
     let mut argv = vec!["init".to_string()];
     argv.extend_from_slice(args);
-    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None)
+    // Bootstrap path: no prior `lasagna.yaml` means the scaffolder
+    // synthesizes the control plane itself, and a verification `check`
+    // runs post-commit against the freshly written plane (ARCH §8.7
+    // step 7). On an already-initialized repo the plain scaffolder flow
+    // runs unchanged (no verification re-run: a re-stamped lockfile is
+    // a working-tree mutation the L0 gate would rightly fault).
+    if root.join("lasagna.yaml").is_file() {
+        return run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None);
+    }
+    let exit = bootstrap_init(root, &argv, output_path, allow_out_of_scope);
+    if exit != ExitCode::SUCCESS {
+        return exit;
+    }
+    // The verification gate needs a git HEAD to diff the worktree against
+    // (L0); on a zero-commit repository it degrades to a note instead of a
+    // spurious internal fault.
+    if !has_git_head(root) {
+        eprintln!("lasagna: verification check skipped (no git HEAD yet); commit the bootstrap, then run `lasagna check`");
+        return exit;
+    }
+    let check = run_check_command(
+        root,
+        ExecutionScope::Global,
+        true,
+        false,
+        None,
+        false,
+        false,
+        None,
+        false,
+        false,
+        true,
+        1,
+        cli_format,
+        output_path,
+        allow_out_of_scope,
+        1,
+        None,
+        false,
+    );
+    // A freshly synthesized control plane is a working-tree mutation until
+    // the bootstrap is git-stamped — L0 rightly faults it (Exit 6). The
+    // scaffolder may not write git (that is containment's ledgered job),
+    // so the bootstrap reports the stamp step instead of failing the
+    // already-committed 2PC init. Any other verdict propagates.
+    if check == ExitCode::from(6u8) {
+        eprintln!(
+            "lasagna: bootstrap control plane written but not yet git-stamped; commit it, then re-run `lasagna check`"
+        );
+        return exit;
+    }
+    check
 }
 pub fn run_scaffold_command(
     root: &Path, args: &[String], _cli_format: Option<&str>, output_path: Option<&str>,
@@ -2439,58 +2401,6 @@ pub fn run_contract_command(
     };
     let verb = args.first().map(String::as_str).unwrap_or("diff");
     match verb {
-        "codegen" => {
-            let Some(id) = args.get(1) else {
-                return die(EXIT_USAGE, "codegen requires a contract id (`lasagna contract codegen <id> [--strict]`)");
-            };
-            let strict = args.iter().any(|arg| arg == "--strict");
-            let unit_dir = format!("contracts/{id}");
-            let idl_dir = root.join(&unit_dir).join("idl");
-            let Some(idl_path) = std::fs::read_dir(&idl_dir)
-                .ok()
-                .and_then(|entries| {
-                    entries
-                        .flatten()
-                        .map(|entry| entry.path())
-                        .find(|path| {
-                            path.extension()
-                                .and_then(|ext| ext.to_str())
-                                .is_some_and(|ext| matches!(ext, "proto" | "yaml" | "yml" | "json"))
-                        })
-                })
-            else {
-                return die(EXIT_USAGE, &format!("no supported IDL found under {}", idl_dir.display()));
-            };
-            let out_dir = root.join(".lasagna").join("tmp").join("codegen").join(id);
-            let report = match CodegenIdlPlugin.compile_idl(&idl_path, &out_dir, strict) {
-                Ok(report) => report,
-                Err(err) => return die(EXIT_FAULT, &format!("codegen fault: {} ({})", err.message, err.code)),
-            };
-            let format = format_str(&cfg, cli_format);
-            let payload = ScreenPayload::Codegen(&report);
-            let rendered = match JsonlTelemetrySink::render_screen_output(
-                &payload, "lasagna contract", ScreenId::ContractCodegenReport, &format, &[]) {
-                Ok(text) => text,
-                Err(err) => return die(EXIT_FAULT, &format!("codegen render fault: {err:?}")),
-            };
-            let trace = JsonlTelemetrySink::new_trace_id();
-            if let Some(code) = write_report(
-                root,
-                &cfg,
-                cli_format,
-                "contract",
-                "codegen",
-                &hex_trace(trace),
-                &rendered,
-                output_path,
-                allow_out_of_scope,
-                output_path.is_some(),
-                &[],
-            ) {
-                return die(code, "report sink rejected the output target");
-            }
-            ExitCode::from(report.exit_code)
-        }
         "diff" => {
             // Flags are stripped before positional assignment: otherwise
             // `contract diff --allow-contract-change` parses the flag
@@ -2547,7 +2457,7 @@ pub fn run_contract_command(
             argv.extend_from_slice(args);
             run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None)
         }
-        other => die(EXIT_USAGE, &format!("unknown contract subcommand `{other}` (diff|codegen|add|extract|pin)")),
+        other => die(EXIT_USAGE, &format!("unknown contract subcommand `{other}` (diff|add|extract|pin)")),
     }
 }
 pub fn run_mcp_command(stdio: bool, sse: Option<&str>) -> ExitCode {

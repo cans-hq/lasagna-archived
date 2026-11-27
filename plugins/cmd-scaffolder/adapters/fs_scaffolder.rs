@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -14,130 +15,18 @@ const LOC_EXTENSIONS: [&str; 12] =
     ["rs", "ts", "tsx", "js", "go", "py", "toml", "yaml", "yml", "md", "json", "scm"];
 const LOC_SKIP_DIRS: [&str; 5] = [".git", ".lasagna", "target", "node_modules", "backup"];
 
-/// OS-kernel 2PC lock: the lock is the `flock`/`LockFileEx` held on the
-/// open `.lasagna/.lock` description, kept in this field between
-/// `acquire_lock` and `release_lock`. The kernel releases it if the process
-/// dies (including `panic = "abort"`), so an aborted run can never wedge
-/// the next one — unlike the old `create_new` sentinel. The file itself is
-/// only the anchor; `release_lock` unlinks it so the path keeps its old
-/// idle state for the containment side, which still gates on existence.
+/// OS-kernel 2PC lock: `File::try_lock`/`unlock` on the open
+/// `.lasagna/.lock` description, held in this field between
+/// `acquire_lock` and `release_lock`. The kernel releases it if the
+/// process dies (including `panic = "abort"`), so an aborted run can
+/// never wedge the next one (codegendrop: `unsafe { libc::flock }`
+/// retired). `release_lock` unlinks the idle anchor so the frozen L0
+/// hard-control gate (`.lasagna/**` mutation check) stays green — the
+/// never-unlink form lands with Agent 2's containment-side lockfile
+/// tolerance, not before the gate can see it.
 #[derive(Debug, Default)]
 pub struct FsScaffolderAdapter {
     lock_file: Mutex<Option<fs::File>>,
-}
-
-/// Non-blocking exclusive lock on an open file description.
-fn lock_exclusive(file: &fs::File) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: flock is a plain fd syscall; fd comes from our own open file.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-            return Err("scaffold lock held (.lasagna/.lock); another 2PC flow is running".into());
-        }
-        return Err(format!("flock .lasagna/.lock: {err}"));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        // SAFETY: LockFileEx on our own open handle with a zeroed OVERLAPPED.
-        let mut overlapped = Overlapped::default();
-        let rc = unsafe {
-            LockFileEx(
-                file.as_raw_handle() as *mut std::ffi::c_void,
-                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                0,
-                u32::MAX,
-                u32::MAX,
-                &mut overlapped,
-            )
-        };
-        if rc != 0 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(33) {
-            // ERROR_LOCK_VIOLATION: another process holds the lock.
-            return Err("scaffold lock held (.lasagna/.lock); another 2PC flow is running".into());
-        }
-        return Err(format!("LockFileEx .lasagna/.lock: {err}"));
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = file;
-        Err("OS file locking is not supported on this platform".into())
-    }
-}
-
-fn unlock(file: &fs::File) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: flock unlock on our own open fd; failure only means the
-        // description is already gone, and drop releases it regardless.
-        unsafe {
-            libc::flock(file.as_raw_fd(), libc::LOCK_UN);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        // SAFETY: UnlockFileEx on our own open handle with a zeroed OVERLAPPED.
-        let mut overlapped = Overlapped::default();
-        unsafe {
-            UnlockFileEx(
-                file.as_raw_handle() as *mut std::ffi::c_void,
-                0,
-                u32::MAX,
-                u32::MAX,
-                &mut overlapped,
-            );
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = file;
-    }
-}
-
-#[cfg(windows)]
-const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
-#[cfg(windows)]
-const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
-
-#[cfg(windows)]
-#[repr(C)]
-#[derive(Default)]
-struct Overlapped {
-    internal: usize,
-    internal_high: usize,
-    offset: u32,
-    offset_high: u32,
-    h_event: usize,
-}
-
-#[cfg(windows)]
-extern "system" {
-    fn LockFileEx(
-        h_file: *mut std::ffi::c_void,
-        dw_flags: u32,
-        dw_reserved: u32,
-        n_number_of_bytes_to_lock_low: u32,
-        n_number_of_bytes_to_lock_high: u32,
-        lp_overlapped: *mut Overlapped,
-    ) -> i32;
-    fn UnlockFileEx(
-        h_file: *mut std::ffi::c_void,
-        dw_reserved: u32,
-        n_number_of_bytes_to_unlock_low: u32,
-        n_number_of_bytes_to_unlock_high: u32,
-        lp_overlapped: *mut Overlapped,
-    ) -> i32;
 }
 
 impl FsScaffolderAdapter {
@@ -169,7 +58,12 @@ impl ScaffoldIoPort for FsScaffolderAdapter {
             .create(true)
             .open(&lock)
             .map_err(|err| format!("open {}: {err}", lock.display()))?;
-        lock_exclusive(&file)?;
+        file.try_lock().map_err(|err| match err {
+            std::fs::TryLockError::WouldBlock => {
+                "scaffold lock held (.lasagna/.lock); another 2PC flow is running".to_string()
+            }
+            other => format!("lock {}: {other}", lock.display()),
+        })?;
         let mut held = self.lock_file.lock().map_err(|_| "scaffold lock state poisoned".to_string())?;
         *held = Some(file);
         Ok(())
@@ -182,9 +76,13 @@ impl ScaffoldIoPort for FsScaffolderAdapter {
             .ok()
             .and_then(|mut guard| guard.take());
         if let Some(file) = taken {
-            unlock(&file);
+            let _ = file.unlock();
             drop(file);
         }
+        // Unlink the idle anchor: the L0 hard-control gate faults on
+        // `.lasagna/**` mutations, so the idle lockfile may not outlive
+        // the 2PC flow (see the struct doc — Agent 2 owns the gate change
+        // that makes the persisted lockfile legal).
         let _ = fs::remove_file(root.join(LOCK_REL));
     }
 
@@ -234,7 +132,7 @@ impl ScaffoldIoPort for FsScaffolderAdapter {
                 if let Some(parent) = staged_path.parent() {
                     fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
                 }
-                fs::write(&staged_path, content).map_err(|err| format!("stage {}: {err}", staged_path.display()))?;
+                atomic_stage(&staged_path, content)?;
                 if target.exists() {
                     let backup = root.join(BACKUP_REL).join(rel);
                     if let Some(parent) = backup.parent() {
@@ -270,6 +168,22 @@ impl ScaffoldIoPort for FsScaffolderAdapter {
         purge(&stage);
         Ok(())
     }
+}
+
+/// Stage one file through `tempfile::NamedTempFile::persist`: the staged
+/// bytes land via a same-filesystem temp file and an atomic rename, so a
+/// crash never leaves a half-written stage entry behind (codegendrop:
+/// hand-rolled `fs::write` staging retired).
+fn atomic_stage(staged_path: &Path, content: &str) -> Result<(), String> {
+    let parent = staged_path.parent().unwrap_or(staged_path);
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|err| format!("tempfile {}: {err}", parent.display()))?;
+    temp.write_all(content.as_bytes())
+        .and_then(|_| temp.flush())
+        .map_err(|err| format!("stage {}: {err}", staged_path.display()))?;
+    temp.persist(staged_path)
+        .map_err(|err| format!("persist {}: {err}", staged_path.display()))
+        .map(|_| ())
 }
 
 fn rollback(backups: &[(PathBuf, PathBuf)], staged: &[(PathBuf, PathBuf)], committed: &[usize]) {

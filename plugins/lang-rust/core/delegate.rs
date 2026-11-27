@@ -111,25 +111,50 @@ fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
 
+/// Is `rule_id` scheduled by the target phase's `PhaseSpec.rules` in the
+/// workspace lifecycle schema? The schema (merged with the yaml
+/// `phase_overrides` by `LifecyclePlugin::describe`) is the only rule
+/// activation authority — never a hardcoded rank threshold.
+fn phase_schedules(input: &SemanticEvalInput<'_>, rule_id: &str) -> bool {
+    input
+        .lifecycle_schema
+        .phases
+        .iter()
+        .find(|spec| spec.id == input.target_phase)
+        .is_some_and(|spec| {
+            spec.rules
+                .iter()
+                .any(|configured| configured.rule_id.0 == rule_id)
+        })
+}
+
+/// The unit's parsed `Cargo.toml` (name + manifest), parsed once per
+/// `eval_rust_semantics` and shared by every manifest gate below
+/// (codegendrop: no triple re-parse per gate).
+fn cargo_manifest_of(input: &SemanticEvalInput<'_>) -> Option<(String, cargo_toml::Manifest)> {
+    input
+        .package_manifests
+        .iter()
+        .find(|(name, _)| name.ends_with("Cargo.toml"))
+        .and_then(|(name, text)| {
+            cargo_toml::Manifest::from_str(text)
+                .ok()
+                .map(|manifest| (name.clone(), manifest))
+        })
+}
+
 fn unused_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
+    cargo: Option<&(String, cargo_toml::Manifest)>,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
+    if !phase_schedules(input, "rule-dag-purity/zero-unused-deps") {
         return Vec::new();
     }
     // Manifest parity with lang-go: declared [dependencies] cross-checked
     // against the unit's real import roots, not only compiler noise.
-    let Some((manifest_name, text)) = input
-        .package_manifests
-        .iter()
-        .find(|(n, _)| n.ends_with("Cargo.toml"))
-    else {
-        return Vec::new();
-    };
-    let Ok(manifest) = cargo_toml::Manifest::from_str(text) else {
+    let Some((manifest_name, manifest)) = cargo else {
         return Vec::new();
     };
     let mut declared: Vec<String> = manifest
@@ -188,63 +213,58 @@ fn unpinned_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
+    cargo: Option<&(String, cargo_toml::Manifest)>,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
+    if !phase_schedules(input, "rule-dag-purity/require-pinned-dependencies") {
         return Vec::new();
     }
+    let Some((name, manifest)) = cargo else {
+        return Vec::new();
+    };
     let mut diags = Vec::new();
-    for (name, text) in input.package_manifests {
-        if !name.ends_with("Cargo.toml") {
-            continue;
-        }
-        let Ok(manifest) = cargo_toml::Manifest::from_str(text) else {
-            continue;
-        };
-        let sections = [
-            ("dependencies", &manifest.dependencies),
-            ("dev-dependencies", &manifest.dev_dependencies),
-            ("build-dependencies", &manifest.build_dependencies),
-        ];
-        for (section, deps) in sections {
-            for (crate_name, dep) in deps {
-                let version = match dep {
-                    cargo_toml::Dependency::Simple(req) => req.to_string(),
-                    cargo_toml::Dependency::Detailed(spec) => match &spec.version {
-                        Some(req) => req.to_string(),
-                        None => {
-                            if spec.path.is_some() {
-                                continue;
-                            }
-                            String::new()
+    let sections = [
+        ("dependencies", &manifest.dependencies),
+        ("dev-dependencies", &manifest.dev_dependencies),
+        ("build-dependencies", &manifest.build_dependencies),
+    ];
+    for (section, deps) in sections {
+        for (crate_name, dep) in deps {
+            let version = match dep {
+                cargo_toml::Dependency::Simple(req) => req.to_string(),
+                cargo_toml::Dependency::Detailed(spec) => match &spec.version {
+                    Some(req) => req.to_string(),
+                    None => {
+                        if spec.path.is_some() {
+                            continue;
                         }
-                    },
-                    cargo_toml::Dependency::Inherited(_) => continue,
-                };
-                // A bare SemVer requirement ("1.5.5") is an implicit caret
-                // range (^1.5.5), not an exact pin: only an explicit `=`
-                // prefix pins the exact version.
-                let floating = version.is_empty()
-                    || version == "*"
-                    || version == "latest"
-                    || !version.starts_with('=');
-                if !floating {
-                    continue;
-                }
-                diags.push(semantic_diag(
-                    "rule-dag-purity/require-pinned-dependencies",
-                    Severity::Error,
-                    1,
-                    unit,
-                    phase,
-                    &unit.root_dir.join(name),
-                    None,
-                    format!(
-                        "UNPINNED_DEPENDENCY_ERROR: `{crate_name}` pinned as `{version}` in [{section}]"
-                    ),
-                    "pin the exact version (=x.y.z) or a content-addressed ref",
-                ));
+                        String::new()
+                    }
+                },
+                cargo_toml::Dependency::Inherited(_) => continue,
+            };
+            // Standard Cargo SemVer requirements ("1.10.0", "^1.10",
+            // "=1.10.0") pin as soon as a `Cargo.lock` commits the exact
+            // resolution — the lockfile is the pin. Only a manifest with
+            // no version at all or a truly floating (`*`/latest) request
+            // stays unpinned (codegendrop: the `=`-only requirement is
+            // retired).
+            let floating = version.is_empty() || version == "*" || version == "latest";
+            if !floating {
+                continue;
             }
+            diags.push(semantic_diag(
+                "rule-dag-purity/require-pinned-dependencies",
+                Severity::Error,
+                1,
+                unit,
+                phase,
+                &unit.root_dir.join(name),
+                None,
+                format!(
+                    "UNPINNED_DEPENDENCY_ERROR: `{crate_name}` pinned as `{version}` in [{section}]"
+                ),
+                "state a SemVer requirement; the committed Cargo.lock pins the exact resolution",
+            ));
         }
     }
     diags
@@ -254,15 +274,12 @@ fn stale_feature_flag_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
     phase: &PhaseId,
-    rank: u32,
+    cargo: Option<&(String, cargo_toml::Manifest)>,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
+    if !phase_schedules(input, "rule-dag-purity/no-stale-feature-flags") {
         return Vec::new();
     }
-    let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n.ends_with("Cargo.toml")) else {
-        return Vec::new();
-    };
-    let Ok(manifest) = cargo_toml::Manifest::from_str(text) else {
+    let Some((_, manifest)) = cargo else {
         return Vec::new();
     };
     let declared: Vec<String> = manifest.features.keys().cloned().collect();
@@ -387,9 +404,10 @@ pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    diags.extend(unused_dependency_gate(input, unit, phase, rank));
-    diags.extend(unpinned_dependency_gate(input, unit, phase, rank));
-    diags.extend(stale_feature_flag_gate(input, unit, phase, rank));
+    let cargo = cargo_manifest_of(input);
+    diags.extend(unused_dependency_gate(input, unit, phase, cargo.as_ref()));
+    diags.extend(unpinned_dependency_gate(input, unit, phase, cargo.as_ref()));
+    diags.extend(stale_feature_flag_gate(input, unit, phase, cargo.as_ref()));
 
     for diag in input.compiler_diagnostics {
         let stub_shaped = diag.message.contains("todo")

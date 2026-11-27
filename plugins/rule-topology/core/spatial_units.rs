@@ -116,89 +116,66 @@ impl UnitCtx {
 pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
     let topo = topology_of(cfg);
     let defaults = topo.and_then(|t| t.get("defaults"));
+    let ranks = super::typed::phase_ranks(cfg);
     let mut by_root_len: BTreeMap<usize, Vec<UnitCtx>> = BTreeMap::new();
-    let Some(units) = cfg.get("units").and_then(Value::as_object) else { return Vec::new() };
-    for (_uid, u) in units {
-        let Some(root) = u.get("root_dir").and_then(Value::as_str) else { continue };
-        let root = root.replace('\\', "/").trim_start_matches("./").to_string();
+    let Some(snap) = super::typed::typed_snapshot(cfg) else { return Vec::new(); };
+    for (_uid, us) in &snap.units {
+        let root = us
+            .root_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
         if root.is_empty() {
             continue;
         }
-        let manifest = u.get("manifest");
-        let id = UnitId(
-            manifest
-                .and_then(|m| m.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        );
+        let manifest = &us.manifest;
         let kind = manifest
-            .and_then(|m| m.get("kind"))
-            .and_then(Value::as_str)
-            .map(|k| k.to_string());
-        let manifest_layout = layout_spec(manifest.and_then(|m| m.get("layout")));
+            .kind
+            .map(|k| unit_kind_str(k).to_string());
+        let manifest_layout = manifest.layout.as_ref().map(typed_layout);
         let allowed_layers = manifest
-            .and_then(|m| m.get("allowed_layers"))
-            .map(|v| str_list(Some(v)))
+            .allowed_layers
+            .as_ref()
+            .map(|layers| layers.iter().map(|l| layer_str(*l).to_string()).collect::<Vec<_>>())
             .filter(|v| !v.is_empty());
-        let contract_mode = manifest
-            .and_then(|m| m.get("contract_mode"))
-            .and_then(Value::as_str)
-            .map(|c| c.to_string());
-        let phase_rank = manifest
-            .and_then(|m| m.get("phase"))
-            .and_then(Value::as_str)
-            .and_then(|phase| kernel_ir::idl::lifecycle::schema_phase_rank(cfg, phase))
-            .map(u32::from)
-            .unwrap_or(0);
-        let mut layers = BTreeMap::new();
-        if let Some(map) = u.get("layers").and_then(Value::as_object) {
-            for (layer, files) in map {
-                let file_list = files
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(|f| f.replace('\\', "/").trim_start_matches("./").to_string())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                layers.insert(layer.clone(), file_list);
+        let contract_mode = Some(
+            match manifest.contract_mode {
+                kernel_ir::idl::workspace::ContractMode::Owned => "owned",
+                kernel_ir::idl::workspace::ContractMode::Consumer => "consumer",
             }
+            .to_string(),
+        );
+        let phase_rank = u32::from(ranks.get(&manifest.phase.0).copied().unwrap_or(0));
+        let mut layers = BTreeMap::new();
+        for (layer, files) in &us.layers {
+            let file_list = files
+                .iter()
+                .map(|f| f.to_string_lossy().replace('\\', "/").trim_start_matches("./").to_string())
+                .collect::<Vec<_>>();
+            layers.insert(layer_str(*layer).to_string(), file_list);
         }
-        let root_files = u
-            .get("root_files")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(|f| f.replace('\\', "/").trim_start_matches("./").to_string())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let phantom_claims = [
-            "owns_tables",
-            "owns_events",
-            "owns_routes",
-            "owns_env",
-            "owns_cache_prefixes",
-            "subscribes_events",
-        ]
+        let root_files = us
+            .root_files
             .iter()
-            .flat_map(|field| {
-                manifest
-                    .and_then(|m| m.get(*field))
-                    .and_then(Value::as_array)
-                    .map(|claims| {
-                        claims
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(|claim| ((*field).to_string(), claim.to_string()))
-                            .collect::<Vec<(String, String)>>()
-                    })
-                    .unwrap_or_default()
-            })
-            .collect();
+            .map(|f| f.to_string_lossy().replace('\\', "/").trim_start_matches("./").to_string())
+            .collect::<Vec<_>>();
+        let phantom_claims = [
+            ("owns_tables", &manifest.owns_tables),
+            ("owns_events", &manifest.owns_events),
+            ("owns_routes", &manifest.owns_routes),
+            ("owns_env", &manifest.owns_env),
+            ("owns_cache_prefixes", &manifest.owns_cache_prefixes),
+            ("subscribes_events", &manifest.subscribes_events),
+        ]
+        .into_iter()
+        .flat_map(|(field, claims)| {
+            claims
+                .iter()
+                .map(|claim| (field.to_string(), claim.clone()))
+                .collect::<Vec<(String, String)>>()
+        })
+        .collect();
         let kind_defaults = kind
             .as_deref()
             .and_then(|k| defaults.and_then(|d| d.get(k)));
@@ -212,18 +189,15 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
             .and_then(|d| d.get("enforce_flat_pattern"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let layer_caps = manifest.and_then(|m| m.get("layer_caps")).map(|caps| LayerCaps {
-            max_loc_per_unit: u32_of(caps.get("max_loc_per_unit")),
-            max_files_per_layer: caps
-                .get("max_files_per_layer")
-                .and_then(Value::as_u64)
-                .and_then(|n| u16::try_from(n).ok()),
+        let layer_caps = manifest.layer_caps.as_ref().map(|caps| LayerCaps {
+            max_loc_per_unit: caps.max_loc_per_unit,
+            max_files_per_layer: caps.max_files_per_layer,
         });
         by_root_len
             .entry(root.len())
             .or_default()
             .push(UnitCtx {
-                id,
+                id: kernel_ir::idl::workspace::UnitId(manifest.id.0.clone()),
                 root,
                 kind,
                 manifest_layout,
@@ -245,6 +219,64 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
         out.extend(group);
     }
     out
+}
+
+fn unit_kind_str(kind: kernel_ir::idl::workspace::UnitKind) -> &'static str {
+    match kind {
+        kernel_ir::idl::workspace::UnitKind::Domain => "domain",
+        kernel_ir::idl::workspace::UnitKind::Kernel => "kernel",
+        kernel_ir::idl::workspace::UnitKind::Plugin => "plugin",
+        kernel_ir::idl::workspace::UnitKind::Contract => "contract",
+        kernel_ir::idl::workspace::UnitKind::App => "app",
+        kernel_ir::idl::workspace::UnitKind::Frontend => "frontend",
+        kernel_ir::idl::workspace::UnitKind::Platform => "platform",
+        kernel_ir::idl::workspace::UnitKind::Package => "package",
+        kernel_ir::idl::workspace::UnitKind::Infra => "infra",
+    }
+}
+
+fn layer_str(kind: kernel_ir::idl::workspace::LayerKind) -> &'static str {
+    match kind {
+        kernel_ir::idl::workspace::LayerKind::Flow => "flow",
+        kernel_ir::idl::workspace::LayerKind::Core => "core",
+        kernel_ir::idl::workspace::LayerKind::Ports => "ports",
+        kernel_ir::idl::workspace::LayerKind::Adapters => "adapters",
+        kernel_ir::idl::workspace::LayerKind::Assets => "assets",
+        kernel_ir::idl::workspace::LayerKind::Tests => "tests",
+        kernel_ir::idl::workspace::LayerKind::Idl => "idl",
+        kernel_ir::idl::workspace::LayerKind::Gen => "gen",
+        kernel_ir::idl::workspace::LayerKind::Routes => "routes",
+        kernel_ir::idl::workspace::LayerKind::Workers => "workers",
+        kernel_ir::idl::workspace::LayerKind::Wiring => "wiring",
+        kernel_ir::idl::workspace::LayerKind::Components => "components",
+        kernel_ir::idl::workspace::LayerKind::Hooks => "hooks",
+        kernel_ir::idl::workspace::LayerKind::Manifests => "manifests",
+        kernel_ir::idl::workspace::LayerKind::Charts => "charts",
+    }
+}
+
+/// Typed `LayoutOverride` -> the plugin's layout view (mirrors
+/// `layout_spec` on the raw JSON form).
+fn typed_layout(override_: &kernel_ir::idl::workspace::LayoutOverride) -> LayoutSpec {
+    use kernel_ir::idl::workspace::{LayoutOverride as LO, LayoutStyle as LS};
+    match override_ {
+        LO::Uniform(LS::Flat) => LayoutSpec::Uniform("flat".to_string()),
+        LO::Uniform(LS::Dir) => LayoutSpec::Uniform("dir".to_string()),
+        LO::PerLayer(map) => {
+            let mut per = BTreeMap::new();
+            for (layer, style) in map {
+                let style = match style {
+                    LS::Flat => "flat",
+                    LS::Dir => "dir",
+                };
+                let key = layer_str(*layer).to_string();
+                if KNOWN_LAYERS.contains(&layer_str(*layer)) {
+                    per.insert(key, style.to_string());
+                }
+            }
+            LayoutSpec::PerLayer(per)
+        }
+    }
 }
 
 pub(crate) fn reject_phantom_claims(cfg: &Value) -> bool {

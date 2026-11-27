@@ -100,7 +100,6 @@ dependencies = [
  "clap",
  "domain-containment",
  "domain-pipeline",
- "domain-plugin-registry",
  "hex",
  "ignore",
  "kernel-ir",
@@ -108,7 +107,6 @@ dependencies = [
  "platform-telemetry",
  "plugin-abi",
  "plugin-cmd-scaffolder",
- "plugin-codegen-idl",
  "plugin-ctx-bpe",
  "plugin-lang-go",
  "plugin-lang-python",
@@ -131,7 +129,6 @@ dependencies = [
  "blake3",
  "domain-containment",
  "domain-pipeline",
- "domain-plugin-registry",
  "kernel-ir",
  "platform-cache",
  "platform-telemetry",
@@ -1869,11 +1866,11 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "kernel-ir",
- "libc",
  "minijinja",
  "plugin-abi",
  "serde_json",
  "serde_yml",
+ "tempfile",
 ]
 
 [[package]]
@@ -1933,7 +1930,6 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "serde_json",
- "serde_yml",
  "tree-sitter",
  "tree-sitter-language",
  "tree-sitter-rust",
@@ -1981,6 +1977,7 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "regex",
+ "serde",
  "serde_json",
 ]
 

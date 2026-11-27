@@ -227,273 +227,6 @@ fn warning_diagnostic(
     }
 }
 
-fn rule_of_three_cfg(cfg: &Value) -> (bool, usize, usize) {
-    // Route through `section` (root -> config -> snapshot): a bare root
-    // read missed the nested `config.plugins_config` entirely, so
-    // `rule_of_three` overrides were silently ignored.
-    let section = plugin_section(cfg, "rule-topology").and_then(|rt| rt.get("rule_of_three"));
-    let enabled = section
-        .and_then(|r| r.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let min_domains = section
-        .and_then(|r| r.get("min_domains"))
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(3);
-    let min_ast_nodes = section
-        .and_then(|r| r.get("min_ast_nodes"))
-        .and_then(Value::as_u64)
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(40);
-    (enabled, min_domains, min_ast_nodes)
-}
-
-fn strip_body_comments(body: &str) -> String {
-    // Strip `#`, `//`, and `/* */` comments before comparing bodies so
-    // comment noise cannot make two clones look distinct (or hide one).
-    let mut out = String::with_capacity(body.len());
-    let mut in_block = false;
-    for line in body.lines() {
-        let mut clean = String::new();
-        let mut rest = line;
-        if in_block {
-            match rest.find("*/") {
-                Some(end) => {
-                    rest = &rest[end + 2..];
-                    in_block = false;
-                }
-                None => continue,
-            }
-        }
-        loop {
-            let line_comment = rest.find("//");
-            let block_comment = rest.find("/*");
-            let hash_comment = rest.find(" #");
-            let next = [line_comment, block_comment, hash_comment]
-                .into_iter()
-                .flatten()
-                .min();
-            match next {
-                Some(idx) if Some(idx) == line_comment => {
-                    clean.push_str(&rest[..idx]);
-                    break;
-                }
-                Some(idx) if Some(idx) == block_comment => {
-                    clean.push_str(&rest[..idx]);
-                    match rest[idx + 2..].find("*/") {
-                        Some(end) => {
-                            rest = &rest[idx + 2 + end + 2..];
-                        }
-                        None => {
-                            in_block = true;
-                            break;
-                        }
-                    }
-                }
-                Some(idx) if Some(idx) == hash_comment => {
-                    clean.push_str(&rest[..idx]);
-                    break;
-                }
-                _ => {
-                    clean.push_str(rest);
-                    break;
-                }
-            }
-        }
-        let trimmed = clean.trim();
-        if !trimmed.is_empty() {
-            out.push_str(trimmed);
-            out.push(' ');
-        }
-    }
-    out
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn trivial_body(body: &str, symbol: &str) -> bool {
-    // Exclude trivial constructors and error propagation one-liners: their
-    // normalized bodies are structurally identical by design.
-    let lowered = symbol.rsplit("::").next().unwrap_or(symbol).to_lowercase();
-    if matches!(lowered.as_str(), "new" | "default" | "from_str" | "from") {
-        return true;
-    }
-    let statements: Vec<&str> = body
-        .split(';')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if statements.is_empty() {
-        return true;
-    }
-    statements.iter().all(|stmt| {
-        let s = stmt.trim();
-        s == "?"
-            || s.ends_with("?")
-            || s.starts_with("return ")
-            || s.starts_with("Self {")
-            || s.starts_with("Ok(")
-            || s.starts_with("Err(")
-            || s.contains(".clone()")
-            || s.contains("self.")
-    })
-}
-
-/// Alpha-normalize a comment-stripped body into a structural hash plus a
-/// real node count: tokenize, map each distinct identifier to `v{n}` by
-/// first-seen order (so renames do not break clone identity), keep
-/// keywords and operators as-is, collapse every numeric literal to
-/// `<num>`. Two bodies hash equal only when their token structure matches,
-/// not when their whitespace matches.
-/// Flush one pending identifier word into the token stream, alpha-renamed
-/// by first-seen order. Takes and returns its state by value (core/ must
-/// not pass `&mut` through call expressions).
-fn flush_word(
-    current: String,
-    mut tokens: Vec<String>,
-    mut renames: std::collections::BTreeMap<String, String>,
-) -> (String, Vec<String>, std::collections::BTreeMap<String, String>) {
-    if current.is_empty() {
-        return (current, tokens, renames);
-    }
-    if current.chars().all(|c| c.is_ascii_digit()) {
-        tokens.push("<num>".to_string());
-    } else if ALPHA_KEYWORDS.contains(&current.as_str()) {
-        tokens.push(current);
-    } else {
-        let n = renames.len();
-        let alpha = renames
-            .entry(current)
-            .or_insert_with(|| format!("v{n}"))
-            .clone();
-        tokens.push(alpha);
-    }
-    (String::new(), tokens, renames)
-}
-
-const ALPHA_KEYWORDS: [&str; 70] = [
-    "fn", "let", "mut", "const", "struct", "enum", "impl", "trait", "pub", "mod", "use",
-    "if", "else", "match", "for", "while", "loop", "return", "break", "continue", "in",
-    "where", "type", "async", "await", "move", "ref", "self", "Self", "super", "crate",
-    "function", "class", "extends", "import", "export", "default", "new", "this", "switch",
-    "case", "catch", "try", "throw", "typeof", "void", "null", "undefined", "true", "false",
-    "func", "package", "go", "defer", "select", "chan", "map", "interface", "def", "pass",
-    "elif", "except", "finally", "lambda", "yield", "and", "or", "not", "is", "None",
-];
-
-fn alpha_normalize(stripped: &str) -> (u64, usize) {
-    let mut renames: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    let mut tokens: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for c in stripped.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            current.push(c);
-        } else {
-            (current, tokens, renames) = flush_word(current, tokens, renames);
-            if !c.is_whitespace() {
-                tokens.push(c.to_string());
-            }
-        }
-    }
-    let (_, tokens, _) = flush_word(current, tokens, renames);
-    let count = tokens.len();
-    // FNV-1a over the normalized token stream (0x1f separates tokens):
-    // equal structure hashes equal, renames do not break identity.
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for token in &tokens {
-        for b in token.as_bytes() {
-            hash ^= *b as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        hash ^= 0x1f;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    (hash, count)
-}
-
-fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    let (enabled, min_domains, min_ast_nodes) = rule_of_three_cfg(cfg);
-    if !enabled {
-        return diags;
-    }
-    let unit_phase = |unit: &str| -> Option<u8> {
-        section(cfg, "units")
-            .and_then(Value::as_object)?
-            .get(unit)
-            .and_then(|u| u.get("manifest"))
-            .and_then(|m| m.get("phase"))
-            .and_then(Value::as_str)
-            .and_then(|phase| kernel_ir::idl::lifecycle::schema_phase_rank(cfg, phase))
-    };
-    let mut bodies: std::collections::BTreeMap<
-        u64,
-        (
-            std::collections::BTreeSet<String>,
-            std::path::PathBuf,
-            String,
-            String,
-        ),
-    > = std::collections::BTreeMap::new();
-    for m in batch {
-        let is_core = m.layer == Some(kernel_ir::idl::workspace::LayerKind::Core);
-        if !is_core {
-            continue;
-        }
-        let unit = m
-            .path
-            .components()
-            .take(2)
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        // Gate per unit: only core bodies of units whose own PhaseSpec has
-        // reached P4 are eligible for clone detection (workspace-wide max
-        // gating let a single P4 unit switch the rule on for every unit).
-        let Some(rank) = unit_phase(&unit) else { continue };
-        if rank < 4 {
-            continue;
-        }
-        for hit in m.captures.get("exports").into_iter().flatten() {
-            let Some(body) = hit.metadata.get("body") else { continue };
-            let symbol = hit.symbol.clone().unwrap_or_default();
-            let stripped = strip_body_comments(body);
-            if trivial_body(&stripped, &symbol) {
-                continue;
-            }
-            let (hash, node_count) = alpha_normalize(&stripped);
-            if node_count < min_ast_nodes {
-                continue;
-            }
-            let entry = bodies
-                .entry(hash)
-                .or_insert_with(|| (std::collections::BTreeSet::new(), m.path.clone(), symbol, stripped));
-            entry.0.insert(unit.clone());
-        }
-    }
-    for (_hash, (units, file, symbol, body)) in bodies {
-        if units.len() < min_domains {
-            continue;
-        }
-        diags.push(diagnostic(
-            "rule-topology/rule-of-three-clones",
-            "RULE_OF_THREE_CLONE",
-            format!(
-                "function `{}` duplicated across {} units ({}…)",
-                symbol,
-                units.len(),
-                body.chars().take(60).collect::<String>()
-            ),
-            "extract the shared utility into the owning unit or a contract",
-            &file,
-            None,
-        ));
-    }
-    diags
-}
-
 pub(crate) fn macro_roots(topo: Option<&Value>) -> Vec<String> {
     let mut roots: Vec<String> = topo
         .and_then(|t| t.get("units"))
@@ -572,6 +305,7 @@ fn depth_diagnostics(
 
 fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+    let ranks = crate::core::typed::phase_ranks(cfg);
     let pragma_max: u32 = section(cfg, "max_pragmas_per_unit")
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
@@ -639,7 +373,7 @@ fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) ->
                 )));
                 continue;
             }
-            let until_rank = kernel_ir::idl::lifecycle::schema_phase_rank(cfg, &p.until.0);
+            let until_rank = ranks.get(&p.until.0).copied();
             match until_rank {
                 Some(until) if rank as u8 >= until => {
                     diags.push(invalid(format!(
@@ -861,7 +595,7 @@ fn forbidden_targets_diagnostics(batch: &[ParsedModule], cfg: &Value) -> Vec<Dia
     if targets.is_empty() {
         return diags;
     }
-    let edges = cfg.get("import_edges").and_then(Value::as_array).cloned().unwrap_or_default();
+    let edges = crate::core::typed::import_pairs(cfg);
     if edges.is_empty() {
         return diags;
     }
@@ -893,9 +627,9 @@ fn forbidden_targets_diagnostics(batch: &[ParsedModule], cfg: &Value) -> Vec<Dia
         if source_globs.is_empty() || pattern.is_empty() {
             continue;
         }
-        for edge in &edges {
-            let src = edge.get("src_file").and_then(Value::as_str).unwrap_or_default().replace('\\', "/").trim_start_matches("./").to_string();
-            let dst = edge.get("dst_file").and_then(Value::as_str).unwrap_or_default().replace('\\', "/").trim_start_matches("./").to_string();
+        for (src, dst) in &edges {
+            let src = src.replace('\\', "/").trim_start_matches("./").to_string();
+            let dst = dst.replace('\\', "/").trim_start_matches("./").to_string();
             if !module_paths.contains(&src) && !module_paths.contains(&dst) {
                 // Edges from staged files only; unmapped paths are not owned.
                 continue;
@@ -985,7 +719,6 @@ pub fn evaluate_cst_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic
     if reject_phantom_claims {
         diags.extend(phantom_ownership_claims(batch, &units));
     }
-    diags.extend(rule_of_three_clones(batch, cfg));
     diags.extend(forbidden_targets_diagnostics(batch, cfg));
 
     diags

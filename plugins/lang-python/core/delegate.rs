@@ -143,9 +143,9 @@ pub fn eval_python_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    diags.extend(super::dep_gates::unused_dependency_gate(input, unit, phase, rank));
+    diags.extend(super::dep_gates::unused_dependency_gate(input, unit, phase));
     diags.extend(super::dep_gates::unpinned_dependency_gate(input, unit, phase, rank));
-    diags.extend(super::dep_gates::stale_feature_flag_gate(input, unit, phase, rank));
+    diags.extend(super::dep_gates::stale_feature_flag_gate(input, unit, phase));
 
     diags
 }

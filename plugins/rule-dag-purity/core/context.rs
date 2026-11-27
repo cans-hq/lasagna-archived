@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kernel_ir::idl::lifecycle::schema_phase_rank;
 use kernel_ir::idl::module_ir::{AstCaptureHit, InlinePragma, LineColSpan, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
 use serde_json::Value;
+
+use super::typed::RuleInput;
 
 pub(crate) const PLUGIN_ID: &str = "rule-dag-purity";
 pub(crate) const PLUGIN_LAYER: PipelineLayer = PipelineLayer::L3;
@@ -74,7 +75,6 @@ fn rule_name_form(def: &RuleDef) -> String {
         .collect()
 }
 
-
 pub(crate) fn layer_str(layer: LayerKind) -> &'static str {
     match layer {
         LayerKind::Flow => "flow",
@@ -95,7 +95,6 @@ pub(crate) fn layer_str(layer: LayerKind) -> &'static str {
     }
 }
 
-
 pub(crate) fn gate_allows(gate: Gate, rank: Option<u8>) -> bool {
     let r = match rank {
         Some(r) => r,
@@ -113,7 +112,6 @@ pub(crate) use crate::rule_defs;
 
 pub(crate) use plugin_abi::idl::hooks::glob_match;
 
-
 #[derive(Clone)]
 pub(crate) struct RawRule {
     pub rule_id: String,
@@ -121,6 +119,18 @@ pub(crate) struct RawRule {
     pub exclude: Option<String>,
     pub non_inheritable: bool,
     pub params: Value,
+}
+
+fn rules_from_value(v: &Value) -> Vec<RawRule> {
+    let mut out = Vec::new();
+    if let Some(list) = v.as_array() {
+        for entry in list {
+            if let Some(r) = RawRule::from_value(entry) {
+                out.push(r);
+            }
+        }
+    }
+    out
 }
 
 impl RawRule {
@@ -140,18 +150,18 @@ impl RawRule {
             },
         })
     }
-}
 
-fn rules_from_value(v: &Value) -> Vec<RawRule> {
-    let mut out = Vec::new();
-    if let Some(list) = v.as_array() {
-        for entry in list {
-            if let Some(r) = RawRule::from_value(entry) {
-                out.push(r);
-            }
+    /// Typed `ConfiguredRule` (off the snapshot's lifecycle schema / config)
+    /// down to the shared schedule shape.
+    fn from_configured(configured: &kernel_ir::idl::lifecycle::ConfiguredRule) -> RawRule {
+        RawRule {
+            rule_id: configured.rule_id.0.clone(),
+            target: Some(configured.target.clone()),
+            exclude: configured.exclude.clone(),
+            non_inheritable: configured.non_inheritable,
+            params: configured.params.clone(),
         }
     }
-    out
 }
 
 #[derive(Clone)]
@@ -163,7 +173,6 @@ pub(crate) struct UnitInfo {
     /// Rank of `phase` from the workspace lifecycle schema, resolved once
     /// at construction — phase ids carry no ordering by spelling.
     pub rank: Option<u8>,
-    pub allowed_layers: Vec<String>,
     pub layers: BTreeMap<String, usize>,
     pub owns_tables: Vec<String>,
     pub reads_tables: Vec<String>,
@@ -198,6 +207,7 @@ pub(crate) struct ActiveRule {
 
 pub(crate) struct RuleCtx<'a> {
     pub raw: &'a Value,
+    pub input: RuleInput,
     pub units: BTreeMap<String, UnitInfo>,
     pub non_suppressible: Vec<String>,
     schedule: Schedule,
@@ -248,9 +258,10 @@ fn str_list(v: Option<&Value>) -> Vec<String> {
 
 impl<'a> RuleCtx<'a> {
     pub(crate) fn new(cfg: &'a Value) -> RuleCtx<'a> {
-        let units = Self::parse_units(cfg);
+        let input = RuleInput::parse(cfg);
+        let units = Self::parse_units(&input);
         let non_suppressible = Self::parse_non_suppressible(cfg);
-        let (schedule, inherit) = Self::parse_schedule(cfg);
+        let (schedule, inherit) = Self::parse_schedule(cfg, &input);
         let plugin_cfg = cfg_section(cfg, "plugins_config")
             .and_then(|p| p.get(PLUGIN_ID))
             .or_else(|| cfg.get(PLUGIN_ID));
@@ -260,6 +271,7 @@ impl<'a> RuleCtx<'a> {
             .map(str::to_string);
         RuleCtx {
             raw: cfg,
+            input,
             units,
             non_suppressible,
             schedule,
@@ -285,24 +297,65 @@ impl<'a> RuleCtx<'a> {
         from_cfg
     }
 
-    fn parse_units(cfg: &Value) -> BTreeMap<String, UnitInfo> {
+    /// Units come off the typed `WorkspaceSnapshot`: no `cfg.get("units")`
+    /// Value walking. Fakes and unknown shapes simply do not appear.
+    fn parse_units(input: &RuleInput) -> BTreeMap<String, UnitInfo> {
+        let Some(snap) = &input.snapshot else { return BTreeMap::new(); };
         let mut out = BTreeMap::new();
-        let units_v = cfg.get("units").or_else(|| cfg.get("snapshot").and_then(|s| s.get("units")));
-        if let Some(map) = units_v.and_then(Value::as_object) {
-            for (key, uv) in map {
-                if let Some(unit) = parse_unit_value(key, uv, cfg) {
-                    out.insert(unit.id.clone(), unit);
-                }
+        for (uid, us) in &snap.units {
+            let phase = us.manifest.phase.0.clone();
+            let rank = input.phase_rank(&phase);
+            let mut layers = BTreeMap::new();
+            for (kind, files) in &us.layers {
+                layers.insert(layer_str(*kind).to_string(), files.len());
             }
+            out.insert(
+                uid.0.clone(),
+                UnitInfo {
+                    id: uid.0.clone(),
+                    kind: match us.manifest.kind {
+                        Some(kernel_ir::idl::workspace::UnitKind::Domain) | None => "domain",
+                        Some(kernel_ir::idl::workspace::UnitKind::Kernel) => "kernel",
+                        Some(kernel_ir::idl::workspace::UnitKind::Plugin) => "plugin",
+                        Some(kernel_ir::idl::workspace::UnitKind::Contract) => "contract",
+                        Some(kernel_ir::idl::workspace::UnitKind::App) => "app",
+                        Some(kernel_ir::idl::workspace::UnitKind::Frontend) => "frontend",
+                        Some(kernel_ir::idl::workspace::UnitKind::Platform) => "platform",
+                        Some(kernel_ir::idl::workspace::UnitKind::Package) => "package",
+                        Some(kernel_ir::idl::workspace::UnitKind::Infra) => "infra",
+                    }
+                    .to_string(),
+                    root: normalize_slashes(&us.root_dir.to_string_lossy()),
+                    phase: Some(phase.clone()),
+                    rank,
+                    layers,
+                    owns_tables: us.manifest.owns_tables.clone(),
+                    reads_tables: us.manifest.reads_tables.clone(),
+                    owns_events: us.manifest.owns_events.clone(),
+                    subscribes_events: us.manifest.subscribes_events.clone(),
+                    owns_routes: us.manifest.owns_routes.clone(),
+                    owns_env: us.manifest.owns_env.clone(),
+                    owns_cache_prefixes: us.manifest.owns_cache_prefixes.clone(),
+                    entrypoint: us
+                        .manifest
+                        .reachability
+                        .entrypoint
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    rules: Vec::new(),
+                    lexical_bans: input.lexical_bans(&phase),
+                },
+            );
         }
         out
     }
 
-    fn parse_schedule(cfg: &Value) -> (Schedule, bool) {
-        let inherit = matches!(
-            cfg_section(cfg, "lifecycle").and_then(|l| l.get("inherit_lower_phase_rules")).and_then(Value::as_bool),
-            Some(true)
-        );
+    fn parse_schedule(cfg: &Value, input: &RuleInput) -> (Schedule, bool) {
+        let inherit = input
+            .snapshot
+            .as_ref()
+            .map(|snap| snap.config.lifecycle.inherit_lower_phase_rules)
+            .unwrap_or(false);
         for key in ["active_rules", "rules"] {
             if let Some(list) = cfg.get(key).and_then(Value::as_array) {
                 let rules: Vec<RawRule> = list.iter().filter_map(RawRule::from_value).collect();
@@ -314,7 +367,7 @@ impl<'a> RuleCtx<'a> {
         if let Some(map) = cfg.get("phase_rules").and_then(Value::as_object) {
             let mut phases: Vec<(u8, Vec<RawRule>)> = Vec::new();
             for (phase, rv) in map {
-                if let Some(rank) = schema_phase_rank(cfg, phase) {
+                if let Some(rank) = input.phase_rank(phase) {
                     phases.push((rank, rules_from_value(rv)));
                 }
             }
@@ -323,36 +376,36 @@ impl<'a> RuleCtx<'a> {
                 return (Schedule::Phases(phases), inherit);
             }
         }
-        let mut phases: Vec<(u8, Vec<RawRule>)> = Vec::new();
-        let overrides = cfg_section(cfg, "lifecycle").and_then(|l| l.get("phase_overrides"));
-        if let Some(map) = overrides.and_then(Value::as_object) {
-            for (phase, delta) in map {
-                if let Some(rank) = schema_phase_rank(cfg, phase) {
-                    let rules = match delta.get("rules") {
-                        Some(rv) => rules_from_value(rv),
-                        None => Vec::new(),
-                    };
-                    phases.push((rank, rules));
-                }
-            }
-        }
+        let Some(snap) = &input.snapshot else {
+            return (Schedule::Bare, inherit);
+        };
+        let mut phases: Vec<(u8, Vec<RawRule>)> = snap
+            .config
+            .lifecycle
+            .phase_overrides
+            .iter()
+            .filter_map(|(phase, delta)| {
+                let rank = input.phase_rank(&phase.0)?;
+                let rules = delta
+                    .rules
+                    .as_ref()
+                    .map(|configured| configured.iter().map(RawRule::from_configured).collect())
+                    .unwrap_or_default();
+                Some((rank, rules))
+            })
+            .collect();
         if phases.is_empty() {
-            let schema = cfg
-                .get("lifecycle_schema")
-                .or_else(|| cfg.get("snapshot").and_then(|s| s.get("lifecycle_schema")))
-                .and_then(|s| s.get("phases"));
-            if let Some(list) = schema.and_then(Value::as_array) {
-                for phase in list {
-                    let rank = phase.get("rank").and_then(Value::as_u64).map(|rank| rank as u8);
-                    if let Some(rank) = rank {
-                        let rules = match phase.get("rules") {
-                            Some(rv) => rules_from_value(rv),
-                            None => Vec::new(),
-                        };
-                        phases.push((rank, rules));
-                    }
-                }
-            }
+            phases = snap
+                .lifecycle_schema
+                .phases
+                .iter()
+                .map(|spec| {
+                    (
+                        spec.rank.min(u8::MAX as u32) as u8,
+                        spec.rules.iter().map(RawRule::from_configured).collect(),
+                    )
+                })
+                .collect();
         }
         if !phases.is_empty() {
             phases.sort_by_key(|(rank, _)| *rank);
@@ -384,27 +437,24 @@ impl<'a> RuleCtx<'a> {
     }
 
     fn contract_unit_of(&self, path_str: &str) -> Option<UnitInfo> {
-        let contracts = cfg_section(self.raw, "contracts")?.as_object()?;
-        for (cid, cv) in contracts {
-            let Some(leaf) = cid.strip_prefix("contracts.") else { continue };
-            if leaf.is_empty() || cv.get("owner_domain").is_none() {
-                continue;
-            }
-            let root = format!("contracts/{}", leaf);
-            let prefix = format!("{}/", root);
-            if path_str != root && !path_str.starts_with(prefix.as_str()) {
-                continue;
-            }
-            let owner = cv.get("owner_domain").and_then(Value::as_str).unwrap_or(leaf).to_string();
-            let phase = cv.get("phase").and_then(Value::as_str).map(str::to_string);
-            let rank = phase.as_deref().and_then(|id| schema_phase_rank(self.raw, id));
-            return Some(UnitInfo {
-                id: owner,
+        let snap = self.input.snapshot.as_ref()?;
+        snap.contracts
+            .iter()
+            .find_map(|(cid, cv)| {
+                let leaf = cid.0.strip_prefix("contracts.")?;
+                if leaf.is_empty() {
+                    return None;
+                }
+                let root = format!("contracts/{}", leaf);
+                let prefix = format!("{}/", root);
+                (path_str == root || path_str.starts_with(prefix.as_str())).then_some((root, cv))
+            })
+            .map(|(root, cv)| UnitInfo {
+                id: cv.owner_domain.0.clone(),
                 kind: "contract".to_string(),
                 root,
-                phase,
-                rank,
-                allowed_layers: Vec::new(),
+                phase: Some(cv.phase.0.clone()),
+                rank: self.input.phase_rank(&cv.phase.0),
                 layers: BTreeMap::new(),
                 owns_tables: Vec::new(),
                 reads_tables: Vec::new(),
@@ -416,13 +466,11 @@ impl<'a> RuleCtx<'a> {
                 entrypoint: None,
                 rules: Vec::new(),
                 lexical_bans: Vec::new(),
-            });
-        }
-        None
+            })
     }
 
     pub(crate) fn phase_fallback_rank(&self) -> Option<u8> {
-        self.phase_fallback.as_deref().and_then(|id| schema_phase_rank(self.raw, id))
+        self.phase_fallback.as_deref().and_then(|id| self.input.phase_rank(id))
     }
 
     pub(crate) fn topology(&self) -> Option<&'a Value> {
@@ -438,10 +486,6 @@ impl<'a> RuleCtx<'a> {
             .and_then(Value::as_bool)
             .unwrap_or(true)
     }
-
-
-
-
 
     fn scheduled_entry(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> Option<RawRule> {
         if let Some(u) = unit {
@@ -576,7 +620,7 @@ impl<'a> RuleCtx<'a> {
             if p.reason.trim().is_empty() {
                 return false;
             }
-            let until = schema_phase_rank(self.raw, &p.until.0);
+            let until = self.input.phase_rank(&p.until.0);
             match (cur, until) {
                 (Some(c), Some(u)) => c < u && u <= c.saturating_add(self.pragma_horizon()),
                 (Some(_), None) => false,
@@ -623,7 +667,7 @@ impl<'a> RuleCtx<'a> {
         if self.non_suppressible_target(def) {
             return Some(format!("pragma targets non-suppressible rule `{}`", def.code));
         }
-        let until = schema_phase_rank(self.raw, &p.until.0);
+        let until = self.input.phase_rank(&p.until.0);
         match (cur, until) {
             (Some(c), Some(u)) if c >= u => Some(format!(
                 "pragma for `{}` expired: current phase rank {} >= until rank {}",
@@ -675,7 +719,6 @@ impl<'a> RuleCtx<'a> {
         default
     }
 
-
 }
 
 fn clamp_u32(v: u64, default: u32) -> u32 {
@@ -697,83 +740,6 @@ fn rule_id_matches(rule_id: &str, def: &RuleDef) -> bool {
 /// compare on the `/` form everywhere.
 fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
-}
-
-fn parse_unit_value(key: &str, uv: &Value, cfg: &Value) -> Option<UnitInfo> {
-    let manifest = uv.get("manifest");
-    let id = match manifest.and_then(|m| m.get("id")).and_then(Value::as_str) {
-        Some(s) => s.to_string(),
-        None => key.to_string(),
-    };
-    let kind = match manifest.and_then(|m| m.get("kind")).and_then(Value::as_str) {
-        Some(s) => s.to_string(),
-        None => "domain".to_string(),
-    };
-    let root = match uv.get("root_dir").and_then(Value::as_str) {
-        Some(s) => normalize_slashes(s),
-        None => String::new(),
-    };
-    let phase = manifest
-        .and_then(|m| m.get("phase"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let rank = phase.as_deref().and_then(|id| schema_phase_rank(cfg, id));
-    let mut layers = BTreeMap::new();
-    if let Some(map) = uv.get("layers").and_then(Value::as_object) {
-        for (layer, files) in map {
-            let count = match files.as_array() {
-                Some(list) => list.len(),
-                None => 0,
-            };
-            layers.insert(layer.clone(), count);
-        }
-    }
-    let mut rules = Vec::new();
-    for key_name in ["active_rules", "rules", "phase_rules"] {
-        if let Some(rv) = uv.get(key_name) {
-            rules = rules_from_value(rv);
-            if !rules.is_empty() {
-                break;
-            }
-        }
-    }
-    let lexical_bans = uv
-        .get("lexical_bans")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let target = entry.get("target").and_then(Value::as_str)?.to_string();
-                    let banned = str_list(entry.get("banned"));
-                    Some((target, banned))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(UnitInfo {
-        id,
-        kind,
-        root,
-        phase,
-        rank,
-        allowed_layers: str_list(manifest.and_then(|m| m.get("allowed_layers"))),
-        layers,
-        owns_tables: str_list(manifest.and_then(|m| m.get("owns_tables"))),
-        reads_tables: str_list(manifest.and_then(|m| m.get("reads_tables"))),
-        owns_events: str_list(manifest.and_then(|m| m.get("owns_events"))),
-        subscribes_events: str_list(manifest.and_then(|m| m.get("subscribes_events"))),
-        owns_routes: str_list(manifest.and_then(|m| m.get("owns_routes"))),
-        owns_env: str_list(manifest.and_then(|m| m.get("owns_env"))),
-        owns_cache_prefixes: str_list(manifest.and_then(|m| m.get("owns_cache_prefixes"))),
-        entrypoint: manifest
-            .and_then(|m| m.get("reachability"))
-            .and_then(|r| r.get("entrypoint"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        rules,
-        lexical_bans,
-    })
 }
 
 pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
@@ -799,7 +765,6 @@ pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
         root: format!("{}/{}", first, second),
         phase: None,
         rank: None,
-        allowed_layers: Vec::new(),
         layers: BTreeMap::new(),
         owns_tables: Vec::new(),
         reads_tables: Vec::new(),
@@ -868,7 +833,6 @@ pub(crate) fn target_applies(active: &ActiveRule, path: &Path, unit: Option<&Uni
     }
 }
 
-
 pub(crate) fn qid_hits<'a>(m: &'a ParsedModule, needles: &[&str]) -> Vec<&'a AstCaptureHit> {
     let mut out = Vec::new();
     for (qid, list) in &m.captures {
@@ -879,7 +843,6 @@ pub(crate) fn qid_hits<'a>(m: &'a ParsedModule, needles: &[&str]) -> Vec<&'a Ast
     }
     out
 }
-
 
 pub(crate) fn hit_text(h: &AstCaptureHit) -> &str {
     match (&h.payload, &h.symbol) {
@@ -904,7 +867,6 @@ pub(crate) fn snippet_of(text: &str) -> String {
     }
     out
 }
-
 
 #[allow(clippy::too_many_arguments)]
 
@@ -969,7 +931,6 @@ pub(crate) fn raw_emit(
         actions: Vec::new(),
     }
 }
-
 
 pub(crate) fn pragma_emit(
     def: &RuleDef,

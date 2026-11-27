@@ -36,9 +36,10 @@ pub fn evaluate_dag(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
 }
 
 pub fn evaluate_purity(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+    let ctx = crate::core::context::RuleCtx::new(cfg);
     let mut diags = Vec::new();
     for m in batch {
-        diags.extend(purity::evaluate_core_purity(m, cfg));
+        diags.extend(purity::evaluate_module_purity(&ctx, m));
     }
     diags
 }

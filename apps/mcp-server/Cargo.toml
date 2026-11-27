@@ -12,7 +12,6 @@ kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 domain-pipeline = { path = "../../domains/pipeline" }
 domain-containment = { path = "../../domains/containment" }
-domain-plugin-registry = { path = "../../domains/plugin-registry" }
 platform-cache = { path = "../../platform/cache" }
 platform-telemetry = { path = "../../platform/telemetry" }
 plugin-lang-rust = { path = "../../plugins/lang-rust" }

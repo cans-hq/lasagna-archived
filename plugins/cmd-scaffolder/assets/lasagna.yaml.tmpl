@@ -1,0 +1,248 @@
+schema_version: 1
+workspace:
+  mode: greenfield
+topology:
+  max_depth: 3
+  enforce_strict_whitelist: true
+  reject_symlinks_and_hardlinks:
+    enabled: true
+    scope: git_tracked_only
+  root_allowlist:
+    - "lasagna.yaml"
+    - "lasagna.lock"
+    - "Cargo.toml"
+    - "Cargo.lock"
+    - "justfile"
+    - ".cargo/**"
+    - ".github/**"
+    - ".gitignore"
+    - "README*"
+    - "LICENSE*"
+    - "REPO_MAP.md"
+    - "AGENTS.md"
+    - "docs/**"
+  banned_filenames:
+    - ".gitkeep"
+  case_insensitive_collision_check: true
+  barrel_policy: domain_root_only
+  legacy_paths: []
+  flat_max_loc: 500
+  dir_required_loc: 800
+  max_loc_per_unit: 8000
+  reject_zero_loc_files: true
+  yaml_strict:
+    deny_unknown_fields: true
+    reject_duplicate_keys: true
+    reject_anchors_aliases: true
+  file_limits:
+    dir_layer:
+      min: 2
+      min_exempt_layers: [ports, assets, tests, adapters]
+      max: 8
+    contract_max: 8
+    tests_max: 20
+  units:
+    unit_roots:
+      "domains/*": { from_manifest: true }
+      "contracts/*": { kind: contract }
+      "plugins/*": { kind: plugin }
+      "apps/*": { kind: app }
+      "packages/*": { kind: package }
+      "platform/*": { kind: platform }
+      "frontend/*": { kind: frontend }
+      "infra/*": { kind: infra }
+    core: [apps, frontend, domains, contracts, platform, packages, infra]
+    extensions: plugins
+  naming:
+    flat_pattern: "{unit}.{layer}.{ext}"
+    fakes_dir: "adapters/fakes"
+    test_tiers:
+      smoke: "*.smoke.*"
+      flow: "*.flow.*"
+      unit: "*.unit.*"
+      prop: "*.prop.*"
+      integration: "*.integration.*"
+      e2e: "*.e2e.*"
+  defaults:
+    domain:
+      allowed_layers: [flow, core, ports, adapters, tests]
+      layout: { flow: flat, core: dir, ports: flat, adapters: dir, tests: dir }
+    kernel:
+      allowed_layers: [flow, core, ports, adapters, tests]
+      layout: dir
+    plugin:
+      allowed_layers: [flow, core, ports, adapters, assets, tests]
+      layout: { flow: flat, core: dir, ports: flat, adapters: dir, assets: dir, tests: dir }
+    contract:
+      allowed_layers: [idl, gen, tests]
+      layout: dir
+    app:
+      allowed_layers: [routes, workers, wiring, tests]
+      max_depth: 5
+      layout: flat
+    frontend:
+      allowed_layers: [routes, components, hooks, tests]
+      max_depth: 5
+      layout: dir
+    platform:
+      allowed_layers: [core, adapters, tests]
+      layout: dir
+    package:
+      allowed_layers: [core, tests]
+      layout: flat
+    infra:
+      allowed_layers: [manifests, charts, tests]
+      layout: flat
+      enforce_flat_pattern: false
+  banned_stems: [utils, helpers, common, misc, shared, temp, scratch, debug, manager, constants, consts]
+  banned_patterns:
+    - "^.*(_v\\d+|_old|_copy|\\.bak)$"
+    - "^.*\\.tmp$"
+contracts:
+  default_mode: domain_federated
+  default_max_dependents: 8
+  enforce_consumer_parity: true
+  modes:
+    consumer_driven: { max_dependents: 4 }
+    hub_and_spoke: { max_dependents: unlimited, require_additive_only: true }
+    domain_federated: { max_dependents: 8 }
+namespaces:
+  enforce_ownership: true
+  locks:
+    tables: true
+    cache_prefix: true
+    events: true
+    routes: true
+    env: true
+    reject_phantom_claims: true
+  forbidden_targets:
+    - source: "domains/*/flow/**|plugins/*/flow/**"
+      pattern: "adapters/fakes/**"
+      except: ["domains/*/tests/**", "plugins/*/tests/**"]
+      severity: error
+reachability:
+  production_unit_kinds: [app, frontend, contract]
+  extra_production_roots: []
+  test_roots: ["*/tests/**"]
+  honor_dynamic_entrypoints: true
+  external_roots: {}
+token_budget:
+  tokenizer: cl100k_base
+  warn_threshold: 0.8
+  caps:
+    per_file: 3000
+    agent_spec: 600
+    agent_spec_slim: 300
+    task_pack: 12000
+    state_footer: 250
+    sync_fence: 400
+  context_packing:
+    default_tier: auto
+    tier_fallback: true
+    allow_focus_tree_shake: true
+    strip_unreferenced_symbols: true
+    strip_private_impls: true
+    overflow_action: error
+plugins_config:
+  rule-dag-purity:
+    non_suppressible_rules: [NO_SILENT_SLOP, DAG_CYCLE_DETECTED, CROSS_DOMAIN_IMPORT, ABI_PIN_MISMATCH, CONTAINMENT_VIOLATION]
+    max_pragma_horizon_phases: 1
+  lang-rust:
+    # purity_banned_in_core intentionally absent: the structural default
+    # (BANNED_PURE_CALLS) in rule-dag-purity is the canonical ban list.
+    token_multiplier: 1.4
+lifecycle:
+  plugin: lifecycle-sdd
+  preset: "local:builtin/sdd-5"
+  enforce_monotonic_tightening: true
+  inherit_lower_phase_rules: true
+  promote_requires_full_completion: true
+  # Preset-driven: the lifecycle-sdd `sdd-5` canonical matrix carries
+  # every phase's rules/write_rules/ci_plan; overrides stay empty so
+  # this template can never drift from the preset schema.
+  phase_overrides: {}
+containment:
+  isolation:
+    env_scrub: ["LD_*", "DYLD_*", "NODE_OPTIONS", "PYTHONPATH", "RUSTFLAGS"]
+  negative_invariants:
+    required: true
+    anchor: "Negative Invariants"
+  hard_control_locks:
+    - ".git/**"
+    - ".lasagna/**"
+    - "lasagna.yaml"
+    - "lasagna.lock"
+    - "AGENTS.md"
+  sync:
+    fence_begin: "<!-- lasagna:begin -->"
+    fence_end: "<!-- lasagna:end -->"
+    targets:
+      - { file: "AGENTS.md", strategy: fenced_replace }
+  sweep:
+    non_destructive: true
+    quarantine_dir: ".lasagna/quarantine"
+    revert_out_of_scope: true
+    auto_purge_patterns:
+      - "**/*_v2.*"
+      - "**/*_copy.*"
+      - "**/*_old.*"
+      - "**/*.bak"
+      - "**/scratch.*"
+      - "**/temp.*"
+plugins:
+  lockfile: lasagna.lock
+  index_cache: .lasagna/plugins.idx
+  remote:
+    allowed_schemes: [github, git+https, https]
+    require_immutable_rev: true
+    enforce_offline_runtime: true
+    timeout_ms: 15000
+    download_dir: .lasagna/cache/sources
+  builtin_enabled:
+    - lang-rust
+    - lang-typescript
+    - lang-go
+    - lang-python
+    - lifecycle-sdd
+    - rule-topology
+    - rule-dag-purity
+    - ctx-bpe
+    - sync-harnesses
+    - cmd-scaffolder
+pipeline:
+  fail_fast: true
+  l4_l5_max_workers: "1"
+  affected_pruning: true
+  baseline_ratchet: .lasagna/baseline.json
+platform:
+  cache_dir: .lasagna/cache
+  hash_algorithm: blake3
+  serialization: bincode
+  invalidation_triggers:
+    - lasagna.yaml
+    - lasagna.lock
+    - .lasagna/baseline.json
+    - Cargo.toml
+    - Cargo.lock
+telemetry:
+  default_format: tty
+  sarif_taxonomies: [CWE, SOC2, ISO27001]
+  mcp:
+    transport: stdio
+    sse_bind: "127.0.0.1:7420"
+  audit_log: .lasagna/audit/events.jsonl
+  allowed_signers: .lasagna/allowed_signers
+reporting:
+  output: null
+  output_dir: .lasagna/reports
+  filename_template: "report-{command}-{scope}-{trace_id}.{ext}"
+  atomic_write: true
+  create_parent_dirs: true
+  max_bytes: 10485760
+  allow_out_of_scope: false
+  pagination:
+    default_page_size: 50
+    max_page_size: 500
+    bypass_on_file_output: true
+    bypass_for_sarif: true
+  state_footer: auto

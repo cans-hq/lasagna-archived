@@ -5,7 +5,7 @@ use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use serde_json::Value;
 
 use super::context::{
-    emit_with_code, find_def, glob_match, hit_text, qid_hits, snippet_of, target_applies,
+    emit_with_code, glob_match, hit_text, qid_hits, snippet_of, target_applies,
     PLUGIN_LAYER, RuleCtx,
 };
 
@@ -14,13 +14,12 @@ const BANNED_PURE_CALLS: [&str; 7] = [
     "std::fs", "std::net", "std::time", "std::env", "std::process", "std::thread", "static mut",
 ];
 const TTY_NOISE_MARKERS: [&str; 4] = ["println!", "eprintln!", "dbg!", "print!"];
-const SILENT_RESILIENCE: [&str; 6] = [
-    "unwrap_or(", "unwrap_or_default", "unwrap_or_else", ".ok()", "let _ =", "if let Ok(_) =",
-];
 const LOSSY_PRIMITIVES: [&str; 5] = ["u8", "u16", "u32", "i8", "i16"];
 
-pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnostic> {
-    let ctx = RuleCtx::new(cfg);
+/// One `RuleCtx` is built per batch by the flow layer and reused across
+/// every module: the typed snapshot/graph/import-edge parse happens once
+/// per `evaluate` call, not once per module.
+pub fn evaluate_module_purity(ctx: &RuleCtx<'_>, module: &ParsedModule) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let unit = ctx.unit_of(&module.path);
     let layer = module.layer.map(super::context::layer_str);
@@ -50,10 +49,7 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             continue;
         }
         match def.kebab.as_str() {
-            "rule-dag-purity/stubs-with-sentinels"
-            | "rule-dag-purity/zero-stubs"
-            | "rule-dag-purity/stub-only-impl"
-            | "rule-dag-purity/max-stubs-per-file" => {
+            "rule-dag-purity/stubs-with-sentinels" | "rule-dag-purity/zero-stubs" => {
                 diags.extend(stub_rules(&ctx, &active, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
             "rule-dag-purity/no-silent-slop" => {
@@ -65,13 +61,6 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             "rule-dag-purity/require-pure-value-signatures" => {
                 diags.extend(pure_signatures(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
-            "rule-dag-purity/no-premature-tests"
-            | "rule-dag-purity/no-premature-domain-tests"
-            | "rule-dag-purity/test-in-production-layer" => {
-                let rank = unit.as_ref().and_then(|u| u.phase_rank());
-                diags.extend(premature_tests(module, def, unit.as_ref(), phase.as_deref(), rank));
-                diags.extend(premature_test_asts(module, def, unit.as_ref(), phase.as_deref(), rank, layer));
-            }
             "rule-dag-purity/no-premature-caching" => {
                 diags.extend(premature_caching(module, def, unit.as_ref(), phase.as_deref()));
             }
@@ -81,23 +70,8 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             "rule-dag-purity/enforce-namespace-ownership" => {
                 diags.extend(namespace_ownership(&ctx, module, def, unit.as_ref(), phase.as_deref()));
             }
-            "rule-dag-purity/no-unbounded-queries" => {
-                diags.extend(unbounded_queries(module, def, unit.as_ref(), phase.as_deref()));
-            }
             "rule-dag-purity/enforce-expand-and-contract-ddl" => {
                 diags.extend(expand_contract_ddl(module, def, unit.as_ref(), phase.as_deref()));
-            }
-            "rule-dag-purity/require-bounded-io" => {
-                diags.extend(bounded_io(module, def, unit.as_ref(), phase.as_deref()));
-            }
-            "rule-dag-purity/require-idempotent-mutations" => {
-                diags.extend(idempotent_mutations(module, def, unit.as_ref(), phase.as_deref()));
-            }
-            "rule-dag-purity/no-high-cardinality-labels" => {
-                diags.extend(high_cardinality_labels(module, def, unit.as_ref(), phase.as_deref()));
-            }
-            "rule-dag-purity/no-insecure-dev-shortcuts" => {
-                diags.extend(insecure_dev_shortcuts(module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-io-in-loops" => {
                 diags.extend(io_in_loops(&ctx, module, def, unit.as_ref(), phase.as_deref()));
@@ -107,9 +81,6 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             }
             "rule-dag-purity/no-error-erasure" => {
                 diags.extend(error_erasure(&ctx, module, def, unit.as_ref(), phase.as_deref()));
-            }
-            "rule-dag-purity/no-silent-resilience" => {
-                diags.extend(silent_resilience(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
             "rule-dag-purity/no-debug-noise" => {
                 diags.extend(tty_noise(&ctx, module, def, unit.as_ref(), phase.as_deref()));
@@ -174,22 +145,16 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
 }
 
 fn stub_rules(
-    ctx: &RuleCtx<'_>,
-    active: &super::context::ActiveRule,
+    _ctx: &RuleCtx<'_>,
+    _active: &super::context::ActiveRule,
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
     unit: Option<&super::context::UnitInfo>,
     phase: Option<&str>,
-    layer: Option<&'static str>,
+    _layer: Option<&'static str>,
 ) -> Vec<Diagnostic> {
     let stub_hits = qid_hits(m, &["stubs"]);
-    let stub_count = stub_hits.len() as u32;
     let mut diags = Vec::new();
-    // Layer membership follows the rule's configured `active.target` globs
-    // (e.g. "core/**|adapters/**|routes/**") instead of a hardcoded set.
-    let is_stubbed_layer = layer
-        .map(|l| active_target_covers(&active.target, l))
-        .unwrap_or(false);
     match def.kebab.as_str() {
         "rule-dag-purity/stubs-with-sentinels" => {
             for h in stub_hits {
@@ -233,94 +198,14 @@ fn stub_rules(
                 }
             }
         }
-        "rule-dag-purity/stub-only-impl" => {
-            let export_hits = qid_hits(m, &["exports"]);
-            let real_bodies = export_hits
-                .iter()
-                .filter(|h| h.metadata.contains_key("body"))
-                .count();
-            let bodies_without_stub = export_hits
-                .iter()
-                .filter(|h| {
-                    h.metadata
-                        .get("body")
-                        .map(|b| !STUB_MARKERS.iter().any(|m| b.contains(m)))
-                        .unwrap_or(false)
-                })
-                .count();
-            if is_stubbed_layer
-                && (m.has_impl_bodies && stub_count == 0 && real_bodies > 0
-                    || real_bodies > 0 && bodies_without_stub > 0 && stub_count > 0)
-            {
-                let layer_name = layer.unwrap_or("core");
-                let detail = if stub_count > 0 {
-                    format!(
-                        "{} real implementation bodies coexist with {} stub(s) in {}/ during P2",
-                        bodies_without_stub, stub_count, layer_name
-                    )
-                } else {
-                    format!("real implementation bodies in {}/ during P2", layer_name)
-                };
-                diags.push(emit_with_code(
-                    def,
-                    "IMPL_FORBIDDEN_IN_P2".into(),
-                    detail,
-                    "replace with stub-only todo!() until the unit promotes to P3",
-                    kernel_ir::idl::telemetry::Severity::Error,
-                    &m.path,
-                    None,
-                    m.domain.as_ref(),
-                    unit.map(|u| u.id.as_str()),
-                    phase,
-                    None,
-                    None,
-                ));
-            }
-        }
-        "rule-dag-purity/max-stubs-per-file" => {
-            let max = ctx.param_u32(&stub_active(ctx, unit), "max", 15);
-            if stub_count > max {
-                diags.push(emit_with_code(
-                    def,
-                    "MAX_STUBS_PER_FILE".into(),
-                    format!("{} stubs in one file (max {})", stub_count, max),
-                    "split the file or implement the stubs",
-                    kernel_ir::idl::telemetry::Severity::Error,
-                    &m.path,
-                    None,
-                    m.domain.as_ref(),
-                    unit.map(|u| u.id.as_str()),
-                    phase,
-                    None,
-                    None,
-                ));
-            }
+        "rule-dag-purity/stub-only-impl" | "rule-dag-purity/max-stubs-per-file" => {
+            // Heuristic stub-accounting lints retired with the
+            // codegendrop workorder: the two structural stub rules above
+            // (sentinel presence, zero-stubs) carry the whole contract.
         }
         _ => {}
     }
     diags
-}
-
-/// Does the rule's configured `active.target` glob list cover `layer`?
-fn active_target_covers(target: &str, layer: &str) -> bool {
-    target.split('|').any(|pattern| {
-        let pattern = pattern.trim();
-        pattern == layer
-            || pattern == format!("{layer}/**")
-            || pattern == format!("{layer}/*")
-            || pattern == "**"
-    })
-}
-
-fn stub_active(ctx: &RuleCtx<'_>, unit: Option<&super::context::UnitInfo>) -> super::context::ActiveRule {
-    let fallback_target = "core/**|adapters/**|routes/**|workers/**|wiring/**".to_string();
-    find_def("rule-dag-purity/max-stubs-per-file")
-        .and_then(|def| ctx.active_for(def, unit))
-        .unwrap_or(super::context::ActiveRule {
-            target: fallback_target,
-            exclude: None,
-            params: Value::Null,
-        })
 }
 
 fn first_marker(text: &str) -> &str {
@@ -438,12 +323,16 @@ fn pure_only(
         Some("py") => "lang-python",
         _ => "lang-rust",
     };
+    // Typed `plugins_config` read off the snapshot's resolved config
+    // (`lang-*.purity_banned_in_core`), with the structural default when
+    // the language section is absent.
     let banned_cfg: Vec<String> = ctx
-        .raw
-        .get("plugins_config")
-        .and_then(|pc| pc.get(lang))
-        .and_then(|l| l.get("purity_banned_in_core"))
-        .and_then(|v| v.as_array())
+        .input
+        .snapshot
+        .as_ref()
+        .and_then(|snap| snap.config.plugin_configs.get(lang))
+        .and_then(|lang_cfg| lang_cfg.get("purity_banned_in_core"))
+        .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
@@ -596,49 +485,6 @@ fn pure_signatures(
                 ));
             }
         }
-    }
-    diags
-}
-
-fn premature_tests(
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-    rank: Option<u8>,
-) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    let path_str = m.path.to_string_lossy();
-    let in_tests = m.layer == Some(kernel_ir::idl::workspace::LayerKind::Tests)
-        || path_str.contains("/tests/")
-        || path_str.contains(".test.")
-        || path_str.contains(".spec.");
-    if !in_tests {
-        return diags;
-    }
-    let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
-    let fires = match def.kebab.as_str() {
-        "rule-dag-purity/no-premature-tests" => rank.is_none_or(|r| r <= 2),
-        "rule-dag-purity/no-premature-domain-tests" => {
-            (kind == "domain" || kind == "plugin") && rank.is_some_and(|r| r <= 3)
-        }
-        _ => false,
-    };
-    if fires {
-        diags.push(emit_with_code(
-            def,
-            "PREMATURE_TESTS".into(),
-            format!("test file in {} unit at phase {}", kind, phase.unwrap_or("?")),
-            "delete the test file or promote the unit first",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            None,
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
     }
     diags
 }
@@ -920,40 +766,6 @@ fn error_erasure(
                 format!("error silently discarded: {}", snippet_of(text)),
                 "propagate Result or log-and-exit explicitly",
                 kernel_ir::idl::telemetry::Severity::Error,
-                &m.path,
-                Some(h.span),
-                m.domain.as_ref(),
-                unit.map(|u| u.id.as_str()),
-                phase,
-                h.symbol.clone(),
-                Some(snippet_of(text)),
-            ));
-        }
-    }
-    diags
-}
-
-fn silent_resilience(
-    _ctx: &RuleCtx<'_>,
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-    layer: Option<&'static str>,
-) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    if layer != Some("core") {
-        return diags;
-    }
-    for h in qid_hits(m, &["slop", "flow_math", "error"]) {
-        let text = hit_text(h);
-        if let Some(marker) = SILENT_RESILIENCE.iter().find(|m| text.contains(*m)) {
-            diags.push(emit_with_code(
-                def,
-                "SILENT_RESILIENCE".into(),
-                format!("fallback `{}` swallows failure state in core/", marker),
-                "return Result or make the degradation an explicit port",
-                kernel_ir::idl::telemetry::Severity::Warning,
                 &m.path,
                 Some(h.span),
                 m.domain.as_ref(),
@@ -1494,88 +1306,11 @@ fn forwards_parameters_verbatim(params: &str, args: &str) -> bool {
         && param_names == arg_names
 }
 
-
-
 fn call_text(h: &kernel_ir::idl::module_ir::AstCaptureHit) -> &str {
     h.metadata
         .get("purity_call")
         .map(String::as_str)
         .unwrap_or_else(|| hit_text(h))
-}
-
-fn premature_test_asts(
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-    rank: Option<u8>,
-    layer: Option<&'static str>,
-) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    if m.captures.get("tests").is_none_or(Vec::is_empty) {
-        return diags;
-    }
-    let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
-    let fires = match def.kebab.as_str() {
-        "rule-dag-purity/no-premature-tests" => rank.is_none_or(|r| r <= 2),
-        "rule-dag-purity/no-premature-domain-tests" => {
-            (kind == "domain" || kind == "plugin") && rank.is_some_and(|r| r <= 3)
-        }
-        // TEST_IN_PRODUCTION_LAYER_FORBIDDEN: test ASTs (`#[cfg(test)]`,
-        // `#[test]`, `describe(`, `func Test*`, `@pytest`) inside production
-        // layers are forbidden from P3 onward; the rule's `at_least:3` gate
-        // keeps it dormant below P3 and `target_applies` scopes it to
-        // flow|core|ports|adapters modules.
-        "rule-dag-purity/test-in-production-layer" => {
-            rank.is_some_and(|r| r >= 3) && in_production_layer(m, layer)
-        }
-        _ => false,
-    };
-    if fires {
-        let production_layer = def.kebab == "rule-dag-purity/test-in-production-layer";
-        let code = if production_layer {
-            "TEST_IN_PRODUCTION_LAYER_FORBIDDEN"
-        } else {
-            "PREMATURE_TEST_AST"
-        };
-        let detail = if production_layer {
-            format!(
-                "test AST node in production layer {} of {} unit at phase {}",
-                layer.unwrap_or("(unmapped production path)"),
-                kind,
-                phase.unwrap_or("?")
-            )
-        } else {
-            format!("test AST node in {} unit at phase {}", kind, phase.unwrap_or("?"))
-        };
-        diags.push(emit_with_code(
-            def,
-            code.into(),
-            detail,
-            "delete the inline test node or promote the unit first",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            m.captures.get("tests").and_then(|hits| hits.first()).map(|h| h.span),
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
-    }
-    diags
-}
-
-/// Does this module live in a production layer (flow/core/ports/adapters)?
-/// The mapped `layer` is authoritative; the path shape is the fallback for
-/// modules whose layer is not yet mapped (light-pass batches).
-fn in_production_layer(m: &ParsedModule, layer: Option<&str>) -> bool {
-    if matches!(layer, Some("flow" | "core" | "ports" | "adapters")) {
-        return true;
-    }
-    let path = m.path.to_string_lossy().replace('\\', "/");
-    path.split('/')
-        .any(|seg| matches!(seg, "flow" | "core" | "ports" | "adapters"))
 }
 
 fn premature_caching(
@@ -2116,42 +1851,6 @@ fn observed_cache_prefixes(text: &str) -> Vec<String> {
     out
 }
 
-fn unbounded_queries(
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    for (sql, span) in sql_statements(m) {
-        let Some((verb, _, _)) = sql_verb_table(&sql) else {
-            continue;
-        };
-        if verb != "select" {
-            continue;
-        }
-        let lowered = sql.to_ascii_lowercase();
-        if lowered.contains(" limit ") || lowered.contains("top ") || lowered.contains("fetch first") {
-            continue;
-        }
-        diags.push(emit_with_code(
-            def,
-            "UNBOUNDED_QUERY".into(),
-            format!("SELECT without LIMIT/TOP bound in {}", m.path.display()),
-            "bound the query (LIMIT / cursor pagination) or declare it in reads_tables with a documented ceiling",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            span,
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
-    }
-    diags
-}
-
 fn expand_contract_ddl(
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
@@ -2210,92 +1909,6 @@ fn expand_contract_ddl(
 /// cannot match its own pattern names inside a string (`"http.Get("` in
 /// a rule implementation is not an HTTP call). Escape-aware; triple-quoted
 /// Python strings are not handled — call text rarely spans them.
-fn strip_string_literals(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '"' || c == '\'' || c == '`' {
-            let iter = chars.by_ref();
-            while let Some(inner) = iter.next() {
-                if inner == '\\' {
-                    let _ = iter.next();
-                } else if inner == c {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn bounded_io(
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    for h in qid_hits(m, &["purity"]) {
-        let text = call_text(h);
-        // Match against code with string literals stripped: the pattern
-        // names themselves (`"http.Get("`, `".read()"`) occur as literals
-        // in rule implementations and test fixtures.
-        let code = strip_string_literals(&text);
-        let text = code.as_str();
-        // The bound must be visible AT the read site: a detached
-        // `let mut limited = stream.take(N); limited.read_to_end(..)`
-        // hides the bound from the call expression (SCN-CMP-FNEVASION-UNBOUNDED_IO-RS),
-        // while `stream.take(4096).read_to_end(..)` carries it inline (TN).
-        let receiver_chain = text.split(".read_to_end").next().unwrap_or("");
-        let read_on_expression = receiver_chain.contains('.') || receiver_chain.contains('(');
-        let bounded_inline = receiver_chain.contains(".take(");
-        let unbounded = if text.contains("read_to_end(") && read_on_expression && !bounded_inline {
-            Some("read_to_end without an inline take() bound")
-        } else if text.contains(".read_to_end(")
-            && !read_on_expression
-            && !receiver_chain.trim().is_empty()
-            && text.contains("let mut")
-        {
-            Some("read_to_end on a detached reader (bound assigned earlier)")
-        } else if text.contains(".recv()") && !text.contains("self.recv()") {
-            Some("bare channel recv() without timeout")
-        } else if text.contains(".accept()") || text.contains(".Accept()") {
-            Some("accept() without a bound")
-        } else if text.contains("io.ReadAll(") && !text.contains("LimitReader") {
-            Some("io.ReadAll without an io.LimitReader bound")
-        } else if text.contains("http.Get(") {
-            Some("http.Get on the default client (no timeout/context)")
-        } else if text.contains("fetch(") && !text.contains("signal") {
-            Some("fetch without an AbortSignal")
-        } else if (text.contains("requests.get(") || text.contains("urlopen("))
-            && !text.contains("timeout")
-        {
-            Some("HTTP GET without a timeout")
-        } else if is_unbounded_bare_read(text) {
-            Some("read() without a size bound")
-        } else {
-            None
-        };
-        let Some(detail) = unbounded else { continue };
-        diags.push(emit_with_code(
-            def,
-            "UNBOUNDED_IO".into(),
-            format!("{detail} in {}", m.path.display()),
-            "bound the read (take/limit), use recv_timeout, or cap the accept loop",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            Some(h.span),
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
-    }
-    diags
-}
 
 /// Only the buffer-less zero-arg `read()` stays flagged: it is the
 /// Python-style full read with no bound visible at the call site. Calls
@@ -2303,199 +1916,16 @@ fn bounded_io(
 /// `std::io::Read::read` takes `&mut`-passed buffers), a mutable-view
 /// helper (`as_mut_slice` / `as_bytes_mut`), a size, or a builder flag
 /// (`.read(true)`) — and are excluded.
-fn is_unbounded_bare_read(text: &str) -> bool {
-    let Some(open) = text.rfind(".read(") else { return false };
-    let rest = &text[open + ".read(".len()..];
-    let Some(close) = rest.find(')') else { return false };
-    rest[..close].trim().is_empty()
-}
-
-fn idempotent_mutations(
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-) -> Vec<Diagnostic> {
-    const TOKENS: [&str; 8] = [
-        "idempoten", "version", "dedup", "request_id", "client_token", "row_version",
-        "if_match", "sequence",
-    ];
-    let mut diags = Vec::new();
-    for h in m.captures.get("exports").into_iter().flatten() {
-        let Some(decl) = h.metadata.get("decl") else {
-            continue;
-        };
-        let Some((name, name_end)) = mutation_entry_name(decl) else {
-            continue;
-        };
-        if !is_mutating_name(&name) {
-            continue;
-        }
-        let Some(open) = decl[name_end..].find('(') else {
-            continue;
-        };
-        let params_start = name_end + open + 1;
-        let close = decl[params_start..]
-            .find(')')
-            .map(|c| params_start + c)
-            .unwrap_or(decl.len());
-        let params = &decl[params_start..close];
-        if TOKENS.iter().any(|t| params.contains(t)) {
-            continue;
-        }
-        diags.push(emit_with_code(
-            def,
-            "NON_IDEMPOTENT_MUTATION".into(),
-            format!("mutating entrypoint `{name}` lacks an idempotency token / row version"),
-            "take an idempotency_key or row_version parameter (or document the natural key)",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            Some(h.span),
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            Some(name.to_string()),
-            None,
-        ));
-    }
-    diags
-}
 
 /// Extract a mutating entrypoint name from an `exports` @decl capture in
 /// any language: Rust `pub fn create_x(`, TS `function createX(` /
 /// `createX(` (method shorthand), Go `func (r *S) CreateX(` /
 /// `func CreateX(`, Python `def create_x(` / `async def create_x(`.
 /// Returns the name and its end offset in `decl`.
-fn mutation_entry_name(decl: &str) -> Option<(String, usize)> {
-    let mut rest = decl.trim_start();
-    for prefix in ["export default ", "export ", "default ", "pub ", "async "] {
-        while let Some(stripped) = rest.strip_prefix(prefix) {
-            rest = stripped.trim_start();
-        }
-    }
-    let base = decl.len() - rest.len();
-    let name_start = if let Some(after) = rest.strip_prefix("function ") {
-        base + (rest.len() - after.len())
-    } else if let Some(after) = rest.strip_prefix("func ") {
-        let mut at = base + (rest.len() - after.len());
-        let tail = &decl[at..];
-        if let Some(after_paren) = tail.strip_prefix('(') {
-            if let Some(close) = after_paren.find(')') {
-                let after_close = &after_paren[close + 1..];
-                let skipped = after_close.len() - after_close.trim_start().len();
-                at += 1 + close + 1 + skipped;
-            }
-        }
-        at
-    } else if let Some(after) = rest.strip_prefix("def ") {
-        base + (rest.len() - after.len())
-    } else if let Some(after) = rest.strip_prefix("fn ") {
-        base + (rest.len() - after.len())
-    } else {
-        base
-    };
-    let tail = &decl[name_start..];
-    let name_end = tail
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(tail.len());
-    let name = &tail[..name_end];
-    if name.is_empty() {
-        return None;
-    }
-    Some((name.to_string(), name_start + name_end))
-}
 
 /// A mutating entrypoint name in snake_case (`create_charge`) or
 /// camelCase (`createCharge`): the verb must be followed by `_`, an
 /// uppercase letter, or the end of the name, so `creator` does not match.
-fn is_mutating_name(name: &str) -> bool {
-    const VERBS: [&str; 14] = [
-        "post", "create", "insert", "update", "upsert", "delete", "remove", "charge", "pay",
-        "refund", "transfer", "submit", "enqueue", "dispatch",
-    ];
-    VERBS.iter().any(|verb| match name.strip_prefix(verb) {
-        Some(rest) => {
-            rest.is_empty()
-                || rest.starts_with('_')
-                || rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        }
-        None => false,
-    })
-}
-
-fn high_cardinality_labels(
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-) -> Vec<Diagnostic> {
-    const HIGH_CARDINALITY_KEYS: [&str; 10] = [
-        "user_id", "request_id", "session_id", "trace_id", "span_id", "email", "ip_address",
-        "account_id", "order_id", "url",
-    ];
-    const LABEL_SINKS: [&str; 6] = ["label(", "attr(", "attribute(", "tag(", "set_label(", "record("];
-    let mut diags = Vec::new();
-    for h in qid_hits(m, &["purity"]) {
-        let text = call_text(h);
-        let lowered = text.to_ascii_lowercase();
-        let sink = LABEL_SINKS.iter().find(|s| lowered.contains(*s));
-        let key = HIGH_CARDINALITY_KEYS.iter().find(|k| lowered.contains(&format!("\"{k}\"")));
-        if sink.is_none() || key.is_none() {
-            continue;
-        }
-        diags.push(emit_with_code(
-            def,
-            "HIGH_CARDINALITY_TELEMETRY".into(),
-            format!("unhashed identifier `{}` as telemetry label key", key.unwrap_or(&"")),
-            "hash or bucket the identifier before it becomes a label key",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            Some(h.span),
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
-    }
-    diags
-}
-
-fn insecure_dev_shortcuts(
-    m: &ParsedModule,
-    def: &'static super::context::RuleDef,
-    unit: Option<&super::context::UnitInfo>,
-    phase: Option<&str>,
-) -> Vec<Diagnostic> {
-    const SHORTCUTS: [&str; 8] = [
-        "debug_assert", "skip_auth", "allow_all", "dangerously_", "disable_auth",
-        "bypass_auth", "catch_unwind", "unwrap_unchecked",
-    ];
-    const EXTERNAL_API_EXEMPT: [&str; 1] = ["dangerously_push_entry"];
-    let mut diags = Vec::new();
-    for h in qid_hits(m, &["purity"]) {
-        let text = call_text(h);
-        if EXTERNAL_API_EXEMPT.iter().any(|api| text.contains(api)) {
-            continue;
-        }
-        let Some(hit) = SHORTCUTS.iter().find(|s| text.contains(*s)) else { continue };
-        diags.push(emit_with_code(
-            def,
-            "INSECURE_DEV_SHORTCUT".into(),
-            format!("dev shortcut `{hit}` in adapter {}", m.path.display()),
-            "remove the debug/backdoor path or gate it behind a test-only fake",
-            kernel_ir::idl::telemetry::Severity::Error,
-            &m.path,
-            Some(h.span),
-            m.domain.as_ref(),
-            unit.map(|u| u.id.as_str()),
-            phase,
-            None,
-            None,
-        ));
-    }
-    diags
-}
 
 fn is_numeric_literal(text: &str) -> bool {
     let trimmed = text.trim();

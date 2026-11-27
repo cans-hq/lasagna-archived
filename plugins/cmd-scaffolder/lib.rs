@@ -11,6 +11,14 @@ use plugin_abi::idl::hooks::{CommandPlugin, CommandSpec, ExitCode, ReportSink};
 
 pub struct CmdScaffolderPlugin;
 
+/// Canonical default control plane (`assets/lasagna.yaml.tmpl`) parsed
+/// into the resolved config: the CLI's bootstrap `init` path assembles its
+/// synthesized snapshot from this when the repo has no prior
+/// `lasagna.yaml` (codegendrop Agent 4; ARCH §8.7 steps 1-3).
+pub fn default_control_plane() -> Result<kernel_ir::idl::config::ResolvedGlobalConfig, String> {
+    core::init_support::default_control_plane()
+}
+
 impl CommandPlugin for CmdScaffolderPlugin {
     fn spec(&self) -> CommandSpec { flow::spec() }
     fn run(

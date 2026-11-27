@@ -881,21 +881,21 @@ pub fn plan_demote_unit(
         ));
     }
     let cascade = matches!(opts.mode, DemoteMode::Soft { cascade: true });
-    let restore = matches!(opts.mode, DemoteMode::Restore);
-    let mut restore_anchor_sha: Option<String> = None;
-    if restore {
-        restore_anchor_sha = unit.manifest.phase_anchors.get(target).cloned();
-        if restore_anchor_sha.is_none() {
-            blockers.push(lifecycle_diag(
-                "lifecycle-sdd/anchor-missing",
-                Severity::Error,
-                unit,
-                current,
-                format!("no phase anchor recorded for restore target {}", target.0),
-                "restore needs a stamped phase_anchors entry for the target phase",
-            ));
-        }
+    // Demotions are soft phase/anchor transitions only (codegendrop: the
+    // destructive `--restore` code-wiping path is retired; a restore-shaped
+    // mode is treated as a plain soft demotion, and the historical
+    // `restore_anchor_sha` stays unpopulated on the plan).
+    if !matches!(opts.mode, DemoteMode::Soft { cascade: _ }) {
+        blockers.push(lifecycle_diag(
+            "lifecycle-sdd/demote-noop",
+            Severity::Error,
+            unit,
+            current,
+            format!("demote mode {:?} is not supported; demotions are --soft phase transitions", opts.mode),
+            "re-run with --soft (optionally --cascade)",
+        ));
     }
+    let restore_anchor_sha: Option<String> = None;
     if let Some(spec) = target_spec {
         let (_, mount_blockers) = app_mount_gates(unit, target, spec, snap);
         blockers.extend(mount_blockers);

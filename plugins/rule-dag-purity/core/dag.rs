@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
-use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule, hex_encode};
+use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule, hex_encode};
 use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
@@ -36,10 +36,9 @@ pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
 }
 fn batch_cross_edges<'a>(
     batch: &'a [ParsedModule],
-    cfg: &Value,
     ctx: &RuleCtx<'_>,
 ) -> Vec<(String, String, &'a ParsedModule, String)> {
-    let edges = import_edges_from_cfg(cfg);
+    let edges = ctx.input.import_edges.clone();
     let by_path: BTreeMap<&Path, &ParsedModule> =
         batch.iter().map(|m| (m.path.as_path(), m)).collect();
     let mut out = Vec::new();
@@ -89,61 +88,16 @@ fn owning_unit_kind(ctx: &RuleCtx<'_>, path: &Path) -> Option<(String, &'static 
     };
     Some((unit.id, kind))
 }
-fn graph_from_cfg(cfg: &Value) -> Option<DomainGraph> {
-    let g = cfg.get("graph")?;
-    let nodes: Vec<kernel_ir::idl::workspace::DomainId> = g
-        .get("nodes")?
-        .as_array()?
-        .iter()
-        .filter_map(|n| n.as_str().map(|s| kernel_ir::idl::workspace::DomainId(s.to_string())))
-        .collect();
-    let edges: Vec<kernel_ir::idl::module_ir::DomainGraphEdge> = g
-        .get("edges")?
-        .as_array()?
-        .iter()
-        .filter_map(|e| {
-            let from = e.get("from")?.as_str()?;
-            let to = e.get("to")?.as_str()?;
-            let via: Vec<std::path::PathBuf> = e
-                .get("via_files")?
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str().map(std::path::PathBuf::from))
-                .collect();
-            Some(kernel_ir::idl::module_ir::DomainGraphEdge {
-                from: kernel_ir::idl::workspace::DomainId(from.to_string()),
-                to: kernel_ir::idl::workspace::DomainId(to.to_string()),
-                via_files: via,
-            })
-        })
-        .collect();
-    Some(DomainGraph { nodes, edges })
+fn graph_from_cfg(cfg: &Value, ctx: &RuleCtx<'_>) -> Option<DomainGraph> {
+    ctx.input.graph.clone().or_else(|| {
+        cfg.get("graph")
+            .and_then(|g| serde_json::from_value::<DomainGraph>(g.clone()).ok())
+    })
 }
-fn import_edges_from_cfg(cfg: &Value) -> Vec<ImportEdge> {
-    let mut out = Vec::new();
-    if let Some(edges) = cfg.get("import_edges").and_then(Value::as_array) {
-        for e in edges {
-            let src = e.get("src_file").and_then(Value::as_str);
-            let dst = e.get("dst_file").and_then(Value::as_str);
-            if let (Some(s), Some(d)) = (src, dst) {
-                out.push(ImportEdge {
-                    src_file: std::path::PathBuf::from(s),
-                    dst_file: std::path::PathBuf::from(d),
-                    dst_domain: e
-                        .get("dst_domain")
-                        .and_then(Value::as_str)
-                        .map(|x| kernel_ir::idl::workspace::DomainId(x.to_string())),
-                    dst_layer: None,
-                });
-            }
-        }
-    }
-    out
-}
-fn synthesize_graph(cfg: &Value, ctx: &RuleCtx<'_>) -> DomainGraph {
+fn synthesize_graph(ctx: &RuleCtx<'_>) -> DomainGraph {
     let mut nodes: BTreeSet<String> = BTreeSet::new();
     let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
-    for edge in import_edges_from_cfg(cfg) {
+    for edge in &ctx.input.import_edges {
         let Some(dst) = edge.dst_domain.as_ref().map(|d| d.0.clone()) else { continue };
         let Some((src_unit, _)) = owning_unit_kind(ctx, &edge.src_file) else { continue };
         if src_unit == dst {
@@ -168,7 +122,7 @@ fn synthesize_graph(cfg: &Value, ctx: &RuleCtx<'_>) -> DomainGraph {
 pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let ctx = RuleCtx::new(cfg);
     let mut diags = Vec::new();
-    for (src, dst, m, via) in batch_cross_edges(batch, cfg, &ctx) {
+    for (src, dst, m, via) in batch_cross_edges(batch, &ctx) {
         let Some(def) = super::context::find_def("rule-dag-purity/zero-cross-domain-imports")
         else {
             // core/ purity (lasagna.yaml#purity_banned_in_core) forbids expect():
@@ -195,7 +149,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             m.domain.as_ref(),
         ));
     }
-    let graph = graph_from_cfg(cfg).unwrap_or_else(|| synthesize_graph(cfg, &ctx));
+    let graph = graph_from_cfg(cfg, &ctx).unwrap_or_else(|| synthesize_graph(&ctx));
     if has_domain_cycles(&graph) {
         if let Some(def) = super::context::find_def("rule-dag-purity/dag-cycle-detected") {
             let file = batch
@@ -238,7 +192,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                         }
                     }
                 }
-                for edge in import_edges_from_cfg(cfg) {
+                for edge in &ctx.input.import_edges {
                     let Some(m) = by_path.get(edge.src_file.as_path()) else { continue };
                     if !matches!(m.layer, Some(kernel_ir::idl::workspace::LayerKind::Flow) | Some(kernel_ir::idl::workspace::LayerKind::Core)) {
                         continue;
@@ -354,7 +308,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
         // files attributes all its imported symbols to each destination,
         // since RawImport carries no resolved destination; the set is still
         // per-file, never global.)
-        let edges = import_edges_from_cfg(cfg);
+        let edges = ctx.input.import_edges.clone();
         let by_path: BTreeMap<&Path, &ParsedModule> =
             batch.iter().map(|m| (m.path.as_path(), m)).collect();
         let mut imported_by_file: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
@@ -399,7 +353,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
         }
     }
     if let Some(def) = super::context::find_def("rule-dag-purity/require-reachability-bfs") {
-        let edges = import_edges_from_cfg(cfg);
+        let edges = ctx.input.import_edges.clone();
         if !edges.is_empty() {
             let production_kinds: Vec<String> = ctx
                 .topology()
@@ -546,85 +500,68 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             .max();
         let gate_open = super::context::gate_allows(def.gate, workspace_rank);
         if gate_open {
-        if let Some(contracts) = cfg.get("contracts").and_then(Value::as_object) {
-            for (contract_id, state) in contracts {
-                let mode = state
-                    .get("topology_mode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("domain_federated");
-                if mode.eq_ignore_ascii_case("hub_and_spoke") {
-                    continue;
-                }
-                let max = state
-                    .get("max_dependents")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(8);
-                let mut dependents: Vec<&String> = Vec::new();
-                if let Some(units) = cfg.get("units").and_then(Value::as_object) {
-                    for (unit_id, unit) in units {
-                        let pinned = unit
-                            .get("manifest")
-                            .and_then(|m| m.get("depends_on"))
-                            .and_then(Value::as_array)
-                            .map(|pins| {
-                                pins.iter().any(|pin| {
-                                    pin.get("contract_id")
-                                        .and_then(Value::as_str)
-                                        .map(|cid| cid == contract_id)
-                                        .unwrap_or(false)
-                                })
-                            })
-                            .unwrap_or(false);
-                        if pinned {
-                            dependents.push(unit_id);
-                        }
+            if let Some(snap) = &ctx.input.snapshot {
+                for (contract_id, state) in &snap.contracts {
+                    if state.topology_mode
+                        == kernel_ir::idl::workspace::ContractTopologyMode::HubAndSpoke
+                    {
+                        continue;
                     }
-                }
-                if !dependents.is_empty() && dependents.len() as u64 > max {
-                    diags.push(raw_emit(
-                        &def.kebab,
-                        "CONTRACT_BLAST_RADIUS_EXCEEDED",
-                        def.exit,
-                        format!(
-                            "contract {contract_id} has {} dependents (max {max}, mode {mode})",
-                            dependents.len()
-                        ),
-                        "split the contract, move shared types to kernel-ir, or reclassify as hub_and_spoke",
-                        kernel_ir::idl::telemetry::Severity::Error,
-                        &std::path::PathBuf::from("lasagna.yaml"),
-                        None,
-                    ));
+                    let max = u64::from(state.max_dependents.unwrap_or(8));
+                    let dependents: Vec<&str> = snap
+                        .units
+                        .iter()
+                        .filter(|(_, unit)| {
+                            unit.manifest
+                                .depends_on
+                                .iter()
+                                .any(|pin| pin.contract_id == *contract_id)
+                        })
+                        .map(|(unit_id, _)| unit_id.0.as_str())
+                        .collect();
+                    if !dependents.is_empty() && dependents.len() as u64 > max {
+                        diags.push(raw_emit(
+                            &def.kebab,
+                            "CONTRACT_BLAST_RADIUS_EXCEEDED",
+                            def.exit,
+                            format!(
+                                "contract {} has {} dependents (max {}, mode {})",
+                                contract_id.0,
+                                dependents.len(),
+                                max,
+                                match state.topology_mode {
+                                    kernel_ir::idl::workspace::ContractTopologyMode::ConsumerDriven => "consumer_driven",
+                                    kernel_ir::idl::workspace::ContractTopologyMode::HubAndSpoke => "hub_and_spoke",
+                                    kernel_ir::idl::workspace::ContractTopologyMode::DomainFederated => "domain_federated",
+                                }
+                            ),
+                            "split the contract, move shared types to kernel-ir, or reclassify as hub_and_spoke",
+                            kernel_ir::idl::telemetry::Severity::Error,
+                            &std::path::PathBuf::from("lasagna.yaml"),
+                            None,
+                        ));
+                    }
                 }
             }
         }
-        }
     }
     if let Some(def) = super::context::find_def("rule-dag-purity/enforce-consumer-parity") {
-        if cfg
-            .get("contracts")
-            .and_then(|c| c.get("enforce_consumer_parity"))
-            .and_then(Value::as_bool)
+        if ctx
+            .input
+            .snapshot
+            .as_ref()
+            .map(|snap| snap.config.contracts.enforce_consumer_parity)
             .unwrap_or(true)
         {
-            if let Some(units) = cfg.get("units").and_then(Value::as_object) {
+            if let Some(snap) = &ctx.input.snapshot {
                 let mut per_contract: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
                     std::collections::BTreeMap::new();
-                for unit in units.values() {
-                    let Some(pins) = unit
-                        .get("manifest")
-                        .and_then(|m| m.get("depends_on"))
-                        .and_then(Value::as_array)
-                    else {
-                        continue;
-                    };
-                    for pin in pins {
-                        let (Some(cid), Some(pin_hash)) = (
-                            pin.get("contract_id").and_then(Value::as_str),
-                            pin.get("pinned_abi_hash").and_then(Value::as_str),
-                        ) else {
-                            continue;
-                        };
-                        per_contract.entry(cid).or_default().insert(pin_hash);
+                for unit in snap.units.values() {
+                    for pin in &unit.manifest.depends_on {
+                        per_contract
+                            .entry(pin.contract_id.0.as_str())
+                            .or_default()
+                            .insert(pin.pinned_abi_hash.as_str());
                     }
                 }
                 for (cid, hashes) in per_contract {
@@ -649,6 +586,7 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     }
     diags
 }
+
 /// Resolve the contract diff target and the file set both diff sides hash.
 /// Explicit `target` wins; otherwise the first contract in `snap.contracts`
 /// (BTreeMap order — deterministic) is diffed; with no contract state at all
