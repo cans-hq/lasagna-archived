@@ -9,7 +9,7 @@ use kernel_ir::idl::audit::TelemetrySink;
 use kernel_ir::idl::telemetry::{CheckOptions, ExecutionScope};
 use serde_json::{json, Value};
 
-use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use domain_containment::adapters::gix_worktree::{DetachedSignerAdapter, GixWorktreeAdapter};
 use domain_containment::flow::guard_scope::ContainmentPorts;
 use domain_pipeline::adapters::fs_snapshot::{
     enforce_yaml_strict, FsSnapshotAssembler,
@@ -35,8 +35,7 @@ use plugin_rule_topology::{RuleTopologyCstPlugin, RuleTopologyPlugin};
 use plugin_sync_harnesses::SyncHarnessesPlugin;
 
 use domain_containment::ContainmentScopeHook;
-use plugin_abi::idl::hooks::ScopeVerifyHook;
-use platform_cache::adapters::fs_store::FsCacheStore;
+use platform_cache::adapters::memory_store::MemoryCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 
 const IO_FAULT: i64 = -32603;
@@ -128,7 +127,7 @@ pub fn tool_check(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
     let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer), Some(prepared.snap.clone()))
         .with_affected_dirty(arg_bool(args, "affected"));
-    let cache = FsCacheStore::new(root.join(&prepared.cfg.platform.cache_dir));
+    let cache = MemoryCacheStore::default();
     let opts = CheckOptions {
         scope,
         fail_fast: true,
@@ -201,7 +200,7 @@ pub fn tool_sweep(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let lock_path = root.join(".lasagna/.lock");
     let quarantine_dir = root.join(&prepared.cfg.containment.sweep.quarantine_dir);
     let worktree = GixWorktreeAdapter;
-    let signer = SshSignerAdapter;
+    let signer = DetachedSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
     let patterns = prepared.cfg.containment.sweep.auto_purge_patterns.clone();

@@ -15,7 +15,7 @@ use plugin_abi::idl::hooks::{
 
 use crate::core::report_plan::{
     apply_baseline_ratchet, build_baseline_debt_diagnostics, build_check_report,
-    build_repo_map_markdown, normalized_ast_hash, prune_resolved_baseline,
+    normalized_ast_hash, prune_resolved_baseline,
 };
 use crate::core::stage_plan::{
     compute_affected_units, filter_diagnostics_by_scope, lifecycle_describe_config,
@@ -94,8 +94,12 @@ pub fn load_workspace_snapshot(root: &Path, ports: &PipelinePorts<'_>) -> Result
     Ok(ports.reader.load_snapshot(root)?)
 }
 
-pub fn collect_workspace_modules(snap: &WorkspaceSnapshot, ports: &PipelinePorts<'_>) -> Result<Vec<ParsedModule>, PipelineError> {
-    Ok(ports.reader.collect_modules(snap)?)
+pub fn collect_workspace_modules(
+    snap: &WorkspaceSnapshot,
+    ports: &PipelinePorts<'_>,
+    langs: &[&dyn plugin_abi::idl::hooks::LanguagePlugin],
+) -> Result<Vec<ParsedModule>, PipelineError> {
+    Ok(ports.reader.collect_modules(snap, langs)?)
 }
 
 pub fn execute_check(
@@ -230,6 +234,7 @@ fn persist_pass_artifacts(
     all_diags: &[Diagnostic],
     hooks: &HookBundle<'_>,
     ports: &PipelinePorts<'_>,
+    scope_guard: Option<&dyn ScopeVerifyHook>,
     git_sha: Option<&str>,
 ) -> Result<(), PipelineError> {
     if ratchet_has_errors(all_diags, baseline, snap, &module_hashes_of(modules)) { return Ok(()); }
@@ -246,22 +251,21 @@ fn persist_pass_artifacts(
     if !opts.no_sync && !opts.strict {
         sync_harness_fences(root, snap, hooks, ports, w)?;
     }
-    let main_worktree = is_main_worktree(root);
-    Ok(w.write_repo_map(root, &build_repo_map_markdown(snap), opts.strict, main_worktree)?)
-}
-
-/// Main-worktree policy (ARCH §6.1/§6.3): the root `REPO_MAP.md` is written
-/// only in the main worktree; linked worktrees render into
-/// `.lasagna/cache/REPO_MAP.md` so concurrent worktrees never fight over
-/// the committed map. A linked worktree carries `.git` as a pointer file,
-/// the main worktree as a directory — that, not the checked-out branch
-/// name, is the repo policy. (No config names an integration branch, and
-/// the old `main|master|development` list misclassified linked worktrees
-/// on an integration branch as main worktrees.)
-fn is_main_worktree(root: &Path) -> bool {
-    std::fs::metadata(root.join(".git"))
-        .map(|meta| meta.is_dir())
-        .unwrap_or(false)
+    // The repo map is the sync plugin's canonical rendering (ARCH §8.2):
+    // the pipeline never duplicates the markdown layout. Without a sync
+    // plugin bound there is no canonical map to write, so the artifact is
+    // skipped rather than fabricated.
+    let Some(sync) = hooks.sync else {
+        return Ok(());
+    };
+    let units = snap.units.values().map(|u| RepoMapUnitEntry {
+        unit: UnitId(u.manifest.id.0.clone()),
+        phase: u.manifest.phase.clone(),
+        depends_on: u.manifest.depends_on.iter().map(|d| d.contract_id.clone()).collect(),
+    }).collect();
+    let map_md = sync.render_repo_map(&RepoMapSummary { units, config: snap.config.clone() });
+    let main_worktree = scope_guard.is_some_and(|guard| guard.is_main_worktree(root));
+    Ok(w.write_repo_map(root, &map_md, opts.strict, main_worktree)?)
 }
 
 fn emit_prune_audit(
@@ -360,11 +364,20 @@ fn run_static_stages(
     };
     let light = match &staged {
         Some(files) if !files.is_empty() => {
-            files.iter().map(|file| stage_module(snap, file)).collect::<Vec<ParsedModule>>()
+            let langs: Vec<&dyn plugin_abi::idl::hooks::LanguagePlugin> =
+                hooks.languages.iter().copied().collect();
+            files
+                .iter()
+                .map(|file| stage_module(snap, file, &langs))
+                .collect::<Vec<ParsedModule>>()
         }
         // No staged files (empty workspace, or a pool that stages nothing —
         // the test fakes): the light pass falls back to the reader.
-        _ => ports.reader.collect_modules(snap)?,
+        _ => {
+            let langs: Vec<&dyn plugin_abi::idl::hooks::LanguagePlugin> =
+                hooks.languages.iter().copied().collect();
+            ports.reader.collect_modules(snap, &langs)?
+        }
     };
     if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, baseline, &light, health, all_diags) {
         return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
@@ -486,7 +499,9 @@ fn run_remaining_stages(
         )?;
     }
     if stop_layer.is_none() {
-        persist_pass_artifacts(root, opts, snap, baseline, modules, all_diags, hooks, ports, git_sha)?;
+        persist_pass_artifacts(
+            root, opts, snap, baseline, modules, all_diags, hooks, ports, scope_guard, git_sha,
+        )?;
     }
     Ok(stop_layer)
 }

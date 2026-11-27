@@ -115,19 +115,6 @@ pub struct UnitsTopologyConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CodegenExemptionConfig {
-    pub paths: Vec<String>,
-    pub bypass_depth: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExemptionsConfig {
-    pub codegen: Option<CodegenExemptionConfig>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TopologyConfig {
     pub max_depth: u32,
     pub enforce_strict_whitelist: bool,
@@ -148,8 +135,6 @@ pub struct TopologyConfig {
     pub defaults: BTreeMap<String, UnitDefaultConfig>,
     pub banned_stems: Vec<String>,
     pub banned_patterns: Vec<String>,
-    #[serde(default)]
-    pub exemptions: Option<ExemptionsConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -333,20 +318,8 @@ pub struct ContainmentConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RemotePluginsConfig {
-    pub allowed_schemes: Vec<String>,
-    pub require_immutable_rev: bool,
-    pub enforce_offline_runtime: bool,
-    pub timeout_ms: u64,
-    pub download_dir: PathBuf,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PluginsConfig {
     pub lockfile: PathBuf,
-    pub index_cache: PathBuf,
-    pub remote: RemotePluginsConfig,
     #[serde(default)]
     pub builtin_enabled: Vec<String>,
 }

@@ -36,18 +36,23 @@ fn plugin_command_retired() {
     // subcommand catch-all owns unknown verbs, so the refusal surfaces as
     // the usage error (`unknown command`, EXIT 1) instead of clap's
     // exit-2 subcommand error.
-    let out = binary()
-        .current_dir(repo_root())
-        .args(["plugin", "doctor"])
-        .output()
-        .expect("spawn lasagna plugin doctor");
-    let code = out.status.code().unwrap_or(-1);
-    assert_eq!(code, 1, "retired subcommand must exit 1 (usage via external dispatch), got {code}");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("unknown command"),
-        "refusal names the retired verb: {stderr}"
-    );
+    // The codegen verb and the `x` dispatch stub retired with the
+    // codegen-idl / plugin-registry crates; every retired surface must
+    // fail as usage (exit 1), never silently no-op.
+    let retired: [&[&str]; 3] = [
+        &["plugin", "doctor"],
+        &["contract", "codegen", "kernel-ir"],
+        &["x", "scaffold"],
+    ];
+    for args in retired {
+        let out = binary()
+            .current_dir(repo_root())
+            .args(args)
+            .output()
+            .expect("spawn lasagna with a retired command");
+        let code = out.status.code().unwrap_or(-1);
+        assert_eq!(code, 1, "{args:?} must exit 1 as retired usage, got {code}");
+    }
 }
 
 #[test]

@@ -101,8 +101,6 @@ impl Fixture {
     }
 }
 
-const PLUGIN_ABI_PIN_MARKER: &str = "3b3e196f";
-
 pub(crate) fn walk_contract_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     let base = dir.to_path_buf();

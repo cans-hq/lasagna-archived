@@ -5,8 +5,7 @@ mod core;
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::reports::ContextPackReport;
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer};
-use plugin_abi::idl::hooks::{ContextPlugin, ContextSlice, PluginErr, RulePlugin};
-use serde_json::Value;
+use plugin_abi::idl::hooks::{ContextPlugin, ContextSlice, PluginErr, RuleEvalInput, RulePlugin};
 
 pub struct CtxBpePlugin;
 
@@ -20,7 +19,7 @@ impl RulePlugin for CtxBpePlugin {
     fn target_layer(&self) -> PipelineLayer {
         PipelineLayer::L2
     }
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-        flow::evaluate_l2_tokens(batch, cfg)
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
+        flow::evaluate_l2_tokens(batch, &flow::rule_input_cfg(input))
     }
 }

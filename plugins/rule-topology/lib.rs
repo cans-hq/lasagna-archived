@@ -4,8 +4,7 @@ mod core;
 
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer};
-use plugin_abi::idl::hooks::RulePlugin;
-use serde_json::Value;
+use plugin_abi::idl::hooks::{RuleEvalInput, RulePlugin};
 
 /// This plugin's rules registry (same file the docs test-plan lint reads);
 /// `core/whitelist.rs` uses it to recognize pragmas targeting
@@ -21,8 +20,8 @@ impl RulePlugin for RuleTopologyPlugin {
     // capture data, so they stay usable when tree-sitter did not run yet.
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L1 }
 
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-        flow::evaluate_path_batch(batch, cfg)
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
+        flow::evaluate_path_batch(batch, &flow::rule_input_cfg(input))
     }
 }
 
@@ -31,7 +30,7 @@ impl RulePlugin for RuleTopologyCstPlugin {
     // import edges, so they must run post-CST on parsed modules (WO-1.1.2).
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
 
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-        flow::evaluate_cst_batch(batch, cfg)
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
+        flow::evaluate_cst_batch(batch, &flow::rule_input_cfg(input))
     }
 }

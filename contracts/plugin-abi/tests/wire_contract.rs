@@ -104,7 +104,6 @@ fn demote_opts_and_plan_roundtrip() {
     let opts = DemoteOpts {
         mode: DemoteMode::Soft { cascade: true },
         reason: "rollback bad wave".into(),
-        forced: false,
     };
     let back = roundtrip(&opts);
     assert_eq!(back.reason, "rollback bad wave");

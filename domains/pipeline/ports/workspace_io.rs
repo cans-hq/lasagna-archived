@@ -27,6 +27,7 @@ pub trait WorkspaceReaderPort: Send + Sync {
     fn collect_modules(
         &self,
         snap: &WorkspaceSnapshot,
+        langs: &[&dyn LanguagePlugin],
     ) -> Result<Vec<ParsedModule>, WorkspaceIoError>;
 }
 pub trait DelegateRunnerPort: Send + Sync {

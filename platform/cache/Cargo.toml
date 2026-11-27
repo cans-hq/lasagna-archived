@@ -8,7 +8,5 @@ autotests = false
 path = "lib.rs"
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
-bincode.workspace = true
 blake3.workspace = true
 serde.workspace = true
-tempfile.workspace = true

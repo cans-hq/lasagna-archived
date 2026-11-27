@@ -6,12 +6,12 @@ use kernel_ir::idl::telemetry::{Diagnostic, LayerStatus, PipelineLayer, Severity
 use kernel_ir::idl::workspace::{UnitId, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
     CompilerSpec, HookBundle, LanguageGrammar, LanguagePlugin, LifecycleEvalInput,
-    ScopeVerifyHook, SemanticEvalInput,
+    RuleEvalInput, ScopeVerifyHook, SemanticEvalInput,
 };
 
 use crate::core::stage_plan::{
-    build_domain_graph, extract_published_contracts, global_rule_config,
-    resolve_max_workers, unit_of_path, unit_scope_specs, unit_stage_enabled, unit_test_globs,
+    build_domain_graph, extract_published_contracts, resolve_max_workers, unit_of_path,
+    unit_scope_specs, unit_stage_enabled, unit_test_globs,
 };
 use crate::flow::run_check::{PipelineError, PipelinePorts};
 
@@ -52,12 +52,14 @@ fn eval_rules_for_layer(
     import_edges: &[ImportEdge],
     target_layer: PipelineLayer,
 ) -> Vec<Diagnostic> {
-    let cfg = global_rule_config(snap, graph, import_edges);
+    // Typed rule input (codegendrop shared ABI): the snapshot, graph, and
+    // import edges are passed directly — no JSON config serialization.
+    let input = RuleEvalInput { snapshot: snap, graph, import_edges };
     hooks
         .rules
         .iter()
         .filter(|r| r.target_layer() == target_layer)
-        .flat_map(|r| r.evaluate(modules, &cfg))
+        .flat_map(|r| r.evaluate(modules, &input))
         .collect()
 }
 
@@ -166,7 +168,10 @@ pub fn collect_cst_modules(
     let langs: Vec<&dyn LanguagePlugin> = hooks.languages.iter().copied().collect();
     match ports.cst_pool {
         Some(pool) => Ok(pool.parse_with_grammars(snap, &collect_grammars(hooks), &langs, cache, baseline_digest)?),
-        None => Ok((ports.reader.collect_modules(snap)?, None)),
+        None => {
+            let langs: Vec<&dyn LanguagePlugin> = hooks.languages.iter().copied().collect();
+            Ok((ports.reader.collect_modules(snap, &langs)?, None))
+        }
     }
 }
 

@@ -1,14 +1,15 @@
 use std::path::PathBuf;
 
 use kernel_ir::idl::workspace::{
-    LockfileManifest, LockfilePluginEntry, LockfilePresetEntry, WorkspaceSnapshot,
+    LockfileManifest, LockfilePresetEntry, WorkspaceSnapshot,
 };
 use plugin_abi::idl::hooks::{ExitCode, PluginErr};
 
 use super::scaffold_plan::{flag_value, usage_exit, LOCKFILE_REL};
 
-/// Serialize the lockfile manifest exactly as pinned on disk (`schema_version`,
-/// presets, plugins; builtin plugins stay `abi`-less per the doctor contract).
+/// Serialize the lockfile manifest exactly as pinned on disk (`schema_version`
+/// and presets; the plugins fetch ledger was removed with the plugin
+/// registry).
 pub fn render_lockfile(snapshot: &WorkspaceSnapshot) -> Result<String, PluginErr> {
     let mut presets = std::collections::BTreeMap::new();
     for (id, preset) in &snapshot.locked_presets {
@@ -21,21 +22,7 @@ pub fn render_lockfile(snapshot: &WorkspaceSnapshot) -> Result<String, PluginErr
             },
         );
     }
-    let mut plugins = std::collections::BTreeMap::new();
-    for (id, plugin) in &snapshot.locked_plugins {
-        plugins.insert(
-            id.clone(),
-            LockfilePluginEntry {
-                source: source_uri_text(&plugin.source),
-                runtime: None,
-                sha256: hex32(&plugin.sha256),
-                commit_sha: plugin.commit_sha.clone(),
-                hooks: plugin.hooks.clone(),
-                abi: None,
-            },
-        );
-    }
-    let lock = LockfileManifest { schema_version: 1, presets, plugins };
+    let lock = LockfileManifest { schema_version: 1, presets };
     serde_yml::to_string(&lock).map_err(|err| PluginErr {
         code: "SCAFFOLD_LOCKFILE_FAULT".into(),
         message: format!("lasagna.lock serialize fault: {err}"),

@@ -1,6 +1,6 @@
 
 use kernel_ir::idl::reports::{
-    ActionReceiptReport, CheckReport, CheckUnitDetail, CodegenReport, ContextPackReport,
+    ActionReceiptReport, CheckReport, CheckUnitDetail, ContextPackReport,
     ContractDiffEntry, ContractDiffReport, DemoteReport, DiagnosticCluster, InitReport,
     PluginDoctorReport, PromoteReport, ScreenPayload, SweepReport,
 };
@@ -1918,62 +1918,6 @@ fn contract_diff_exit_reason(r: &ContractDiffReport) -> String {
 }
 
 
-pub fn render_codegen_screen(r: &CodegenReport) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let header = format!(
-        "LASAGNA CONTRACT CODEGEN · target: {} · {} · idl: {} · {}ms",
-        r.target.0,
-        if r.strict { "--strict" } else { "permissive" },
-        r.idl_kind,
-        group_thousands(r.elapsed_ms)
-    );
-    let parity = format!(
-        "idl_blake3: {} · gen_blake3: {} ({}) · trace: {}",
-        r.idl_blake3,
-        r.gen_blake3,
-        if r.parity_ok {
-            "PARITY OK"
-        } else {
-            "PARITY MISMATCH"
-        },
-        trace_short(&r.trace_id)
-    );
-    lines.push(rule_line());
-    lines.push(format!(" {header}"));
-    lines.push(format!(" {parity}"));
-    lines.push(rule_line());
-    lines.push(String::new());
-
-    lines.push(format!(
-        "CODEGEN PARITY VIOLATIONS (EXIT {} · {} FAILURES)",
-        r.exit_code,
-        r.violations.len()
-    ));
-    lines.push(format!(
-        "  {:<40}{:<11}{:<29}{}",
-        "FILE / TARGET", "LINE:COL", "RULE", "DETAIL"
-    ));
-    for v in &r.violations {
-        lines.push(format!(
-            "  {:<40}{:<11}{:<29}{}",
-            v.file.display(),
-            format!("{}:{}", v.line, v.col),
-            v.rule_id,
-            v.detail
-        ));
-    }
-    if let Some(hint) = &r.fix_hint {
-        lines.push(String::new());
-        lines.push(format!("fix: {hint}"));
-    }
-    lines.push(String::new());
-    lines.extend(exit_box(
-        r.exit_code,
-        &format!("Codegen Parity Mismatch ({} failures)", r.violations.len()),
-        &r.next_actions,
-    ));
-    lines.join("\n")
-}
 
 
 pub fn render_init_screen(r: &InitReport) -> String {
@@ -2318,7 +2262,6 @@ pub fn render_screen(screen: &ScreenPayload<'_>) -> String {
         ScreenPayload::Demote(r) => render_demote_screen(r),
         ScreenPayload::Sweep(r) => render_sweep_screen(r),
         ScreenPayload::ContractDiff(r) => render_contract_diff_screen(r),
-        ScreenPayload::Codegen(r) => render_codegen_screen(r),
         ScreenPayload::Init(r) => render_init_screen(r),
         ScreenPayload::PluginDoctor(r) => render_plugin_doctor_screen(r),
         ScreenPayload::ActionReceipt(r) => render_receipt_screen(r),

@@ -21,68 +21,6 @@ const UNITS_PAGE_SIZE: u32 = 12;
 const DEFAULT_PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 500;
 const CLUSTER_SAMPLES: usize = 3;
-pub fn build_repo_map_markdown(snap: &WorkspaceSnapshot) -> String {
-    let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
-    let mut title_phase = snap
-        .lifecycle_schema
-        .phases
-        .first()
-        .map(|spec| spec.id.0.clone())
-        .unwrap_or_else(|| snap.lifecycle_schema.initial_phase.0.clone());
-    for (uid, unit) in &snap.units {
-        let kind = unit_kind_str(unit.manifest.kind).to_string();
-        let phase = unit.manifest.phase.0.clone();
-        if snap
-            .lifecycle_schema
-            .rank_of(&unit.manifest.phase)
-            .unwrap_or(0)
-            > snap
-                .lifecycle_schema
-                .rank_of(&PhaseId(title_phase.clone()))
-                .unwrap_or(0)
-        {
-            title_phase = phase.clone();
-        }
-        let mode = match unit.manifest.contract_mode {
-            kernel_ir::idl::workspace::ContractMode::Owned => "owned",
-            kernel_ir::idl::workspace::ContractMode::Consumer => "consumer",
-        }
-        .to_string();
-        let deps = if unit.manifest.depends_on.is_empty() {
-            "—".to_string()
-        } else {
-            unit.manifest
-                .depends_on
-                .iter()
-                .map(|pin| pin.contract_id.0.clone())
-                .collect::<Vec<String>>()
-                .join(", ")
-        };
-        rows.push((uid.0.clone(), kind, phase, mode, deps));
-    }
-    rows.sort();
-    let mut out = String::new();
-    out.push_str(&format!("# REPO_MAP.md (Phase: {title_phase})\n\n"));
-    out.push_str("| Unit | Kind | Phase | Mode | Depends On |\n");
-    out.push_str("|---|---|---|---|---|\n");
-    for (unit, kind, phase, mode, deps) in rows {
-        out.push_str(&format!("| `{unit}` | `{kind}` | `{phase}` | `{mode}` | {deps} |\n"));
-    }
-    out
-}
-fn unit_kind_str(kind: Option<UnitKind>) -> &'static str {
-    match kind {
-        Some(UnitKind::Domain) | None => "domain",
-        Some(UnitKind::Kernel) => "kernel",
-        Some(UnitKind::Plugin) => "plugin",
-        Some(UnitKind::Contract) => "contract",
-        Some(UnitKind::App) => "app",
-        Some(UnitKind::Frontend) => "frontend",
-        Some(UnitKind::Platform) => "platform",
-        Some(UnitKind::Package) => "package",
-        Some(UnitKind::Infra) => "infra",
-    }
-}
 fn paths_equivalent(a: &Path, b: &Path) -> bool {
     path_segments(a) == path_segments(b)
 }
@@ -700,11 +638,13 @@ fn unit_phase_status(
                 .collect()
         })
         .unwrap_or_default();
+    // Stub-rule hits counted by normalized rule leaf family (rule metadata,
+    // not a raw substring of the rule id).
     let stubs_illegal = diags
         .iter()
         .filter(|diag| {
             diag.severity == Severity::Error
-                && diag.rule_id.to_lowercase().contains("stub")
+                && leaf_in_family(&normalized_rule_leaf(&diag.rule_id), &["STUB", "ZERO_STUBS"])
                 && (diag.unit.as_deref() == Some(uid.0.as_str())
                     || layer_of_file_in_unit(unit, &diag.file).is_some())
         })

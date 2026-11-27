@@ -59,19 +59,6 @@ pub(crate) fn external_root_files(snap: &WorkspaceSnapshot) -> Vec<PathBuf> {
     out.dedup();
     out
 }
-pub(crate) fn extra_production_root_files(snap: &WorkspaceSnapshot) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    for pattern in &snap.config.reachability.extra_production_roots {
-        let prefix = pattern.trim_end_matches("/**").trim_end_matches('/');
-        if prefix.is_empty() {
-            continue;
-        }
-        collect_root_files(&resolved_external_root(snap, Path::new(prefix)), 0, &mut out);
-    }
-    out.sort();
-    out.dedup();
-    out
-}
 pub(crate) fn unit_of_path<'a>(
     snap: &'a WorkspaceSnapshot,
     path: &Path,
@@ -522,7 +509,7 @@ pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option
 fn fallback_phase_spec(schema: &LifecycleSchema, phase: &PhaseId) -> PhaseSpec {
     PhaseSpec {
         id: phase.clone(),
-        rank: schema.rank_of(phase).unwrap_or(0),
+        rank: schema.phase_rank(phase).unwrap_or(0),
         allowed_next: Vec::new(),
         approval: ApprovalPolicy::Auto,
         escalate_signed_if: Vec::new(),
@@ -556,92 +543,6 @@ pub fn unit_scope_specs(snap: &WorkspaceSnapshot) -> Vec<UnitScopeSpec> {
                 .unwrap_or_else(|| fallback_phase_spec(&snap.lifecycle_schema, &unit.manifest.phase)),
         })
         .collect()
-}
-pub fn global_rule_config(
-    snap: &WorkspaceSnapshot,
-    graph: &DomainGraph,
-    import_edges: &[ImportEdge],
-) -> serde_json::Value {
-    let snapshot_value = serde_json::to_value(snap).unwrap_or(serde_json::Value::Null);
-    let mut root = if snapshot_value.is_object() {
-        snapshot_value
-    } else {
-        serde_json::json!({})
-    };
-    if let Some(obj) = root.as_object_mut() {
-        obj.insert(
-            "graph".to_string(),
-            serde_json::to_value(graph).unwrap_or(serde_json::Value::Null),
-        );
-        let edges_value = serde_json::Value::Array(
-            import_edges
-                .iter()
-                .map(|edge| {
-                    serde_json::json!({
-                        "src_file": edge.src_file.display().to_string(),
-                        "dst_file": edge.dst_file.display().to_string(),
-                        "dst_domain": edge.dst_domain.as_ref().map(|d| d.0.as_str()),
-                    })
-                })
-                .collect(),
-        );
-        obj.insert("import_edges".to_string(), edges_value);
-        let external_files: Vec<serde_json::Value> = external_root_files(snap)
-            .iter()
-            .map(|path| serde_json::Value::String(path.to_string_lossy().into_owned()))
-            .collect();
-        obj.insert(
-            "external_root_files".to_string(),
-            serde_json::Value::Array(external_files),
-        );
-        let extra_files: Vec<serde_json::Value> = extra_production_root_files(snap)
-            .iter()
-            .map(|path| serde_json::Value::String(path.to_string_lossy().into_owned()))
-            .collect();
-        obj.insert(
-            "extra_production_root_files".to_string(),
-            serde_json::Value::Array(extra_files),
-        );
-        let reachability =
-            serde_json::to_value(&snap.config.reachability).unwrap_or(serde_json::Value::Null);
-        obj.insert("reachability".to_string(), reachability);
-        let lifecycle =
-            serde_json::to_value(&snap.config.lifecycle).unwrap_or(serde_json::Value::Null);
-        obj.insert("lifecycle".to_string(), lifecycle);
-        let overrides = serde_json::to_value(&snap.config.lifecycle.phase_overrides)
-            .unwrap_or(serde_json::Value::Null);
-        obj.insert("phase_overrides".to_string(), overrides);
-        // PhaseSpec.lexical_bans ride the unit entries so rule plugins can
-        // enforce them without re-deriving the effective spec per phase.
-        for (uid, unit) in &snap.units {
-            let bans = effective_phase_spec(snap, &unit.manifest.phase)
-                .map(|spec| {
-                    spec.lexical_bans
-                        .iter()
-                        .map(|(glob, tokens)| {
-                            serde_json::json!({
-                                "target": glob.0.as_str(),
-                                "banned": tokens,
-                            })
-                        })
-                        .collect::<Vec<serde_json::Value>>()
-                })
-                .unwrap_or_default();
-            if bans.is_empty() {
-                continue;
-            }
-            if let Some(entry) = obj
-                .get_mut("units")
-                .and_then(serde_json::Value::as_object_mut)
-                .and_then(|units| units.get_mut(&uid.0))
-            {
-                entry
-                    .as_object_mut()
-                    .map(|map| map.insert("lexical_bans".to_string(), serde_json::Value::Array(bans)));
-            }
-        }
-    }
-    root
 }
 pub fn resolve_max_workers(spec: &str) -> usize {
     let trimmed = spec.trim();
@@ -739,8 +640,6 @@ pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
     }
     diags
 }
-pub(crate) const INVALID_PRAGMA_RULE_ID: &str = "pipeline/invalid-pragma";
-pub(crate) const STUB_UNTIL_RULE_ID: &str = "stub-until";
 #[allow(dead_code)]
 pub fn contract_diff_diagnostics(report: &ContractDiffReport) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = report

@@ -21,7 +21,6 @@ use crate::ports::workspace_io::{SnapshotAssemblerPort, WorkspaceIoError};
 
 const RESOLVER_CONFIG_FILES: [&str; 5] =
     ["Cargo.toml", "Cargo.lock", "tsconfig.json", "go.mod", "pyproject.toml"];
-const EXTERNAL_CONTRACT_PHASE: &str = "P4";
 
 /// Strict YAML gate for control-plane files (rejects anchors/aliases and
 /// duplicate keys; ARCH §5.1 Strict Control-Plane Parsing).
@@ -358,6 +357,7 @@ fn external_contract_state(
     alias: &str,
     content: &[u8],
     cfg: &ResolvedGlobalConfig,
+    top_phase: &PhaseId,
 ) -> ContractState {
     ContractState {
         id: contract_id.clone(),
@@ -370,7 +370,7 @@ fn external_contract_state(
         abi_hash: hash_bytes(&[content, contract_id.0.as_bytes()]),
         exported_types: Vec::new(),
         const_decls: Vec::new(),
-        phase: PhaseId(EXTERNAL_CONTRACT_PHASE.into()),
+        phase: top_phase.clone(),
         published_anchor: None,
     }
 }
@@ -432,16 +432,6 @@ impl SnapshotAssemblerPort for FsSnapshotAssembler {
     }
 }
 
-/// `P<n>` spelling to rank, for the placeholder initial phase only.
-/// See the NOTE at the `initial_phase` computation in `assemble_snapshot`.
-fn phase_rank_of(phase: &PhaseId) -> Option<u8> {
-    let digits = phase.0.strip_prefix('P')?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<u8>().ok()
-}
-
 fn assemble_snapshot(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
@@ -451,26 +441,32 @@ fn assemble_snapshot(
     let mut units: BTreeMap<UnitId, UnitState> = BTreeMap::new();
     let mut contracts: BTreeMap<ContractId, ContractState> = BTreeMap::new();
     let mut owned_contract_roots: BTreeSet<String> = BTreeSet::new();
-    // The lifecycle ladder's first phase comes from config: the lowest-rank
-    // phase named in `lifecycle.phase_overrides`. The assembled schema is a
-    // placeholder until LifecycleSddPlugin.describe replaces it, but the
-    // value must already be the configured initial phase — it feeds the
-    // malformed-pragma fallback horizon (file_stage) and manifest-less
-    // units synthesized below. Only a config with no phases at all falls
-    // back to the preset's conventional first phase.
-    // NOTE: no LifecycleSchema exists yet at assembly time (the placeholder
-    // below is built with empty phases), and the config carries no rank
-    // data, so the lowest override key is picked by parsing its `P<n>`
-    // spelling here — the single remaining `P<n>` parse in the tree, kept
-    // local to this file instead of in `kernel-ir`. `LifecycleSddPlugin`
-    // replaces the placeholder with the real schema at describe time.
+    // The lifecycle ladder's entry phase comes from config: the first key
+    // of `lifecycle.phase_overrides` in the config's own (sorted) ladder
+    // order. The assembled schema is a placeholder until
+    // `LifecycleSddPlugin.describe` replaces it, but the value must already
+    // be the configured initial phase — it feeds the malformed-pragma
+    // fallback horizon (file_stage) and manifest-less units synthesized
+    // below. No phase id is ever parsed for its rank here; a config with
+    // no overrides at all yields an empty placeholder phase, which the
+    // describe-time schema replaces.
     let initial_phase = cfg
         .lifecycle
         .phase_overrides
         .keys()
-        .min_by_key(|phase| phase_rank_of(phase).unwrap_or(u8::MAX))
+        .next()
         .cloned()
-        .unwrap_or_else(|| PhaseId("P0".into()));
+        .unwrap_or_else(|| PhaseId(String::new()));
+    // External contracts sit at the top of the configured ladder (the last
+    // override key) — consumption-grade by construction, without a
+    // hardcoded phase literal.
+    let ladder_top = cfg
+        .lifecycle
+        .phase_overrides
+        .keys()
+        .next_back()
+        .cloned()
+        .unwrap_or_else(|| PhaseId(String::new()));
     let macro_roots = unit_root_rules(cfg);
     // Owner macro roots are processed before `contracts` (WO Agent 3 task 2):
     // an `owned` unit's real `UnitState` must already be in `units` when the
@@ -652,7 +648,7 @@ fn assemble_snapshot(
             }
             contracts.insert(
                 contract_id.clone(),
-                external_contract_state(&contract_id, &owner, alias, &content, cfg),
+                external_contract_state(&contract_id, &owner, alias, &content, cfg, &ladder_top),
             );
         }
     }

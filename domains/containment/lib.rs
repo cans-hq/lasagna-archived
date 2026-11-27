@@ -9,7 +9,7 @@ use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use plugin_abi::idl::hooks::{PluginErr, ScopeVerifyHook};
 
-use adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use adapters::gix_worktree::{DetachedSignerAdapter, GixWorktreeAdapter};
 use ports::git_containment::WorktreePort as _WorktreePort;
 use flow::guard_scope::{
     read_dirty_paths, read_head_sha, verify_l0_hard_locks, verify_l6_scope_and_locks_batch,
@@ -48,7 +48,7 @@ pub struct ContainmentScopeHook;
 impl ScopeVerifyHook for ContainmentScopeHook {
     fn verify_l0_hard_locks(&self, root: &Path, hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr> {
         let (fence_begin, fence_end, sync_targets) = sync_config(root);
-        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
+        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &DetachedSignerAdapter);
         verify_l0_hard_locks(root, hard_locks, &sync_targets, &fence_begin, &fence_end, &ports)
             .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })
     }
@@ -60,13 +60,13 @@ impl ScopeVerifyHook for ContainmentScopeHook {
         units: &[UnitScopeSpec],
         legacy_paths: &[PathBuf],
     ) -> Result<Vec<Diagnostic>, PluginErr> {
-        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
+        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &DetachedSignerAdapter);
         verify_l6_scope_and_locks_batch(root, scope, units, legacy_paths, &ports)
             .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })
     }
 
     fn dirty_paths(&self, root: &Path, base_ref: Option<&str>) -> Result<Vec<String>, PluginErr> {
-        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
+        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &DetachedSignerAdapter);
         let paths = match base_ref {
             Some(base) => {
                 ports
@@ -80,8 +80,12 @@ impl ScopeVerifyHook for ContainmentScopeHook {
         Ok(paths)
     }
 
+    fn is_main_worktree(&self, root: &Path) -> bool {
+        GixWorktreeAdapter::is_main_worktree(root)
+    }
+
     fn head_metadata(&self, root: &Path) -> Result<(String, String), PluginErr> {
-        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
+        let ports = ContainmentPorts::new(&GixWorktreeAdapter, &DetachedSignerAdapter);
         let sha = read_head_sha(root, &ports)
             .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })?;
         let branch = ports

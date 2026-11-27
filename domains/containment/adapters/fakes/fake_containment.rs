@@ -60,22 +60,8 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(self.dirty.clone())
     }
 
-    fn is_clean(&self, _root: &Path) -> Result<bool, ContainmentFault> {
-        Ok(self.dirty.is_empty())
-    }
-
-    fn hash_diff(&self, _root: &Path, anchor_sha: &str) -> Result<[u8; 32], ContainmentFault> {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"fake-hash-diff-v1\n");
-        hasher.update(anchor_sha.as_bytes());
-        hasher.update(b"\n");
-        for path in &self.dirty {
-            hasher.update(path.to_string_lossy().as_bytes());
-            hasher.update(b"\n");
-        }
-        Ok(*hasher.finalize().as_bytes())
-    }
-
+    
+    
     fn move_to_quarantine(
         &self,
         _root: &Path,
@@ -144,20 +130,7 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(manifest)
     }
 
-    fn checkout_restore(
-        &self,
-        _root: &Path,
-        anchor_sha: &str,
-        unit_root: &Path,
-    ) -> Result<(), ContainmentFault> {
-        let mut restored = self
-            .restored
-            .lock()
-            .map_err(|_| ContainmentFault::GitFault("fake restored ledger poisoned".into()))?;
-        restored.push(format!("{anchor_sha}:{}", unit_root.display()));
-        Ok(())
-    }
-
+    
     fn read_head_blob(&self, _root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
         let _ = path;
         Ok(Vec::new())
@@ -185,15 +158,10 @@ impl WorktreePort for FakeWorktreeAdapter {
     fn sync_harnesses_batch(
         &self,
         updates: &[(PathBuf, String)],
-        _fence_begin: &str,
-        _fence_end: &str,
     ) -> Result<(), ContainmentFault> {
-        let mut writes = self
-            .harness_writes
-            .lock()
-            .map_err(|_| ContainmentFault::GitFault("fake harness ledger poisoned".into()))?;
-        for (path, body) in updates {
-            writes.push((path.clone(), body.clone()));
+        match self.harness_writes.lock() {
+            Ok(mut writes) => writes.extend_from_slice(updates),
+            Err(_) => return Err(ContainmentFault::GitFault("fake harness slot poisoned".into())),
         }
         Ok(())
     }

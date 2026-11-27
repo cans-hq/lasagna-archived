@@ -197,15 +197,6 @@ pub fn read_dirty_paths(
 pub fn read_head_sha(root: &Path, ports: &ContainmentPorts<'_>) -> Result<String, ContainmentError> {
     Ok(ports.worktree.head_sha(root)?)
 }
-pub fn sync_harness_files(
-    updates: &[(PathBuf, String)],
-    fence_begin: &str,
-    fence_end: &str,
-    ports: &ContainmentPorts<'_>,
-) -> Result<(), ContainmentError> {
-    Ok(ports.worktree.sync_harnesses_batch(updates, fence_begin, fence_end)?)
-}
-
 /// Sweep execution lives in `flow::sweep`; re-exported here so existing
 /// `flow::guard_scope::run_sweep_*` call sites keep working.
 pub use super::sweep::{run_sweep_batch, run_sweep_report};

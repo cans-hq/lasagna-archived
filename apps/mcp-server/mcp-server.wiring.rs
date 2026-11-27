@@ -135,13 +135,14 @@ pub(crate) fn locked_state_of(
     cfg: &kernel_ir::idl::config::ResolvedGlobalConfig,
 ) -> Result<(BTreeMap<String, LockedPreset>, BTreeMap<String, LockedPlugin>), String> {
     let mut presets = BTreeMap::new();
-    let mut plugins = BTreeMap::new();
     let Ok(raw) = std::fs::read_to_string(root.join(&cfg.plugins.lockfile)) else {
-        return Ok((presets, plugins));
+        return Ok((presets, BTreeMap::new()));
     };
-    let Ok(lock) = serde_yml::from_str::<LockfileManifest>(&raw) else {
-        return Ok((presets, plugins));
-    };
+    // A present-but-malformed lockfile is a control-plane fault (strict
+    // schema: unknown fields like the removed `plugins` ledger fail loudly),
+    // never silently degraded to empty pins.
+    let lock: LockfileManifest = serde_yml::from_str(&raw)
+        .map_err(|err| format!("lasagna.lock failed strict schema validation: {err}"))?;
     for (id, entry) in lock.presets {
         presets.insert(id.clone(), LockedPreset {
             id,
@@ -149,16 +150,9 @@ pub(crate) fn locked_state_of(
             sha256: decode_hex32(&entry.sha256)?,
         });
     }
-    for (id, entry) in lock.plugins {
-        plugins.insert(id.clone(), LockedPlugin {
-            id,
-            source: parse_locked_source_uri(&entry.source)?,
-            sha256: decode_hex32(&entry.sha256)?,
-            commit_sha: entry.commit_sha,
-            hooks: entry.hooks,
-        });
-    }
-    Ok((presets, plugins))
+    // The lockfile's plugin fetch ledger was removed with the plugin
+    // registry; locked plugin state is always empty now.
+    Ok((presets, BTreeMap::new()))
 }
 
 
@@ -196,7 +190,7 @@ fn tool_def(name: &str, description: &str, properties: &[(&str, &str)]) -> Value
 /// retired with the plugin-registry unwiring (codegendrop): only the
 /// statically linked tools answer.
 pub fn list_tool_definitions(_root: &Path) -> Vec<Value> {
-    let mut tools = vec![
+    let tools = vec![
         tool_def("lasagna_check", "Run the L0-L6 gate and return structured diagnostics with the state footer", &[("scope", "string"), ("strict", "boolean"), ("base", "string"), ("affected", "boolean")]),
         tool_def("lasagna_ctx", "Pack workspace context with write locks and token budget counts", &[("domain", "string"), ("layer", "string"), ("tier", "string"), ("budget", "boolean")]),
         tool_def("lasagna_promote", "Execute the target-phase gate check and update the unit manifest to the target phase", &[("unit", "string"), ("phase", "string"), ("dry_run", "boolean"), ("sign", "boolean"), ("sig", "string")]),

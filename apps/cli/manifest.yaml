@@ -13,9 +13,9 @@ owns:
   - report-sink-router
 depends_on:
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "a44a7d48977eee957c8d13c87db1f574bdb8773a7a5530e99b643c44c12f5ede"
+    pinned_abi_hash: "319dde85e7d8572a52d36bda8f20371932e746a19d962563c4e09f58fa15736f"
   - contract_id: contracts.plugin-abi
-    pinned_abi_hash: "cd0ebf0b6b902709f534329cce5cebfb0db30cb4b8ee22a9bd1fd53551a5f743"
+    pinned_abi_hash: "67a2dd393aff850960586ecaa2a348257fc99332398206e8e9a14a9f62b3ae41"
 quarantined_fakes: {}
 phase_anchors:
   P0: "3450c8da7d4124852db86bd42a0a898811323223"

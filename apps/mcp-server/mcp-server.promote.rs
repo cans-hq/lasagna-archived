@@ -5,11 +5,11 @@
 
 use std::path::Path;
 
-use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use domain_containment::adapters::gix_worktree::{DetachedSignerAdapter, GixWorktreeAdapter};
 use domain_containment::flow::guard_scope::ContainmentPorts;
 use domain_containment::flow::transition::{execute_promote, execute_promote_wave};
 use domain_containment::ContainmentScopeHook;
-use platform_cache::adapters::fs_store::FsCacheStore;
+use platform_cache::adapters::memory_store::MemoryCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 use plugin_abi::idl::hooks::PromoteOpts;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
@@ -31,7 +31,7 @@ fn verify_unit_before_promote(
     target: &kernel_ir::idl::lifecycle::PhaseId,
 ) -> Result<(), (i64, String)> {
     let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
-    let cache = FsCacheStore::new(root.join(&prepared.cfg.platform.cache_dir));
+    let cache = MemoryCacheStore::default();
     let scope_hook = ContainmentScopeHook;
     let hooks = mounted_hooks(Some(&telemetry));
     match domain_pipeline::flow::verify_promote::verify_target_phase(
@@ -132,7 +132,7 @@ pub fn tool_promote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let lock_path = root.join(".lasagna/.lock");
     let graph = graph_of(&prepared.snap);
     let worktree = GixWorktreeAdapter;
-    let signer = SshSignerAdapter;
+    let signer = DetachedSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
     let sign = arg_bool(args, "sign");
@@ -147,7 +147,7 @@ pub fn tool_promote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
         let target_rank = prepared
             .snap
             .lifecycle_schema
-            .rank_of(&target)
+            .phase_rank(&target)
             .ok_or_else(|| usage(format!("unknown wave target phase `{}`", target.0)))?;
         let wave_units: Vec<kernel_ir::idl::workspace::UnitState> = prepared
             .snap
@@ -157,7 +157,7 @@ pub fn tool_promote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
                 prepared
                     .snap
                     .lifecycle_schema
-                    .rank_of(&unit.manifest.phase)
+                    .phase_rank(&unit.manifest.phase)
                     .is_some_and(|rank| rank < target_rank)
             })
             .cloned()

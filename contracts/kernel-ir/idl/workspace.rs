@@ -233,26 +233,9 @@ pub struct LockfilePresetEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LockfilePluginEntry {
-    pub source: String,
-    #[serde(default)]
-    pub runtime: Option<String>,
-    pub sha256: String,
-    #[serde(default)]
-    pub commit_sha: Option<String>,
-    pub hooks: Vec<PluginHookKind>,
-    /// Plugin-declared ABI SemVer; builtin plugins inherit the host ABI when
-    /// absent. External plugins missing the pin fail `plugin doctor`.
-    #[serde(default)]
-    pub abi: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LockfileManifest {
     pub schema_version: u32,
     pub presets: BTreeMap<String, LockfilePresetEntry>,
-    pub plugins: BTreeMap<String, LockfilePluginEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -268,23 +251,6 @@ pub struct BaselineEntry {
 pub struct BaselineFile {
     pub schema_version: u32,
     pub entries: Vec<BaselineEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IndexedCommandSpec {
-    pub name: String,
-    pub about: String,
-    pub plugin_id: String,
-    pub supports_report: bool,
-    pub supports_scope: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PluginIndex {
-    pub schema_version: u32,
-    pub commands: Vec<IndexedCommandSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

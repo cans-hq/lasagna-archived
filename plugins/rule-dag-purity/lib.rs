@@ -9,7 +9,7 @@ use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer};
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
-use plugin_abi::idl::hooks::{ContractDiffHook, RulePlugin};
+use plugin_abi::idl::hooks::{ContractDiffHook, RuleEvalInput, RulePlugin};
 use serde_json::Value;
 
 pub struct RuleDagPurityPlugin;
@@ -80,10 +80,10 @@ impl RulePlugin for RuleDagPurityPlugin {
     // AST purity rules are capture-dependent: they must execute post-CST (L3)
     // against parsed modules, never on the unparsed light pass (WO-1.1.2).
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate_purity(batch, cfg) }
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> { flow::evaluate_purity(batch, &flow::rule_input_cfg(input)) }
 }
 
 impl RulePlugin for RuleDagPurityCstPlugin {
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate_dag(batch, cfg) }
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> { flow::evaluate_dag(batch, &flow::rule_input_cfg(input)) }
 }

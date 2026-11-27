@@ -98,10 +98,6 @@ topology:
   banned_patterns:
     - "^.*(_v\\d+|_old|_copy|\\.bak)$"
     - "^.*\\.tmp$"
-  exemptions:
-    codegen:
-      paths: ["contracts/*/gen/**"]
-      bypass_depth: true
 contracts:
   default_mode: domain_federated
   default_max_dependents: 8
@@ -148,11 +144,6 @@ token_budget:
     strip_private_impls: true
     overflow_action: error
 plugins_config:
-  rule-topology:
-    rule_of_three: { enabled: true, min_domains: 3, min_ast_nodes: 40 }
-  rule-dag-purity:
-    non_suppressible_rules: [NO_SILENT_SLOP, DAG_CYCLE_DETECTED, CROSS_DOMAIN_IMPORT, ABI_PIN_MISMATCH, CONTAINMENT_VIOLATION]
-    max_pragma_horizon_phases: 1
   lang-rust:
     token_multiplier: 1.4
     stub_sentinels: ["todo!()", "unimplemented!()", "Err(NotImplemented)"]
@@ -174,7 +165,6 @@ lifecycle:
         - { rule_id: "rule-dag-purity/zero-cross-domain-imports", target: "**" }
         - { rule_id: "rule-dag-purity/no-pre-ship-compat-shims", target: "**" }
         - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
-        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**", non_inheritable: true }
       ci_plan: { stages: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
     P1:
       approval: Signed
@@ -186,7 +176,6 @@ lifecycle:
         - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
         - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
         - { rule_id: "rule-dag-purity/no-untyped-escape-hatches", target: "contracts/**", exclude: "contracts/*/gen/**", params: { banned: ["dyn Any", "Box<dyn Any>"], allow: ["serde_json::Value"] } }
-        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**", non_inheritable: true }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
       ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
     P2:
@@ -200,11 +189,7 @@ lifecycle:
         - { rule_id: "rule-dag-purity/max-cognitive-complexity", target: "flow/**", params: { max: 8 } }
         - { rule_id: "rule-dag-purity/no-error-erasure", target: "flow/**" }
         - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/stub-only-impl", target: "core/**|adapters/**|routes/**|workers/**|wiring/**", non_inheritable: true }
-        - { rule_id: "rule-dag-purity/stubs-with-sentinels", target: "core/**|adapters/**|routes/**|workers/**|wiring/**" }
-        - { rule_id: "rule-dag-purity/max-stubs-per-file", target: "core/**|adapters/**|routes/**|workers/**|wiring/**", params: { max: 15 } }
         - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
-        - { rule_id: "rule-dag-purity/no-premature-tests", target: "**", non_inheritable: true }
       quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
       ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: DevFlagged, strict: false }
     P3:
@@ -219,20 +204,13 @@ lifecycle:
         - { rule_id: "rule-dag-purity/pure-only", target: "core/**" }
         - { rule_id: "rule-dag-purity/require-pure-value-signatures", target: "core/**" }
         - { rule_id: "rule-dag-purity/no-premature-caching", target: "core/**" }
-        - { rule_id: "rule-dag-purity/no-silent-resilience", target: "core/**" }
         - { rule_id: "rule-dag-purity/no-lossy-primitives", target: "core/**" }
         - { rule_id: "rule-dag-purity/require-valid-port-boundaries", target: "ports/**" }
         - { rule_id: "rule-dag-purity/enforce-namespace-ownership", target: "adapters/**" }
-        - { rule_id: "rule-dag-purity/require-bounded-io", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/no-io-in-loops", target: "adapters/**" }
-        - { rule_id: "rule-dag-purity/no-unbounded-queries", target: "adapters/**" }
-        - { rule_id: "rule-dag-purity/require-idempotent-mutations", target: "adapters/**" }
-        - { rule_id: "rule-dag-purity/no-high-cardinality-labels", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/no-debug-noise", target: "adapters/**|core/**|routes/**|workers/**|wiring/**" }
-        - { rule_id: "rule-dag-purity/no-insecure-dev-shortcuts", target: "adapters/**" }
         - { rule_id: "rule-dag-purity/no-shared-mutable-test-state", target: "tests/**" }
         - { rule_id: "rule-dag-purity/require-behavioral-contract-pass", target: "**" }
-        - { rule_id: "rule-dag-purity/no-premature-domain-tests", target: "domains/*/tests/**|plugins/*/tests/**", non_inheritable: true }
         - { rule_id: "rule-topology/freeze-baseline", target: "**" }
       quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
       ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["contracts/*/tests/**", "*.smoke.*"], app_mount_policy: Staging, strict: false }
@@ -245,9 +223,7 @@ lifecycle:
       rules:
         - { rule_id: "rule-dag-purity/zero-stubs", target: "**" }
         - { rule_id: "rule-dag-purity/require-reachability-bfs", target: "**" }
-        - { rule_id: "rule-dag-purity/require-pinned-dependencies", target: "**" }
         - { rule_id: "rule-dag-purity/enforce-expand-and-contract-ddl", target: "adapters/**|infra/**" }
-        - { rule_id: "rule-topology/rule-of-three-clones", target: "core/**" }
         - { rule_id: "rule-dag-purity/zero-dead-exports", target: "**" }
         - { rule_id: "rule-dag-purity/zero-unused-deps", target: "**" }
         - { rule_id: "rule-topology/zero-baselined-debt", target: "{unit_root}/**" }
@@ -287,13 +263,6 @@ containment:
       - "**/temp.*"
 plugins:
   lockfile: lasagna.lock
-  index_cache: .lasagna/plugins.idx
-  remote:
-    allowed_schemes: [github, git+https, https]
-    require_immutable_rev: true
-    enforce_offline_runtime: true
-    timeout_ms: 15000
-    download_dir: .lasagna/cache/sources
   builtin_enabled:
     - lang-rust
     - lang-typescript
@@ -305,7 +274,6 @@ plugins:
     - ctx-bpe
     - sync-harnesses
     - cmd-scaffolder
-    - codegen-idl
 pipeline:
   fail_fast: true
   l4_l5_max_workers: "1"

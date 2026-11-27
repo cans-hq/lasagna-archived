@@ -39,6 +39,16 @@ impl LanguagePlugin for LangTypeScriptPlugin {
     fn imported_symbols_of(&self, specifier: &str) -> Vec<String> {
         core::source_text::imported_symbols_of(specifier)
     }
+    /// Inline pragma extraction (codegendrop shared ABI): this plugin owns
+    /// its language's comment syntax; malformed pragmas surface as
+    /// `pipeline/invalid-pragma` entries under the fallback horizon.
+    fn extract_inline_pragmas(
+        &self,
+        source: &str,
+        fallback_until: &PhaseId,
+    ) -> Vec<InlinePragma> {
+        core::source_text::extract_inline_pragmas(source, fallback_until)
+    }
     fn grammar(&self) -> LanguageGrammar { flow::grammar() }
     fn resolve_imports(
         &self,
@@ -68,9 +78,4 @@ impl LanguagePlugin for LangTypeScriptPlugin {
     }
 }
 
-/// Inline suppression and stub pragma extraction for TypeScript
-/// sources (`//` line comments). Agent 1 adds the trait method on
-/// `LanguagePlugin`; Agent 2's `file_stage` delegation calls this.
-pub fn extract_inline_pragmas(source: &str, fallback_until: &PhaseId) -> Vec<InlinePragma> {
-    core::source_text::extract_inline_pragmas(source, fallback_until)
-}
+

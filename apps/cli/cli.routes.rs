@@ -96,8 +96,6 @@ enum Commands {
         #[arg(long)]
         cascade: bool,
         #[arg(long)]
-        force: bool,
-        #[arg(long)]
         sign: bool,
         #[arg(long)]
         sig: Option<String>,
@@ -189,9 +187,9 @@ fn main() -> ExitCode {
             &root, unit.as_deref(), phase.as_deref(), wave.as_deref(), dry_run, sign,
             sig.as_deref(), format, output, allow_out, page, limit,
         ),
-        Commands::Demote { unit, phase, reason, soft, cascade, force, sign, sig } => {
+        Commands::Demote { unit, phase, reason, soft, cascade, sign, sig } => {
             wiring::run_demote_command(
-                &root, &unit, &phase, &reason, soft, cascade, force, sign, sig.as_deref(),
+                &root, &unit, &phase, &reason, soft, cascade, sign, sig.as_deref(),
                 format, output, allow_out, page, limit,
             )
         }

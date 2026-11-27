@@ -31,7 +31,11 @@ impl WorkspaceReaderPort for FakeWorkspaceReader {
     fn verify_l0_lockfiles(&self, _root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
         Ok(self.l0_diagnostics.clone())
     }
-    fn collect_modules(&self, _snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
+    fn collect_modules(
+        &self,
+        _snap: &WorkspaceSnapshot,
+        _langs: &[&dyn plugin_abi::idl::hooks::LanguagePlugin],
+    ) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
         Ok(self.modules.clone())
     }
 }
@@ -103,6 +107,10 @@ pub struct FakeScopeVerify {
     pub head: Option<(String, String)>,
 }
 impl ScopeVerifyHook for FakeScopeVerify {
+    fn is_main_worktree(&self, root: &Path) -> bool {
+        // Derived from the input (the fake has no repository handle).
+        !root.as_os_str().is_empty()
+    }
     fn verify_l0_hard_locks(
         &self,
         _root: &Path,

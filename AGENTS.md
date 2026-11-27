@@ -3,8 +3,8 @@
 > **Zero-Context Rule:** `lasagna-cli` eats its own dogfood. Follow L0–L6 rules literally. Zero direct imports between `domains/*` or between `plugins/*`.
 
 <!-- lasagna:begin -->
-- **Active Phase:** `P3` (22 unit(s) at the top phase).
-- **Phase Posture:** `P0:2 P3:20`.
+- **Active Phase:** `P3` (20 unit(s) at the top phase).
+- **Phase Posture:** `P0:2 P3:18`.
 - **DAG Law:** `domains/*` and `plugins/*` bind ONLY via `contracts/kernel-ir` and `contracts/plugin-abi`.
 - **Resource Profile:** Default `LASAGNA_RES=min` (`just check`, `just build`).
 <!-- lasagna:end -->

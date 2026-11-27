@@ -115,7 +115,7 @@ fn adapters_relative(spec: &str) -> bool {
 pub fn eval_typescript_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let phase = &input.target_phase;
-    let rank = input.lifecycle_schema.rank_of(phase).unwrap_or(0);
+    let rank = input.lifecycle_schema.phase_rank(phase).unwrap_or(0);
     let mut diags: Vec<Diagnostic> = Vec::new();
 
     for module in input.modules {

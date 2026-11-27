@@ -17,7 +17,6 @@ pub enum ScreenPayload<'a> {
     Demote(&'a DemoteReport),
     Sweep(&'a SweepReport),
     ContractDiff(&'a ContractDiffReport),
-    Codegen(&'a CodegenReport),
     Init(&'a InitReport),
     PluginDoctor(&'a PluginDoctorReport),
     ActionReceipt(&'a ActionReceiptReport),
@@ -332,31 +331,6 @@ pub struct ContractDiffReport {
     pub diffs: Vec<ContractDiffEntry>,
     pub consumers: Vec<ConsumerBlastRow>,
     pub page: PaginationState,
-    pub exit_code: u8,
-    pub next_actions: Vec<AgentAction>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodegenViolationRow {
-    pub file: PathBuf,
-    pub line: u32,
-    pub col: u32,
-    pub rule_id: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodegenReport {
-    pub trace_id: [u8; 16],
-    pub elapsed_ms: u64,
-    pub target: ContractId,
-    pub strict: bool,
-    pub idl_kind: String,
-    pub idl_blake3: String,
-    pub gen_blake3: String,
-    pub parity_ok: bool,
-    pub violations: Vec<CodegenViolationRow>,
-    pub fix_hint: Option<String>,
     pub exit_code: u8,
     pub next_actions: Vec<AgentAction>,
 }

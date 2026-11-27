@@ -29,7 +29,7 @@ pub const BANNED_ID_SUFFIXES: [&str; 4] = ["_old", "_copy", ".bak", ".tmp"];
 /// schema does not know falls back to its `P<n>` spelling — the same
 /// ordering the pre-migration `phase_rank` produced.
 pub fn schema_rank(snapshot: &WorkspaceSnapshot, phase: &PhaseId) -> u32 {
-    if let Some(rank) = snapshot.lifecycle_schema.rank_of(phase) {
+    if let Some(rank) = snapshot.lifecycle_schema.phase_rank(phase) {
         return rank;
     }
     phase_rank_of(phase).map(u32::from).unwrap_or(0)

@@ -68,3 +68,21 @@ fn l0_lockfile_presence_gate() {
         "the L0 fault names the missing control file: {stderr}"
     );
 }
+
+/// The lockfile is presets-only now (codegendrop A1): a stale `plugins:`
+/// ledger from the removed plugin registry must fail strict YAML parsing
+/// honestly instead of being silently ignored.
+#[test]
+fn lockfile_rejects_the_removed_plugins_ledger() {
+    let fixture = Fixture::new();
+    let (code, _stdout, _stderr) = fixture.run(&["check", "--strict"]);
+    assert_eq!(code, 0, "clean lockfile passes: strict check must be green");
+    let lock = fixture.root().join("lasagna.lock");
+    let patched = std::fs::read_to_string(&lock)
+        .expect("lock")
+        .replace("presets:", "plugins: {}\npresets:");
+    std::fs::write(&lock, patched).expect("tamper lock");
+    fixture.commit_all();
+    let (code, _stdout, stderr) = fixture.run(&["check", "--strict"]);
+    assert_ne!(code, 0, "stale plugins ledger must fail the parse: {stderr}");
+}

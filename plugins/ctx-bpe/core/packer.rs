@@ -30,7 +30,7 @@ struct Entry {
 }
 
 fn phase_rank(schema: &LifecycleSchema, id: &PhaseId) -> u32 {
-    schema.rank_of(id).unwrap_or(0)
+    schema.phase_rank(id).unwrap_or(0)
 }
 
 fn is_contract_module(module: &ParsedModule) -> bool {
@@ -502,7 +502,7 @@ fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<St
         .as_deref()
         .and_then(|root| root.rsplit('/').next().map(str::to_string));
     let mut access: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
-    let rank = slice.lifecycle_schema.rank_of(phase).unwrap_or(0);
+    let rank = slice.lifecycle_schema.phase_rank(phase).unwrap_or(0);
     // Walk the real preset phases by rank — synthesized `P{step}` ids break
     // the moment a preset names its phases differently.
     let phase_ids: Vec<&PhaseId> = slice

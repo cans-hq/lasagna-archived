@@ -1,17 +1,17 @@
-// Behavioral contract for the language-plugin ABI surface added in the P3
-// stabilization cycle: canonical ids/extensions, builtin grammar hooks, and
-// the shared symbol/import text interpretation defaults.
+// Behavioral contract for the language-plugin ABI surface: canonical
+// ids/extensions, builtin grammar hooks, and the required (no-default)
+// text-grammar methods every language plugin must own locally.
 //
 // Zero mocks/fakes: every assertion runs against the real plugin-abi contract
-// surface (real glob matching, real text interpretation, real tree-sitter
-// grammar objects from the workspace's own dependency graph).
+// surface (real glob matching, real trait surface, real tree-sitter grammar
+// objects from the workspace's own dependency graph).
 
 use kernel_ir::idl::module_ir::SymbolKind;
 use plugin_abi::idl::hooks::{CANONICAL_QUERY_KEYS, LanguagePlugin};
-use plugin_abi::idl::lang_text::{import_specifier_of, imported_symbols_of, symbol_kind_of_decl};
 
-/// A real LanguagePlugin implementing only the identity hooks; the
-/// interpretation defaults under test come from the contract itself.
+/// A real LanguagePlugin implementing only the identity hooks plus the
+/// required local text grammar (each lang plugin owns its own; there are no
+/// shared text defaults in `plugin-abi` any more).
 struct IdentityOnlyPlugin {
     id: &'static str,
     extensions: &'static [&'static str],
@@ -23,6 +23,22 @@ impl LanguagePlugin for IdentityOnlyPlugin {
     }
     fn file_extensions(&self) -> &'static [&'static str] {
         self.extensions
+    }
+    fn symbol_kind_of_decl(&self, _decl: &str) -> SymbolKind {
+        SymbolKind::Type
+    }
+    fn import_specifier_of(&self, statement: &str) -> String {
+        statement.trim().to_string()
+    }
+    fn imported_symbols_of(&self, _specifier: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn extract_inline_pragmas(
+        &self,
+        _source: &str,
+        _fallback_until: &kernel_ir::idl::lifecycle::PhaseId,
+    ) -> Vec<kernel_ir::idl::module_ir::InlinePragma> {
+        Vec::new()
     }
     fn grammar(&self) -> plugin_abi::idl::hooks::LanguageGrammar {
         unreachable!("grammar() is not part of the identity contract under test")
@@ -90,35 +106,18 @@ fn builtin_grammar_defaults_to_none_for_dynamic_plugins() {
 }
 
 #[test]
-fn symbol_kind_of_decl_maps_the_cross_language_decl_vocabulary() {
-    assert_eq!(symbol_kind_of_decl("fn run() {}"), SymbolKind::Function);
-    assert_eq!(symbol_kind_of_decl("pub async fn run() {}"), SymbolKind::Function);
-    assert_eq!(symbol_kind_of_decl("func Run() {}"), SymbolKind::Function);
-    assert_eq!(symbol_kind_of_decl("def run(): pass"), SymbolKind::Function);
-    assert_eq!(symbol_kind_of_decl("struct Run"), SymbolKind::Type);
-    assert_eq!(symbol_kind_of_decl("class Run"), SymbolKind::Type);
-    assert_eq!(symbol_kind_of_decl("type Run = u8"), SymbolKind::Type);
-    assert_eq!(symbol_kind_of_decl("trait Run"), SymbolKind::Interface);
-    assert_eq!(symbol_kind_of_decl("interface Run {}"), SymbolKind::Interface);
-    assert_eq!(symbol_kind_of_decl("const RUN: u8 = 1;"), SymbolKind::Constant);
-    assert_eq!(symbol_kind_of_decl("let run = 1;"), SymbolKind::Constant);
-}
-
-#[test]
-fn import_specifier_normalization_spans_the_four_grammars() {
-    assert_eq!(import_specifier_of("use std::collections::BTreeMap;"), "std::collections::BTreeMap");
-    assert_eq!(import_specifier_of("pub use crate::core::resolver;"), "crate::core::resolver");
-    assert_eq!(import_specifier_of("import { join } from 'path';"), "{ join } from 'path'");
-    assert_eq!(import_specifier_of("from os import path"), "os import path");
-}
-
-#[test]
-fn imported_symbols_expand_groups_and_aliases() {
-    assert_eq!(imported_symbols_of("std::collections::{BTreeMap, BTreeSet}"), vec!["BTreeMap", "BTreeSet"]);
-    assert_eq!(imported_symbols_of("std::collections::BTreeMap"), vec!["BTreeMap"]);
-    assert_eq!(imported_symbols_of("crates::legacy as renammed"), vec!["renammed"]);
-    assert!(imported_symbols_of("std::collections::{self}").is_empty());
-    assert!(imported_symbols_of("std::collections::*").is_empty());
+fn text_grammar_methods_are_required_and_plugin_owned() {
+    // The cross-language decl vocabulary, import normalization, and group
+    // expansion live in each lang plugin's local grammar now (migrated out
+    // of the deleted `plugin-abi` shared defaults); the contract only
+    // guarantees the methods exist and are dispatched through the plugin.
+    let plugin = IdentityOnlyPlugin { id: "rust", extensions: &["rs"] };
+    assert_eq!(plugin.symbol_kind_of_decl("fn run() {}"), SymbolKind::Type);
+    assert_eq!(plugin.import_specifier_of("use std::io;"), "use std::io;");
+    assert!(plugin.imported_symbols_of("std::collections::BTreeMap").is_empty());
+    assert!(plugin
+        .extract_inline_pragmas("// lasagna-ignore: x", &kernel_ir::idl::lifecycle::PhaseId("P0".into()))
+        .is_empty());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 // lasagna-ignore: ctx-bpe/token-budget (reason: renderer family; split hud/envelope/screen renderers at P4, until: P4, approved_by: p3-boot-slice)
 use kernel_ir::idl::config::PaginationConfig;
 use kernel_ir::idl::reports::{
-    ActionReceiptReport, CheckReport, CodegenReport, ContextPackReport, ContractDiffReport,
+    ActionReceiptReport, CheckReport, ContextPackReport, ContractDiffReport,
     DemoteReport, InitReport, PluginDoctorReport, PromoteReport, ScreenPayload, SweepReport,
 };
 use kernel_ir::idl::telemetry::{
@@ -36,6 +36,15 @@ pub fn footer_token_estimate(footer: &CheckStateFooter) -> u32 {
 /// and returns values; mutation belongs to adapters.
 pub fn enforce_state_footer_budget(footer: CheckStateFooter) -> CheckStateFooter {
     enforce_state_footer_budget_with_cap(footer, STATE_FOOTER_TOKEN_CAP)
+}
+
+/// Enforce the state-footer token budget on an entire `CheckReport`
+/// (agent-json included) before any serialization path renders it: the
+/// budget hold must not depend on the report happening to pass through the
+/// screen-envelope builder.
+pub fn enforce_state_footer_budget_report(mut report: CheckReport) -> CheckReport {
+    report.footer = enforce_state_footer_budget(report.footer);
+    report
 }
 
 pub fn enforce_state_footer_budget_with_cap(
@@ -388,7 +397,6 @@ pub fn screen_to_envelope(
         ScreenPayload::Demote(r) => demote_envelope(r, command, screen_id),
         ScreenPayload::Sweep(r) => sweep_envelope(r, command, screen_id),
         ScreenPayload::ContractDiff(r) => contract_diff_envelope(r, command, screen_id),
-        ScreenPayload::Codegen(r) => codegen_envelope(r, command, screen_id),
         ScreenPayload::Init(r) => init_envelope(r, command, screen_id),
         ScreenPayload::PluginDoctor(r) => plugin_doctor_envelope(r, command, screen_id),
         ScreenPayload::ActionReceipt(r) => receipt_envelope(r, command, screen_id),
@@ -672,40 +680,6 @@ fn contract_diff_envelope(
     env
 }
 
-fn codegen_envelope(
-    r: &CodegenReport,
-    command: &str,
-    screen_id: ScreenId,
-) -> LasagnaAgentScreenEnvelope {
-    let mut env = base_envelope(
-        command,
-        screen_id,
-        &r.trace_id,
-        r.elapsed_ms,
-        r.exit_code,
-        ExecutionScope::Domain {
-            target: r.target.0.clone(),
-        },
-    );
-    env.items = r
-        .violations
-        .iter()
-        .enumerate()
-        .map(|(i, v)| ScreenItem {
-            item_id: format!("gen-{}", i + 1),
-            kind: ScreenItemKind::Diagnostic,
-            rule_id: Some(v.rule_id.clone()),
-            location: Some(ScreenLocation {
-                file: v.file.display().to_string(),
-                line: Some(v.line),
-                col: Some(v.col),
-            }),
-            summary: v.detail.clone(),
-            ..empty_screen_item()
-        })
-        .collect();
-    env
-}
 
 fn init_envelope(r: &InitReport, command: &str, screen_id: ScreenId) -> LasagnaAgentScreenEnvelope {
     let mut env = base_envelope(

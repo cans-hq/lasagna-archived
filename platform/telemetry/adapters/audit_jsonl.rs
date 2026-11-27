@@ -43,38 +43,42 @@ impl JsonlTelemetrySink {
         };
         let mut truncated = false;
         if max_bytes > 0 && rendered.len() as u64 > max_bytes {
-            let mut cut = if max_bytes > usize::MAX as u64 {
-                usize::MAX
-            } else {
-                max_bytes as usize
-            };
-            if cut > rendered.len() {
-                cut = rendered.len();
-            }
-            while cut > 0 && !rendered.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            let original_bytes = rendered.len();
             let trimmed = rendered.trim_start();
             let is_json = trimmed.starts_with('{') || trimmed.starts_with('[');
             if is_json {
-                let mut payload = String::new();
-                payload.push_str("{\"truncated\": true, \"format\": \"json\", \"written_bytes\": ");
-                payload.push_str(&cut.to_string());
-                payload.push_str(", \"original_bytes\": ");
-                payload.push_str(&original_bytes.to_string());
-                payload.push_str(", \"payload\": ");
-                match serde_json::to_string(&rendered[..cut]) {
-                    Ok(escaped) => payload.push_str(&escaped),
-                    Err(_) => payload.push_str("\"\""),
+                // Never wrap JSON/SARIF in a `{"truncated": true, "payload":
+                // ...}` envelope: that changes the document schema and breaks
+                // SARIF 2.1.0 / CheckReport consumers. Instead, parse the
+                // document and drop tail items from its diagnostic arrays
+                // until it fits, marking `truncated` on schemas that carry
+                // the field.
+                match truncate_json_report(&rendered, max_bytes) {
+                    Some(shrunk) => {
+                        rendered = shrunk;
+                        truncated = true;
+                    }
+                    None => {
+                        // Unparseable "JSON": treat it as plain text below
+                        // (byte-truncate + marker), never an envelope.
+                    }
                 }
-                payload.push('}');
-                rendered = payload;
-            } else {
+            }
+            if !truncated {
+                let mut cut = if max_bytes > usize::MAX as u64 {
+                    usize::MAX
+                } else {
+                    max_bytes as usize
+                };
+                if cut > rendered.len() {
+                    cut = rendered.len();
+                }
+                while cut > 0 && !rendered.is_char_boundary(cut) {
+                    cut -= 1;
+                }
                 rendered.truncate(cut);
                 rendered.push_str("\n-- lasagna: report truncated at max_bytes --\n");
+                truncated = true;
             }
-            truncated = true;
         }
         if create_parents {
             if let Some(parent) = path.parent() {
@@ -172,6 +176,11 @@ impl JsonlTelemetrySink {
         taxonomies: &[String],
         rule_taxa: &BTreeMap<String, RuleTaxonomy>,
     ) -> Result<String, TelemetryError> {
+        // The 250-token state-footer budget is enforced before every
+        // serialization path (agent-json included), not only inside the
+        // screen-envelope builder.
+        let report = crate::core::footer::enforce_state_footer_budget_report(report.clone());
+        let report = &report;
         match normalize_format(format).as_str() {
             "tty" => Ok(crate::core::footer::render_tty_hud(report)),
             "agent-json" => {
@@ -236,6 +245,13 @@ impl JsonlTelemetrySink {
         format: &str,
         taxonomies: &[String],
     ) -> Result<String, TelemetryError> {
+        // Same budget guarantee for envelopes built elsewhere: the footer a
+        // consumer sees is always the capped one.
+        let mut envelope = envelope.clone();
+        if let Some(footer) = envelope.footer.take() {
+            envelope.footer = Some(crate::core::footer::enforce_state_footer_budget(footer));
+        }
+        let envelope = &envelope;
         match normalize_format(format).as_str() {
             "tty" => Ok(crate::core::footer::render_tty_envelope(envelope)),
             "agent-json" => crate::core::footer::render_agent_json(envelope),
@@ -283,3 +299,106 @@ fn normalize_format(format: &str) -> String {
     format.trim().to_ascii_lowercase()
 }
 
+/// Schema-preserving JSON truncation: drops tail items from the document's
+/// diagnostic arrays (SARIF `runs[].results`, CheckReport-style
+/// `diagnostics_page.items`, envelope `items`, cluster `samples`) until the
+/// serialized size fits `max_bytes`, and marks `truncated: true` on objects
+/// that carry the field. `None` when the text is not parseable JSON.
+fn truncate_json_report(rendered: &str, max_bytes: u64) -> Option<String> {
+    let mut doc: serde_json::Value = serde_json::from_str(rendered).ok()?;
+    if shrink_json_arrays(&mut doc, max_bytes) {
+        return Some(serde_json::to_string(&doc).ok()?);
+    }
+    serde_json::to_string(&doc).ok().filter(|text| text.len() as u64 <= max_bytes)
+}
+
+/// Mutate `doc` by dropping tail items from its diagnostic arrays until the
+/// serialized size fits. Returns whether any item was dropped.
+fn shrink_json_arrays(doc: &mut serde_json::Value, max_bytes: u64) -> bool {
+    let mut dropped = false;
+    loop {
+        let fits = serde_json::to_string(doc)
+            .map(|text| text.len() as u64 <= max_bytes)
+            .unwrap_or(false);
+        if fits {
+            return dropped;
+        }
+        if !drop_one_tail_item(doc) {
+            return dropped;
+        }
+        dropped = true;
+    }
+}
+
+/// One truncation step: find the largest object array under the known
+/// diagnostic keys and remove its last element. `false` when nothing is
+/// droppable (arrays already empty).
+fn drop_one_tail_item(doc: &mut serde_json::Value) -> bool {
+    const ITEM_KEYS: [&str; 4] = ["results", "items", "samples", "blockers"];
+    let mut best: Option<(Vec<String>, usize)> = None;
+    walk_arrays(doc, &mut Vec::new(), &mut |path, array| {
+        let named = path.last().is_some_and(|leaf| ITEM_KEYS.contains(&leaf.as_str()));
+        if named && array.len() > best.as_ref().map(|(_, len)| *len).unwrap_or(0) {
+            best = Some((path.to_vec(), array.len()));
+        }
+    });
+    let Some((path, _len)) = best else {
+        return false;
+    };
+    let Some(leaf) = path.last() else {
+        return false;
+    };
+    let mut cursor: &mut serde_json::Value = doc;
+    for key in &path[..path.len() - 1] {
+        let Some(child) = cursor.get_mut(key.as_str()) else {
+            return false;
+        };
+        cursor = child;
+    }
+    let Some(array) = cursor.get_mut(leaf.as_str()).and_then(serde_json::Value::as_array_mut) else {
+        return false;
+    };
+    if array.pop().is_none() {
+        return false;
+    }
+    // Mark the (former) parent document truncated where the schema has it.
+    mark_truncated(doc);
+    true
+}
+
+fn walk_arrays(value: &serde_json::Value, path: &mut Vec<String>, visit: &mut dyn FnMut(&[String], &Vec<serde_json::Value>)) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                path.push(key.clone());
+                if let serde_json::Value::Array(array) = child {
+                    visit(path, array);
+                }
+                walk_arrays(child, path, visit);
+                path.pop();
+            }
+        }
+        serde_json::Value::Array(array) => {
+            for child in array {
+                walk_arrays(child, path, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Set `truncated: true` on every top-level object that declares the field
+/// (CheckReport and its envelopes carry it; SARIF does not and is left
+/// untouched rather than schema-violated).
+fn mark_truncated(doc: &mut serde_json::Value) {
+    if let serde_json::Value::Object(map) = doc {
+        if map.contains_key("truncated") {
+            map.insert("truncated".to_string(), serde_json::Value::Bool(true));
+        }
+        for key in ["runs", "diagnostics_page", "items", "results", "samples", "blockers"] {
+            if let Some(child) = map.get_mut(key) {
+                mark_truncated(child);
+            }
+        }
+    }
+}

@@ -15,7 +15,7 @@ use plugin_abi::idl::hooks::{
 use crate::core::quarantine::required_demote_approval;
 use crate::core::scope_guard::{
     build_sign_payload, build_wave_sign_payload, has_signed_escalation, resolve_unit_contract_dir,
-    EscalationInputs, normalize_lexical, path_starts_with_os,
+    EscalationInputs,
 };
 use crate::flow::guard_scope::{ContainmentError, ContainmentPorts};
 use crate::ports::git_containment::WorktreePort;
@@ -25,7 +25,7 @@ pub struct PromoteOutcome {
     pub signer: Option<String>,
 }
 fn phase_rank(snap: &WorkspaceSnapshot, id: &PhaseId) -> Option<u32> {
-    snap.lifecycle_schema.rank_of(id)
+    snap.lifecycle_schema.phase_rank(id)
 }
 fn phase_approval(snap: &WorkspaceSnapshot, id: &PhaseId) -> ApprovalPolicy {
     snap.lifecycle_schema.phases.iter().find(|p| &p.id == id)
@@ -499,11 +499,11 @@ pub fn execute_demote(
     ports.worktree.acquire_lock(lock_path)?;
     let res = run_demote_locked(root, unit, target, opts, &plan, lifecycle, snap, ports, sync);
     let lock_res = ports.worktree.release_lock(lock_path);
-    let (kind, pre_hash, _cascade) = res?;
+    let (kind, _pre_hash, _cascade) = res?;
     lock_res?;
     emit_transition_audit(
         telemetry, kind, unit, &plan.from_phase, &plan.to_phase, plan.cascaded_domains.clone(),
-        plan.restore_anchor_sha.clone(), pre_hash, Some(opts.reason.clone()), opts.forced, signer,
+        None, None, Some(opts.reason.clone()), false, signer,
     );
     Ok(plan)
 }
@@ -519,11 +519,9 @@ fn run_demote_locked(
     ports: &ContainmentPorts<'_>,
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<(TransitionKind, Option<[u8; 32]>, bool), ContainmentError> {
+    // Soft phase/anchor transitions only: the destructive `--restore`
+    // code-wiping path was removed with `DemoteMode::Restore`.
     let (kind, pre_hash, cascade) = match opts.mode {
-        DemoteMode::Restore => {
-            let hash = execute_restore_checkout(root, unit, opts, plan, snap, ports.worktree)?;
-            (TransitionKind::DemoteRestore, hash, false)
-        }
         DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade),
     };
     let sha = ports.worktree.head_sha(root)?;
@@ -552,6 +550,16 @@ fn run_demote_locked(
     }
     Ok((kind, pre_hash, cascade))
 }
+/// Existing harness text for a sync target: an unreadable or non-UTF-8
+/// target starts from an empty body (the fence is then appended), stated
+/// explicitly instead of silently discarding the error.
+fn existing_harness_text(worktree: &dyn WorktreePort, root: &Path, path: &Path) -> String {
+    match worktree.read_worktree_blob(root, path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
 fn sync_repo_harnesses(
     root: &Path,
     snap: &WorkspaceSnapshot,
@@ -577,89 +585,17 @@ fn sync_repo_harnesses(
     let repo_map_rel = kernel_ir::repo_map_rel_for_branch(Some(branch.as_str()));
     worktree.write_repo_map_atomic(&root.join(repo_map_rel), &map_md)?;
     let body = sync.render_fence(&summary);
-    let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();
-    Ok(worktree.sync_harnesses_batch(
-        &updates,
-        &snap.config.containment.sync.fence_begin,
-        &snap.config.containment.sync.fence_end,
-    )?)
-}
-/// Cascade restore covers every dependent unit in the snapshot that pins
-/// the demoted unit's contract — App/Frontend as before, plus Domain,
-/// Plugin, Platform, and any other kind carrying the pin.
-fn cascade_restore(
-    root: &Path,
-    sha: &str,
-    unit: &UnitState,
-    snap: &WorkspaceSnapshot,
-    worktree: &dyn WorktreePort,
-) -> Result<(), ContainmentError> {
-    let owned_contract = format!("contracts.{}", unit.manifest.id.0);
-    for dependent in snap.units.values() {
-        if dependent.root_dir == unit.root_dir {
-            continue;
-        }
-        let pins_demoted = dependent
-            .manifest
-            .depends_on
-            .iter()
-            .any(|pin| pin.contract_id.0 == owned_contract);
-        if pins_demoted {
-            worktree.checkout_restore(root, sha, &dependent.root_dir)?;
-        }
-    }
-    Ok(())
-}
-
-/// Quarantine any files the restore left dirty under the unit root.
-fn quarantine_restore_leftovers(
-    root: &Path,
-    unit: &UnitState,
-    snap: &WorkspaceSnapshot,
-    worktree: &dyn WorktreePort,
-) -> Result<(), ContainmentError> {
-    let unit_root = normalize_lexical(&unit.root_dir);
-    let leftovers: Vec<PathBuf> = worktree
-        .dirty_files(root)?
+    // Bodies are fully rendered here (SyncPlugin owns the fence layout):
+    // the worktree adapter persists pre-rendered bytes, no fence logic.
+    let updates: Vec<(PathBuf, String)> = sync
+        .target_files(root)
         .into_iter()
-        .filter(|p| path_starts_with_os(&normalize_lexical(p), &unit_root))
+        .map(|path| {
+            let existing = existing_harness_text(worktree, root, &path);
+            (path, sync.inject_fence(&existing, &body))
+        })
         .collect();
-    if !leftovers.is_empty() {
-        let quarantine_dir = root.join(&snap.config.containment.sweep.quarantine_dir);
-        worktree.move_to_quarantine(
-            root,
-            &leftovers,
-            &quarantine_dir,
-            &snap.legacy_paths,
-            &snap.config.containment.sweep.auto_purge_patterns,
-            &snap.config.containment.hard_control_locks,
-        )?;
-    }
-    Ok(())
-}
-fn execute_restore_checkout(
-    root: &Path,
-    unit: &UnitState,
-    opts: &DemoteOpts,
-    plan: &DemotionPlan,
-    snap: &WorkspaceSnapshot,
-    worktree: &dyn WorktreePort,
-) -> Result<Option<[u8; 32]>, ContainmentError> {
-    if !opts.forced && !worktree.is_clean(root)? {
-        return Err(ContainmentError::DirtyTreeRequiresForce);
-    }
-    let Some(sha) = &plan.restore_anchor_sha else {
-        return Ok(None);
-    };
-    let hash = worktree.hash_diff(root, sha)?;
-    worktree.checkout_restore(root, sha, &unit.root_dir)?;
-    let units: Vec<UnitState> = snap.units.values().cloned().collect();
-    if let Some(contract_dir) = resolve_unit_contract_dir(unit, &snap.contracts, &units) {
-        worktree.checkout_restore(root, sha, &contract_dir)?;
-    }
-    cascade_restore(root, sha, unit, snap, worktree)?;
-    quarantine_restore_leftovers(root, unit, snap, worktree)?;
-    Ok(Some(hash))
+    Ok(worktree.sync_harnesses_batch(&updates)?)
 }
 #[allow(clippy::too_many_arguments)]
 fn emit_transition_audit(

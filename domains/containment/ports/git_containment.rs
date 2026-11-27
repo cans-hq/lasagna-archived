@@ -43,8 +43,6 @@ pub trait WorktreePort: Send + Sync {
         all.dedup();
         Ok(all)
     }
-    fn is_clean(&self, root: &Path) -> Result<bool, ContainmentFault>;
-    fn hash_diff(&self, root: &Path, anchor_sha: &str) -> Result<[u8; 32], ContainmentFault>;
     fn move_to_quarantine(
         &self,
         root: &Path,
@@ -60,12 +58,6 @@ pub trait WorktreePort: Send + Sync {
         quarantine_dir: &Path,
         quarantine_id: &str,
     ) -> Result<QuarantineManifest, ContainmentFault>;
-    fn checkout_restore(
-        &self,
-        root: &Path,
-        anchor_sha: &str,
-        unit_root: &Path,
-    ) -> Result<(), ContainmentFault>;
     fn read_head_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault>;
     /// Read a file from the working tree (bounded); lets `flow/` compare the
     /// HEAD and on-disk versions of control files without touching `std::fs`.
@@ -85,11 +77,12 @@ pub trait WorktreePort: Send + Sync {
     }
     fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault>;
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault>;
+    /// Write fully rendered harness bodies (the SyncPlugin already
+    /// injected its fence into the existing content; the adapter only
+    /// persists the bytes atomically).
     fn sync_harnesses_batch(
         &self,
         updates: &[(PathBuf, String)],
-        fence_begin: &str,
-        fence_end: &str,
     ) -> Result<(), ContainmentFault>;
     fn write_repo_map_atomic(&self, path: &Path, content: &str) -> Result<(), ContainmentFault>;
 }

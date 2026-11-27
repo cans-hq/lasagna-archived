@@ -3,4 +3,3 @@ presets:
   sdd-5:
     source: "local:builtin/sdd-5"
     sha256: "e49de52ede360f966fa34c607fd81575e3743af94147d9294bebf6e33226da08"
-plugins: {}

@@ -1,26 +1,24 @@
 # REPO_MAP.md (Phase: P3)
 
-| Unit | Kind | Phase | Mode | Depends On |
-|---|---|---|---|---|
-| `cache` | `platform` | `P3` | `consumer` | contracts.kernel-ir |
-| `cli` | `app` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `cmd-scaffolder` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `codegen-idl` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `containment` | `kernel` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `ctx-bpe` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `kernel-ir` | `contract` | `P3` | `owned` | — |
-| `lang-go` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `lang-python` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `lang-rust` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `lang-typescript` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `lifecycle-sdd` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `mcp-server` | `app` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `pipeline` | `kernel` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `plugin-abi` | `contract` | `P3` | `owned` | contracts.kernel-ir |
-| `plugin-registry` | `kernel` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `rule-dag-purity` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `rule-topology` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `runtime` | `infra` | `P0` | `consumer` | — |
-| `sync-harnesses` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `telemetry` | `platform` | `P3` | `consumer` | contracts.kernel-ir |
-| `web` | `frontend` | `P0` | `consumer` | contracts.kernel-ir |
+| Unit | Phase | Depends On |
+|---|---|---|
+| `cache` | `P3` | `contracts.kernel-ir` |
+| `cli` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `cmd-scaffolder` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `containment` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `ctx-bpe` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `kernel-ir` | `P3` | — |
+| `lang-go` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `lang-python` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `lang-rust` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `lang-typescript` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `lifecycle-sdd` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `mcp-server` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `pipeline` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `plugin-abi` | `P3` | `contracts.kernel-ir` |
+| `rule-dag-purity` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `rule-topology` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `runtime` | `P0` | — |
+| `sync-harnesses` | `P3` | `contracts.kernel-ir`, `contracts.plugin-abi` |
+| `telemetry` | `P3` | `contracts.kernel-ir` |
+| `web` | `P0` | `contracts.kernel-ir` |

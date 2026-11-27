@@ -120,26 +120,20 @@ fn token_budget_caps_are_wired() {
     assert_eq!(cfg.token_budget.context_packing.overflow_action, "error");
 }
 #[test]
-fn non_suppressible_rules_are_pinned() {
+fn plugins_config_carries_no_split_pragma_keys() {
+    // The `non_suppressible_rules` / `max_pragma_horizon_phases` split was
+    // removed (codegendrop A1): the non-suppressible floor is the rule
+    // plugin's built-in default (rules.json flags + kernel invariants),
+    // not a yaml-pinned list that can drift against it.
     let cfg = load();
-    let dag_purity = cfg
-        .plugin_configs
-        .get("rule-dag-purity")
-        .expect("rule-dag-purity plugin config must exist");
-    let non_suppressible: Vec<String> = dag_purity
-        .get("non_suppressible_rules")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .expect("non_suppressible_rules list");
-    for pinned in [
-        "NO_SILENT_SLOP",
-        "DAG_CYCLE_DETECTED",
-        "CROSS_DOMAIN_IMPORT",
-        "ABI_PIN_MISMATCH",
-        "CONTAINMENT_VIOLATION",
-    ] {
+    if let Some(section) = cfg.plugin_configs.get("rule-dag-purity") {
         assert!(
-            non_suppressible.iter().any(|r| r == pinned),
-            "{pinned} must stay non-suppressible"
+            section.get("non_suppressible_rules").is_none(),
+            "non_suppressible_rules must not be yaml-pinned"
+        );
+        assert!(
+            section.get("max_pragma_horizon_phases").is_none(),
+            "max_pragma_horizon_phases must not be yaml-pinned"
         );
     }
 }
@@ -174,8 +168,8 @@ fn lifecycle_plugin_config_pins_boot_slice_plugin() {
             "{id} must be builtin-enabled"
         );
     }
-    assert!(cfg.plugins.remote.enforce_offline_runtime);
-    assert!(cfg.plugins.remote.require_immutable_rev);
+    // The remote-plugin fetch policy block was removed with the plugin
+    // registry: `plugins` carries only the lockfile + builtin list now.
 }
 #[test]
 fn pipeline_fail_fast_and_single_worker_budget() {

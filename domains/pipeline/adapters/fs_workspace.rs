@@ -125,11 +125,9 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
     }
 
     fn verify_l0_lockfiles(&self, root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
-        // Presence of the hard control files only. SHA-256 pin format and
-        // `.lasagna/plugins.idx` schema/reserved-verb integrity belong to
-        // domain-plugin-registry (`load_verified_index` /
-        // `reconcile_plugin_registry`), invoked by apps/cli — pipeline must
-        // not duplicate that inspection (P3 hardening WO Agent 2 task 1).
+        // Presence of the hard control files only. The lockfile's preset
+        // pin format is bound by the composition root (locked_state_of);
+        // pipeline must not duplicate that inspection.
         let mut diags = Vec::new();
         for lock in HARD_CONTROL_LOCKS {
             let path = root.join(lock);
@@ -154,7 +152,11 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
         Ok(diags)
     }
 
-    fn collect_modules(&self, snap: &WorkspaceSnapshot) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
+    fn collect_modules(
+        &self,
+        snap: &WorkspaceSnapshot,
+        langs: &[&dyn LanguagePlugin],
+    ) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
         let files = enumerate_unit_files(snap);
         let staged: Vec<Result<Option<StagedFile>, String>> = files
             .par_iter()
@@ -175,7 +177,7 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
         let mut modules = Vec::with_capacity(staged.len());
         for entry in staged {
             match entry {
-                Ok(Some(file)) => modules.push(stage_module(snap, &file)),
+                Ok(Some(file)) => modules.push(stage_module(snap, &file, langs)),
                 Ok(None) => {}
                 Err(err) => {
                     return Err(WorkspaceIoError::SnapshotFault(format!(
@@ -682,21 +684,21 @@ impl CstPoolPort for RayonTreeSitterPool {
                 let file = &staged[*idx];
                 let key = keys[*idx].1;
                 let Some(ext) = file.path.extension().and_then(|ext| ext.to_str()) else {
-                    return Ok(stage_module(snap, file));
+                    return Ok(stage_module(snap, file, langs));
                 };
                 let Some((lang_id, plugin)) = langs
                     .iter()
                     .find(|plugin| plugin.file_extensions().contains(&ext))
                     .map(|plugin| (plugin.language_id(), *plugin))
                 else {
-                    return Ok(stage_module(snap, file));
+                    return Ok(stage_module(snap, file, langs));
                 };
                 let Some(grammar) = grammars
                     .iter()
                     .find(|g| g.language_id == lang_id && matches!(g.grammar_source, GrammarSource::BuiltIn))
                     .filter(|_g| plugin.builtin_grammar().is_some())
                 else {
-                    return Ok(stage_module(snap, file));
+                    return Ok(stage_module(snap, file, langs));
                 };
                 let mut module = parse_file(snap, file, plugin, &grammar.queries_scm)?;
                 module.cache_key = key;
@@ -717,7 +719,7 @@ impl CstPoolPort for RayonTreeSitterPool {
                             out_modules.push(module);
                         }
                         Some(Err(err)) => return Err(err),
-                        None => out_modules.push(stage_module(snap, &staged[idx])),
+                        None => out_modules.push(stage_module(snap, &staged[idx], langs)),
                     },
                 }
             }
@@ -751,57 +753,6 @@ fn fold_hash_u64(parts: &[u64]) -> u64 {
         bytes[0], bytes[1], bytes[2], bytes[3],
         bytes[4], bytes[5], bytes[6], bytes[7],
     ])
-}
-
-const TRANSITIVE_IMPORT_EXTS: [&str; 6] = ["rs", "ts", "tsx", "go", "py", "js"];
-
-/// Resolve a relative import specifier (`./foo`, `../bar`) to a module path
-/// in this snapshot, trying the literal path, known source extensions, and
-/// directory-index files. Non-relative specifiers (`crate::…`, bare package
-/// names, `contracts.<id>`) have no file to resolve to and return `None`.
-fn resolve_relative_import(
-    from: &Path,
-    specifier: &str,
-    by_path: &std::collections::BTreeMap<PathBuf, usize>,
-) -> Option<PathBuf> {
-    if !specifier.starts_with('.') {
-        return None;
-    }
-    // Lexically normalize `./` and `../` (PathBuf::join keeps them, so a
-    // joined candidate would never equal a snapshot path).
-    let mut parts: Vec<String> = from
-        .parent()
-        .map(|parent| {
-            parent
-                .components()
-                .filter_map(|component| match component {
-                    std::path::Component::Normal(part) => {
-                        part.to_str().map(str::to_string)
-                    }
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for component in specifier.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            part => parts.push(part.to_string()),
-        }
-    }
-    let base = PathBuf::from(parts.join("/"));
-    let mut candidates: Vec<PathBuf> = vec![base.clone()];
-    for ext in TRANSITIVE_IMPORT_EXTS {
-        candidates.push(PathBuf::from(format!("{}.{ext}", base.to_string_lossy())));
-        candidates.push(base.join(format!("index.{ext}")));
-        candidates.push(base.join(format!("mod.{ext}")));
-    }
-    candidates
-        .into_iter()
-        .find(|candidate| by_path.contains_key(candidate))
 }
 
 /// Resolve cross-unit import edges with the language plugins' own
@@ -841,41 +792,12 @@ fn module_closure_hash(
         .iter()
         .map(|export| export.normalized_sig_hash)
         .collect();
-    let mut import_hashes: Vec<u64> = Vec::new();
-    for import in &module.raw_imports {
-        let Some(target) = resolve_relative_import(&module.path, &import.specifier, by_path)
-            .and_then(|path| by_path.get(&path).copied())
-        else {
-            continue;
-        };
-        // Fold only the imported symbols' signatures when they name exports
-        // of the target module; otherwise the whole target closure counts.
-        let target_module = &modules[target];
-        let named: Vec<u64> = import
-            .imported_symbols
-            .iter()
-            .filter_map(|symbol| {
-                target_module
-                    .exports
-                    .iter()
-                    .find(|export| &export.name == symbol)
-                    .map(|export| export.normalized_sig_hash)
-            })
-            .collect();
-        if named.is_empty() {
-            import_hashes.push(module_closure_hash(
-                target, modules, by_path, edge_targets, memo, visiting,
-            ));
-        } else {
-            import_hashes.extend(named);
-        }
-    }
-    // Cross-unit/crate imports (WO Agent 3 task 4): non-relative
-    // specifiers the plugins resolved to workspace files. Any such edge
-    // folds the target's whole closure, so a breaking change in an
-    // upstream `contracts/*` module moves this module's closure hash.
+    // Import folding is edge-driven only: the language plugins' resolvers
+    // (relative and cross-unit alike) are the single import authority, so
+    // an edge to an upstream module folds that module's whole closure and
+    // breaking changes there propagate downstream.
     if let Some(targets) = edge_targets.get(&module.path) {
-        import_hashes.extend(
+        parts.extend(
             targets
                 .iter()
                 .map(|&target| {
@@ -884,8 +806,6 @@ fn module_closure_hash(
                 .collect::<Vec<u64>>(),
         );
     }
-    import_hashes.sort_unstable();
-    parts.extend(import_hashes);
     parts.sort_unstable();
     let hash = fold_hash_u64(&parts);
     visiting[idx] = false;
@@ -950,15 +870,16 @@ fn parse_file(
     };
     use std::collections::BTreeMap as Map;
 
+    let langs: &[&dyn LanguagePlugin] = &[plugin];
     let Ok(source) = String::from_utf8(file.bytes.clone()) else {
-        return Ok(stage_module(snap, file));
+        return Ok(stage_module(snap, file, langs));
     };
     let lang = plugin
         .builtin_grammar()
         .ok_or_else(|| WorkspaceIoError::CstFault(format!("grammar `{}` is not linked", plugin.language_id())))?;
     let language = plugin.language_id();
 
-    let mut module = stage_module(snap, file);
+    let mut module = stage_module(snap, file, langs);
     let parse_out: Result<(), WorkspaceIoError> = ENGINES.with(|engines| {
         let mut engines = engines.borrow_mut();
         let engine = engines.entry(language.to_string()).or_insert_with(|| {

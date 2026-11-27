@@ -18,10 +18,10 @@ use kernel_ir::idl::workspace::{
 };
 use plugin_abi::idl::hooks::{
     CommandPlugin, ContextPlugin, ContextSlice, ContextTier, ContractDiffHook, DemoteMode,
-    DemoteOpts, HookBundle, LifecycleEvalInput, LifecyclePlugin, PromoteOpts, DemotionPlan,
-    ReportSink, TransitionPlan, glob_match,
+    DemoteOpts, HookBundle, LifecyclePlugin, PromoteOpts, DemotionPlan,
+    ReportSink, TransitionPlan,
 };
-use domain_containment::adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use domain_containment::adapters::gix_worktree::{DetachedSignerAdapter, GixWorktreeAdapter};
 use domain_containment::flow::guard_scope::check_out_of_scope_output;
 use domain_containment::flow::guard_scope::ContainmentPorts;
 use domain_containment::flow::transition::{
@@ -34,7 +34,7 @@ use domain_pipeline::adapters::fs_workspace::{
 };
 use domain_pipeline::flow::run_check::PipelinePorts;
 use domain_pipeline::adapters::{SnapshotAssemblerPort, WorkspaceReaderPort};
-use domain_pipeline::flow::run_check::{execute_check_full, execute_check_full_with_modules};
+use domain_pipeline::flow::run_check::execute_check_full;
 use plugin_ctx_bpe::CtxBpePlugin;
 use plugin_lang_go::LangGoPlugin;
 use plugin_lang_python::LangPythonPlugin;
@@ -45,17 +45,15 @@ use plugin_sync_harnesses::SyncHarnessesPlugin;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_rule_dag_purity::{RuleDagPurityCstPlugin, RuleDagPurityPlugin};
 use plugin_rule_topology::{RuleTopologyCstPlugin, RuleTopologyPlugin};
-use platform_cache::adapters::fs_store::{FsCacheStore, ModuleCacheStore};
+use platform_cache::adapters::memory_store::MemoryCacheStore;
+use platform_cache::adapters::ModuleCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 use platform_telemetry::core::sarif::RuleTaxonomy;
-const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
 const RESOLVER_CONFIG_FILES: [&str; 5] = ["Cargo.toml", "Cargo.lock", "tsconfig.json", "go.mod", "pyproject.toml"];
-const EXTERNAL_CONTRACT_PHASE: &str = "P4";
 const EXIT_USAGE: u8 = 1;
 const EXIT_LIFECYCLE: u8 = 2;
 const EXIT_TOPOLOGY: u8 = 1;
 const EXIT_FAULT: u8 = 7;
-const KERNEL_ABI_VERSION: &str = "1.0.0";
 
 /// Embedded built-in rule registries (WO Agent 4 task 1): the `taxonomies`
 /// fields of `plugins/*/assets/rules.json` feed the SARIF `tool.driver.taxa`
@@ -217,6 +215,25 @@ fn paginate_demote_report(
     report
 }
 
+/// Window a `PluginDoctorReport`'s health rows + faults (combined stream,
+/// screen order: rows first, then faults).
+fn paginate_plugin_doctor_report(
+    cfg: &ResolvedGlobalConfig,
+    format: &str,
+    is_file_sink: bool,
+    page: u32,
+    limit: Option<u32>,
+    mut report: kernel_ir::idl::reports::PluginDoctorReport,
+) -> kernel_ir::idl::reports::PluginDoctorReport {
+    let total = report.rows.len() + report.faults.len();
+    let window = report_page_window(cfg, format, is_file_sink, page, limit, total);
+    let rows = combined_window(report.rows.len(), 0, window.start, window.end);
+    let faults = combined_window(report.faults.len(), report.rows.len(), window.start, window.end);
+    report.rows = report.rows[rows].to_vec();
+    report.faults = report.faults[faults].to_vec();
+    report
+}
+
 /// Window a `ContractDiffReport`'s consumer blast rows and carry the window
 /// into its `page` state.
 fn paginate_contract_diff_report(
@@ -260,6 +277,8 @@ fn load_config(root: &Path) -> Result<ResolvedGlobalConfig, String> {
     serde_yml::from_str(&raw).map_err(|err| format!("lasagna.yaml failed schema validation: {err}"))
 }
 
+
+
 /// L4/L5 delegate runner bound to repo policy: every spawned compiler /
 /// test delegate is scrubbed of `containment.isolation.env_scrub` globs
 /// and killed past its timeout ceiling (pipeline `OsDelegateRunner`).
@@ -272,55 +291,36 @@ fn locked_state_of(
     cfg: &ResolvedGlobalConfig,
 ) -> Result<(BTreeMap<String, LockedPreset>, BTreeMap<String, LockedPlugin>), String> {
     let mut presets = BTreeMap::new();
-    let mut plugins = BTreeMap::new();
     let Ok(raw) = fs::read_to_string(root.join(&cfg.plugins.lockfile)) else {
-        return Ok((presets, plugins));
+        return Ok((presets, BTreeMap::new()));
     };
-    let Ok(lock) = serde_yml::from_str::<LockfileManifest>(&raw) else {
-        return Ok((presets, plugins));
-    };
+    // A present-but-malformed lockfile is a control-plane fault (strict
+    // schema: unknown fields like the removed `plugins` ledger fail loudly),
+    // never silently degraded to empty pins.
+    let lock: LockfileManifest = serde_yml::from_str(&raw)
+        .map_err(|err| format!("lasagna.lock failed strict schema validation: {err}"))?;
     for (id, entry) in lock.presets {
         presets.insert(
             id.clone(),
             LockedPreset {
                 id,
-                source: source_uri_of(&entry.source)?,
+                source: parse_locked_source_uri(&entry.source)?,
                 sha256: decode_hex32(&entry.sha256)?,
             },
         );
     }
-    for (id, entry) in lock.plugins {
-        plugins.insert(
-            id.clone(),
-            LockedPlugin {
-                id,
-                source: source_uri_of(&entry.source)?,
-                sha256: decode_hex32(&entry.sha256)?,
-                commit_sha: entry.commit_sha,
-                hooks: entry.hooks,
-            },
-        );
-    }
-    Ok((presets, plugins))
+    // The lockfile's plugin fetch ledger was removed with the plugin
+    // registry; locked plugin state is always empty now.
+    Ok((presets, BTreeMap::new()))
 }
-/// Immutable `SourceUri` grammar for lockfile pins, mirrored at the app
-/// root (codegendrop: the plugin-registry crate is unwired; the grammar
-/// is `github:org/repo[//subpath]#<40-hex>`, `git+https://host/path#<40-hex>`,
-/// `https://url#sha256:<64-hex>`, `local:relative/path`). Floating sources
-/// are rejected — pins are immutable revisions.
-fn source_uri_of(raw: &str) -> Result<SourceUri, String> {
-    let floating = || format!("lockfile source `{raw}` is floating/unparsable");
-    if let Some(rest) = raw.strip_prefix("github:") {
-        parse_github_uri(rest).ok_or_else(floating)
-    } else if let Some(rest) = raw.strip_prefix("git+https://") {
-        parse_git_https_uri(rest).ok_or_else(floating)
-    } else if let Some(rest) = raw.strip_prefix("https://") {
-        parse_https_uri(rest).ok_or_else(floating)
-    } else if let Some(rest) = raw.strip_prefix("local:") {
-        parse_local_uri(rest).ok_or_else(floating)
-    } else {
-        Err(floating())
+
+fn decode_hex_n<const N: usize>(raw: &str) -> Option<[u8; N]> {
+    if raw.len() != N * 2 || !raw.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
     }
+    let mut out = [0u8; N];
+    hex::decode_to_slice(raw, &mut out).ok()?;
+    Some(out)
 }
 
 fn split_git_pin(spec: &str) -> Option<(&str, &str)> {
@@ -338,84 +338,60 @@ fn split_subpath(spec: &str) -> Option<(&str, Option<&str>)> {
     }
 }
 
-fn decode_hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
-    fn nibble(byte: u8) -> Option<u8> {
-        match byte {
-            b'0'..=b'9' => Some(byte - b'0'),
-            b'a'..=b'f' => Some(byte - b'a' + 10),
-            b'A'..=b'F' => Some(byte - b'A' + 10),
-            _ => None,
-        }
+/// Immutable lockfile source URI (`github:`/`git+https:`/`https:`/`local:`),
+/// parsed locally since the plugin registry (its former home) was removed.
+fn parse_locked_source_uri(raw: &str) -> Result<SourceUri, String> {
+    parse_source_uri(raw)
+        .ok_or_else(|| format!("lockfile source `{raw}` is floating/unparsable"))
+}
+
+fn parse_source_uri(raw: &str) -> Option<SourceUri> {
+    if let Some(rest) = raw.strip_prefix("github:") {
+        parse_github_uri(rest)
+    } else if let Some(rest) = raw.strip_prefix("git+https://") {
+        parse_git_https_uri(rest)
+    } else if let Some(rest) = raw.strip_prefix("https://") {
+        parse_https_uri(rest)
+    } else {
+        raw.strip_prefix("local:").map(parse_local_uri)
     }
-    let bytes = text.as_bytes();
-    if bytes.len() != N * 2 {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (idx, chunk) in bytes.chunks(2).enumerate() {
-        out[idx] = nibble(chunk[0])? << 4 | nibble(chunk[1])?;
-    }
-    Some(out)
 }
 
 fn parse_github_uri(rest: &str) -> Option<SourceUri> {
     let (spec, pin) = split_git_pin(rest)?;
-    let commit_sha = decode_hex_bytes::<20>(pin)?;
+    let commit_sha = decode_hex_n::<20>(pin)?;
     let (org_repo, subpath) = split_subpath(spec)?;
     let (org, repo) = org_repo.split_once('/')?;
     if org.is_empty() || repo.is_empty() || repo.contains('/') {
         return None;
     }
-    Some(SourceUri::GitHub {
-        org: org.to_string(),
-        repo: repo.to_string(),
-        subpath: subpath.map(std::path::PathBuf::from),
-        commit_sha,
-    })
+    Some(SourceUri::GitHub { org: org.to_string(), repo: repo.to_string(), subpath: subpath.map(PathBuf::from), commit_sha })
 }
 
 fn parse_git_https_uri(rest: &str) -> Option<SourceUri> {
     let (spec, pin) = split_git_pin(rest)?;
-    let commit_sha = decode_hex_bytes::<20>(pin)?;
+    let commit_sha = decode_hex_n::<20>(pin)?;
     let (url_part, subpath) = split_subpath(spec)?;
     if url_part.is_empty() {
         return None;
     }
-    Some(SourceUri::GitHttps {
-        url: format!("https://{url_part}"),
-        subpath: subpath.map(std::path::PathBuf::from),
-        commit_sha,
-    })
+    Some(SourceUri::GitHttps { url: format!("https://{url_part}"), subpath: subpath.map(PathBuf::from), commit_sha })
 }
 
 fn parse_https_uri(rest: &str) -> Option<SourceUri> {
     let idx = rest.find('#')?;
     let url_part = &rest[..idx];
-    let hex = rest[idx + 1..].strip_prefix("sha256:")?;
-    let sha256 = decode_hex_bytes::<32>(hex)?;
+    let sha256 = decode_hex_n::<32>(rest[idx + 1..].strip_prefix("sha256:")?)?;
     if url_part.is_empty() {
         return None;
     }
-    Some(SourceUri::Https {
-        url: format!("https://{url_part}"),
-        sha256,
-    })
+    Some(SourceUri::Https { url: format!("https://{url_part}"), sha256 })
 }
 
-fn parse_local_uri(rest: &str) -> Option<SourceUri> {
-    if rest.is_empty() {
-        return None;
-    }
-    let path = std::path::PathBuf::from(rest);
-    let escapes = path.has_root()
-        || path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::Prefix(_)));
-    if escapes {
-        return None;
-    }
-    Some(SourceUri::Local { path })
+fn parse_local_uri(rest: &str) -> SourceUri {
+    SourceUri::Local { path: PathBuf::from(rest) }
 }
+
 fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
     let mut out = [0u8; 32];
     hex::decode_to_slice(raw, &mut out)
@@ -424,8 +400,8 @@ fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
 }
 fn assemble_workspace_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Result<WorkspaceSnapshot, String> {
     // Snapshot assembly lives in the pipeline adapter behind
-    // SnapshotAssemblerPort (WO-3.3.1); the app only binds the lockfile
-    // contract (plugin-registry) into typed locked state.
+    // SnapshotAssemblerPort (WO-3.3.1); the app binds the lockfile's
+    // preset pins into typed locked state.
     let (locked_presets, locked_plugins) = locked_state_of(root, cfg)?;
     domain_pipeline::adapters::fs_snapshot::FsSnapshotAssembler
         .assemble_snapshot(root, cfg, &locked_presets, &locked_plugins)
@@ -730,6 +706,7 @@ fn emit_state_footer(format: &str, output_path: Option<&str>, footer: Option<&ke
     }
 }
 
+
 fn mounted_hooks<'a>(
     cfg: &ResolvedGlobalConfig,
     telemetry: &'a JsonlTelemetrySink,
@@ -787,7 +764,7 @@ pub fn run_check_command(
     if l0_clean {
         ports = ports.with_l0_verified();
     }
-    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let cache = MemoryCacheStore::default();
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -939,7 +916,7 @@ pub fn run_ctx_command(
     // `check` and `ctx` share the module cache: the same staged CST
     // modules back both commands instead of `ctx` re-parsing from scratch
     // (codegendrop: dead None-cache inconsistency removed).
-    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let cache = MemoryCacheStore::default();
     let baseline = match reader.load_baseline(root) {
         Ok(baseline) => baseline,
         Err(err) => return die(EXIT_USAGE, &format!("baseline read fault: {err:?}")),
@@ -1024,7 +1001,7 @@ fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
 fn resolve_lifecycle_schema(snap: &mut WorkspaceSnapshot) -> Result<(), String> {
     let lifecycle = LifecycleSddPlugin;
     let cfg_value = serde_json::to_value(&snap.config).map_err(|err| format!("config serialize: {err}"))?;
-    let cache = FsCacheStore::new(snap.repo_root.join(&snap.config.platform.cache_dir));
+    let cache = MemoryCacheStore::default();
     let mut key_parts: Vec<u8> = Vec::new();
     key_parts.extend_from_slice(snap.config.lifecycle.plugin.as_bytes());
     key_parts.extend_from_slice(snap.config.lifecycle.preset.as_bytes());
@@ -1106,7 +1083,7 @@ pub fn run_promote_command(
     let lifecycle = LifecycleSddPlugin;
     let graph = graph_of(&snap);
     let worktree = GixWorktreeAdapter;
-    let signer = SshSignerAdapter;
+    let signer = DetachedSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let opts = PromoteOpts {
@@ -1517,9 +1494,6 @@ fn current_complete_blocker(unit: &UnitState, target: &PhaseId, errors: usize) -
         actions: Vec::new(),
     }
 }
-fn lifecycle_phase_rank(snap: &WorkspaceSnapshot, id: &PhaseId) -> Option<u32> {
-    snap.lifecycle_schema.phases.iter().find(|p| &p.id == id).map(|p| p.rank)
-}
 fn verify_unit_before_promote(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
@@ -1531,7 +1505,7 @@ fn verify_unit_before_promote(
     // full L1–L5 check runs against a snapshot where this unit already
     // carries the target phase, plus the lifecycle entry gates and the
     // TransitionPlan gates. L0 was verified once by the caller's prepare().
-    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let cache = MemoryCacheStore::default();
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -1565,101 +1539,18 @@ fn verify_unit_before_promote(
     }
 }
 
-fn uncovered_test_glob_blocker(
-    unit: &UnitState,
-    target: &PhaseId,
-    glob: &str,
-) -> Diagnostic {
-    Diagnostic {
-        rule_id: "PROMOTE_TEST_GLOB_UNCOVERED".to_string(),
-        severity: kernel_ir::idl::telemetry::Severity::Error,
-        domain: Some(unit.manifest.id.clone()),
-        file: unit.root_dir.join("manifest.yaml"),
-        span: None,
-        message: format!(
-            "target phase {} test glob `{glob}` matches no workspace file; the phase's test gate is vacuous",
-            target.0
-        ),
-        agent_fix_hint: "add the tests the target phase's ci_plan test_globs name, or narrow the globs"
-            .to_string(),
-        exit_code: EXIT_LIFECYCLE,
-        pipeline_layer: kernel_ir::idl::telemetry::PipelineLayer::L5,
-        unit: Some(unit.manifest.id.0.clone()),
-        phase: Some(target.clone()),
-        symbol: None,
-        snippet: None,
-        actions: Vec::new(),
-    }
-}
-
-/// A ci_plan test glob covers the workspace when it matches a snapshot
-/// file's full relative path or its file name (`*.smoke.*` is a basename
-/// pattern; `contracts/*/tests/**` is a path pattern).
-fn test_glob_covered(snap: &WorkspaceSnapshot, glob: &str) -> bool {
-    snap.units
-        .values()
-        .flat_map(|unit| unit.layers.values().flatten().chain(unit.root_files.iter()))
-        .any(|path| {
-            let rel = path.to_string_lossy();
-            glob_match(glob, &rel)
-                || path
-                    .file_name()
-                    .is_some_and(|name| glob_match(glob, &name.to_string_lossy()))
-        })
-}
-
-/// A diagnostic belongs to one of `units` when it names the unit or its
-/// file sits under the unit's root dir. Unowned diagnostics (no unit, file
-/// outside every listed unit) do not belong to the wave.
-fn diag_belongs_to_units(
-    snap: &WorkspaceSnapshot,
-    units: &[UnitId],
-    diag: &Diagnostic,
-) -> bool {
-    if let Some(owner) = diag.unit.as_deref() {
-        if units.iter().any(|uid| uid.0 == owner) {
-            return true;
-        }
-    }
-    if diag.file.as_os_str().is_empty() {
-        return false;
-    }
-    units.iter().any(|uid| {
-        snap.units
-            .get(uid)
-            .is_some_and(|state| diag.file.starts_with(&state.root_dir))
-    })
-}
-
-/// Wave verification runs the global pass ONCE: a single execute_check_full
-/// over a snapshot where every below-target unit already carries the target
-/// phase, then the per-unit lifecycle gates (target-phase entry +
-/// TransitionPlan) for each wave unit. The old loop re-ran the whole
-/// pipeline once per unit.
+/// Wave verification (domains/pipeline flow, formerly duplicated inline
+/// here): one global pass over the simulated target-phase snapshot, then
+/// the per-unit lifecycle gates. The failing unit is derived from the
+/// first blocker naming a below-target unit (falling back to the first
+/// below-target unit in the snapshot).
 fn verify_wave_before_promote(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
     snap: &WorkspaceSnapshot,
     target: &PhaseId,
 ) -> Result<(), (u8, Vec<Diagnostic>, UnitId)> {
-    let target_rank = lifecycle_phase_rank(snap, target).unwrap_or(u32::MAX);
-    let mut wave_snap = snap.clone();
-    let mut wave_units: Vec<UnitId> = Vec::new();
-    for (uid, state) in wave_snap.units.iter_mut() {
-        if lifecycle_phase_rank(snap, &state.manifest.phase).is_some_and(|rank| rank < target_rank) {
-            state.manifest.phase = target.clone();
-            wave_units.push(uid.clone());
-        }
-    }
-    if wave_units.is_empty() {
-        return Ok(());
-    }
-    let reader = FsWorkspaceReader;
-    let runner = delegate_runner(cfg);
-    let cst_pool = RayonTreeSitterPool;
-    let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), None, Some(wave_snap.clone()))
-        .with_l0_verified();
-    let cache = FsCacheStore::new(root.join(&cfg.platform.cache_dir));
+    let cache = MemoryCacheStore::default();
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -1669,122 +1560,55 @@ fn verify_wave_before_promote(
     let contract_diff = RuleDagPurityPlugin;
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let hooks = mounted_hooks(&cfg, &telemetry, &languages, &rules, &lifecycle, &contract_diff);
-    let opts = CheckOptions {
-        scope: ExecutionScope::Global,
-        // No fail-fast: a fail-fast stop on an out-of-wave unit must not
-        // masquerade as wave verification; blockers are filtered to wave
-        // units below instead.
-        fail_fast: false,
-        strict: false,
-        base_ref: None,
-        page: 1,
-        limit: cfg.reporting.pagination.default_page_size,
-        tokens: false,
-        all: true,
-        units_page: 1,
-        bypass_pagination: false,
-        no_sync: true,
-        frozen: false,
-        trace_id: JsonlTelemetrySink::new_trace_id(),
-        prune_baseline: false,
-        prune_reason: None,
-        hard_control_locks: cfg.containment.hard_control_locks.clone(),
-    };
-    let mut blockers: Vec<Diagnostic> = Vec::new();
-    let mut exit_code: Option<u8> = None;
-    // Reuse the modules the check just parsed (WO Agent 4 task 4): the
-    // wave pass binds the same `--wave` scope guard + module cache as the
-    // single-unit `verify_target_phase`, and the lifecycle gates below no
-    // longer re-collect the whole workspace through a second CST pass.
-    let parsed_modules = match execute_check_full_with_modules(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
-        Ok((report, modules)) => {
-            for diag in &report.diagnostics_page.items {
-                if diag.severity != kernel_ir::idl::telemetry::Severity::Error {
-                    continue;
-                }
-                if diag_belongs_to_units(&wave_snap, &wave_units, diag) {
-                    blockers.push(diag.clone());
-                }
-            }
-            if !blockers.is_empty() {
-                exit_code = Some(report.exit_code);
-            }
-            modules
-        }
-        Err(err) => {
-            return Err((
-                EXIT_FAULT,
-                vec![verify_fault_blocker(format!("wave verification fault: {err:?}"))],
-                wave_units[0].clone(),
-            ));
+    let report = match domain_pipeline::flow::verify_promote::verify_wave_target_phase(
+        root,
+        cfg,
+        snap,
+        target,
+        &hooks,
+        Some(&scope_hook),
+        Some(&cache),
+        &lifecycle,
+        JsonlTelemetrySink::new_trace_id(),
+    ) {
+        Ok(report) => report,
+        Err(message) => {
+            let fault = verify_fault_blocker(format!("wave verification fault: {message}"));
+            return Err((EXIT_FAULT, vec![fault], first_wave_unit(snap, target)));
         }
     };
-    let modules = if parsed_modules.is_empty() {
-        match domain_pipeline::flow::stage_dispatch::collect_cst_modules(
-            &ports,
-            &hooks,
-            &wave_snap,
-            Some(&cache),
-            None,
-        ) {
-            Ok((modules, _)) => modules,
-            Err(err) => {
-                return Err((
-                    EXIT_FAULT,
-                    vec![verify_fault_blocker(format!("wave module staging fault: {err:?}"))],
-                    wave_units[0].clone(),
-                ));
-            }
-        }
-    } else {
-        parsed_modules
-    };
-    let graph = graph_of(&wave_snap);
-    for uid in &wave_units {
-        let Some(unit) = snap.units.get(uid) else { continue };
-        let Some(target_unit) = wave_snap.units.get(uid) else { continue };
-        let input = LifecycleEvalInput {
-            unit: target_unit,
-            modules: &modules,
-            graph: &graph,
-            snapshot: &wave_snap,
-        };
-        for diag in lifecycle.evaluate_target_phase_entry(&input, target) {
-            if diag.severity == kernel_ir::idl::telemetry::Severity::Error {
-                exit_code = exit_code.or(Some(diag.exit_code));
-                blockers.push(diag);
-            }
-        }
-        match lifecycle.plan_promote(
-            unit,
-            target,
-            &PromoteOpts { wave: Some(target.clone()), dry_run: true },
-            &graph,
-            snap,
-        ) {
-            Ok(plan) => {
-                for glob in &plan.test_globs {
-                    if !test_glob_covered(&wave_snap, glob) {
-                        exit_code = exit_code.or(Some(EXIT_LIFECYCLE));
-                        blockers.push(uncovered_test_glob_blocker(unit, target, glob));
-                    }
-                }
-            }
-            Err(blocked) => {
-                exit_code = exit_code.or(Some(blocked.exit_code));
-                blockers.extend(blocked.blockers);
-            }
-        }
-    }
-    if blockers.is_empty() {
+    if report.blockers.is_empty() {
         return Ok(());
     }
-    let first_unit = blockers
+    let failing = report
+        .blockers
         .iter()
-        .find_map(|diag| diag.unit.as_deref().map(str::to_string))
-        .and_then(|id| wave_units.iter().find(|uid| uid.0 == id).cloned())
-        .unwrap_or_else(|| wave_units[0].clone());
-    Err((exit_code.unwrap_or(EXIT_LIFECYCLE), blockers, first_unit))
+        .find_map(|diag| diag.unit.clone().map(UnitId))
+        .filter(|uid| is_below_target(snap, uid, target))
+        .unwrap_or_else(|| first_wave_unit(snap, target));
+    Err((report.exit_code, report.blockers, failing))
+}
+
+fn is_below_target(snap: &WorkspaceSnapshot, uid: &UnitId, target: &PhaseId) -> bool {
+    let target_rank = snap.lifecycle_schema.phase_rank(target).unwrap_or(u32::MAX);
+    snap.units.get(uid).is_some_and(|unit| {
+        snap.lifecycle_schema
+            .phase_rank(&unit.manifest.phase)
+            .is_some_and(|rank| rank < target_rank)
+    })
+}
+
+fn first_wave_unit(snap: &WorkspaceSnapshot, target: &PhaseId) -> UnitId {
+    let target_rank = snap.lifecycle_schema.phase_rank(target).unwrap_or(u32::MAX);
+    snap.units
+        .iter()
+        .find(|(_, unit)| {
+            snap.lifecycle_schema
+                .phase_rank(&unit.manifest.phase)
+                .is_some_and(|rank| rank < target_rank)
+        })
+        .map(|(uid, _)| uid.clone())
+        .unwrap_or_else(|| UnitId(String::new()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1795,7 +1619,6 @@ pub fn run_demote_command(
     reason: &str,
     soft: bool,
     cascade: bool,
-    forced: bool,
     sign: bool,
     sig: Option<&str>,
     cli_format: Option<&str>,
@@ -1817,16 +1640,13 @@ pub fn run_demote_command(
     let lifecycle = LifecycleSddPlugin;
     let graph = graph_of(&snap);
     let worktree = GixWorktreeAdapter;
-    let signer = SshSignerAdapter;
+    let signer = DetachedSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
-    // Soft phase demotion only (codegendrop: the destructive --restore
-    // code-wiping path is retired; lifecycle-sdd refuses restore-shaped
-    // modes with lifecycle-sdd/demote-noop).
+    // Soft phase/anchor transitions only (no `--restore` / `--force`).
     let opts = DemoteOpts {
         mode: DemoteMode::Soft { cascade: cascade || !soft },
         reason: reason.to_string(),
-        forced,
     };
     let unit = match snap.units.get(&UnitId(unit_id.to_string())) {
         Some(unit) => unit,
@@ -1980,6 +1800,8 @@ fn demote_signature_denied(
     demote_report(plan, vec![blocker], 2, soft, cascade, reason, started)
 }
 
+
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_sweep_command(
     root: &Path, scope: ExecutionScope, restore: Option<&str>, force: bool, reason: Option<&str>,
@@ -1992,7 +1814,7 @@ pub fn run_sweep_command(
     let lock_path = root.join(".lasagna/.lock");
     let quarantine_dir = root.join(&cfg.containment.sweep.quarantine_dir);
     let worktree = GixWorktreeAdapter;
-    let signer = SshSignerAdapter;
+    let signer = DetachedSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
     let patterns = cfg.containment.sweep.auto_purge_patterns.clone();
@@ -2056,6 +1878,8 @@ fn scope_label(scope: &ExecutionScope) -> String {
     }
 }
 
+
+
 pub fn run_external_command(
     root: &Path,
     args: &[String],
@@ -2074,7 +1898,7 @@ pub fn run_external_command(
         .into_iter()
         .find(|spec| spec.name == *verb)
     else {
-        return die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna --help`"));
+        return die(EXIT_USAGE, &format!("unknown command `{verb}`; run `lasagna plugin list`"));
     };
     if output_path.is_some() && !spec.supports_report {
         return die(
@@ -2090,7 +1914,6 @@ pub fn run_external_command(
     }
     dispatch_builtin_command(&spec, root, args, &scope, output_path)
 }
-
 fn builtin_command_specs() -> Vec<plugin_abi::idl::hooks::CommandSpec> {
     vec![CmdScaffolderPlugin.spec()]
 }

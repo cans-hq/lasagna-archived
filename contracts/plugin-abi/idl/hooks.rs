@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, LifecycleSchema, PhaseId};
-use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule, SymbolKind};
+use kernel_ir::idl::module_ir::{
+    DomainGraph, ImportEdge, InlinePragma, ParsedModule, SymbolKind,
+};
 use kernel_ir::idl::audit::TelemetrySink;
 use kernel_ir::idl::reports::{
-    CascadeImpactRow, CodegenReport, CommitLedgerEntry, ContextPackReport, ContractDiffReport,
+    CascadeImpactRow, CommitLedgerEntry, ContextPackReport, ContractDiffReport,
     GateCheckItem, MutabilityShift,
 };
 use kernel_ir::idl::telemetry::{
@@ -110,18 +112,25 @@ pub trait LanguagePlugin: Send + Sync {
     fn builtin_grammar(&self) -> Option<tree_sitter::Language> {
         None
     }
-    /// Map a declaration statement to its exported-symbol kind.
-    fn symbol_kind_of_decl(&self, decl: &str) -> SymbolKind {
-        super::lang_text::symbol_kind_of_decl(decl)
-    }
-    /// Normalize an import statement down to its specifier text.
-    fn import_specifier_of(&self, statement: &str) -> String {
-        super::lang_text::import_specifier_of(statement)
-    }
-    /// Extract the imported symbol names from a normalized specifier.
-    fn imported_symbols_of(&self, specifier: &str) -> Vec<String> {
-        super::lang_text::imported_symbols_of(specifier)
-    }
+    /// Map a declaration statement to its exported-symbol kind. Each
+    /// language owns its declaration grammar locally (no shared default in
+    /// `plugin-abi`).
+    fn symbol_kind_of_decl(&self, decl: &str) -> SymbolKind;
+    /// Normalize an import statement down to its specifier text. Each
+    /// language owns its import grammar locally.
+    fn import_specifier_of(&self, statement: &str) -> String;
+    /// Extract the imported symbol names from a normalized specifier. Each
+    /// language owns its import grammar locally.
+    fn imported_symbols_of(&self, specifier: &str) -> Vec<String>;
+    /// Extract inline `lasagna-ignore` / `stub-until` pragmas from source
+    /// text. The plugin owns its language's comment syntax; malformed
+    /// pragmas surface as `pipeline/invalid-pragma` entries whose `until`
+    /// is the given fallback horizon (the schema's initial phase).
+    fn extract_inline_pragmas(
+        &self,
+        source: &str,
+        fallback_until: &PhaseId,
+    ) -> Vec<InlinePragma>;
     fn grammar(&self) -> LanguageGrammar;
     /// Resolve imports against the pipeline's pre-indexed workspace
     /// metadata: `index` (unit/contract/external dirs, built once per
@@ -143,9 +152,18 @@ pub trait LanguagePlugin: Send + Sync {
     fn unit_test_cmd(&self, unit: &UnitState, globs: &[String]) -> Option<CompilerSpec>;
 }
 
+/// Typed rule-evaluation input: the snapshot, the domain graph, and the
+/// cross-unit import edges the pipeline already resolved. Rule plugins read
+/// these directly instead of walking a serialized JSON config.
+pub struct RuleEvalInput<'a> {
+    pub snapshot: &'a WorkspaceSnapshot,
+    pub graph: &'a DomainGraph,
+    pub import_edges: &'a [ImportEdge],
+}
+
 pub trait RulePlugin: Send + Sync {
     fn target_layer(&self) -> PipelineLayer;
-    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic>;
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic>;
 }
 
 pub trait ContractDiffHook: Send + Sync {
@@ -174,14 +192,12 @@ pub struct PromoteOpts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DemoteMode {
     Soft { cascade: bool },
-    Restore,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DemoteOpts {
     pub mode: DemoteMode,
     pub reason: String,
-    pub forced: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,16 +344,6 @@ pub trait SyncPlugin: Send + Sync {
     fn render_repo_map(&self, map: &RepoMapSummary) -> String;
 }
 
-pub trait CodegenPlugin: Send + Sync {
-    fn compile_idl(
-        &self,
-        idl_path: &Path,
-        out_dir: &Path,
-        strict: bool,
-    ) -> Result<CodegenReport, PluginErr>;
-    fn supported_idls(&self) -> Vec<String>;
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandSpec {
     pub name: String,
@@ -386,4 +392,8 @@ pub trait ScopeVerifyHook: Send + Sync {
     ) -> Result<Vec<Diagnostic>, PluginErr>;
     fn dirty_paths(&self, root: &Path, base_ref: Option<&str>) -> Result<Vec<String>, PluginErr>;
     fn head_metadata(&self, root: &Path) -> Result<(String, String), PluginErr>;
+    /// Whether `root` is the repository's main worktree (not a linked
+    /// worktree): the root `REPO_MAP.md` is written only in the main
+    /// worktree. Callers must not probe `.git` metadata themselves.
+    fn is_main_worktree(&self, root: &Path) -> bool;
 }

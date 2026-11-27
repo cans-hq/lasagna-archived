@@ -142,7 +142,6 @@ lasagna-cli/
 │   ├── ctx-bpe/                 # tiktoken BPE counter, L2 token RulePlugin, signature stripper, budget profiler
 │   ├── sync-harnesses/          # AGENTS.md fenced block injector
 │   ├── cmd-scaffolder/          # init, preset, domain/contract add, REPO_MAP.md generator
-│   └── codegen-idl/             # Strict IDL codegen for Protobuf/OpenAPI/JSON Schema
 │
 └── platform/
     ├── cache/                   # blake3 + bincode incremental IR store (.lasagna/cache/)
@@ -258,7 +257,7 @@ pub struct UnitState {
 pub enum UnitKind { Domain, Kernel, Plugin, Contract, App, Frontend, Platform, Package, Infra }
 pub enum LayerKind {
     Flow, Core, Ports, Adapters, Assets, Tests,
-    Idl, Gen, Routes, Workers, Wiring, Components, Hooks, Manifests, Charts,
+    Idl, Routes, Workers, Wiring, Components, Hooks, Manifests, Charts,
 }
 /// Canonicalized at parse time (`contracts/foo` -> `contracts.foo`) so `implements` and `depends_on` share keys.
 pub struct ContractId(pub String);
@@ -390,7 +389,6 @@ pub struct TopologyConfig {
     pub defaults: BTreeMap<String, UnitDefaultConfig>,
     pub banned_stems: Vec<String>,
     pub banned_patterns: Vec<String>,
-    pub exemptions: Option<ExemptionsConfig>, // codegen { paths, bypass_depth }
 }
 
 pub struct ContainmentConfig {
@@ -775,7 +773,7 @@ Reserved kernel verbs cannot be overridden by plugins:
 |---|---|---|---|
 | `lasagna init` | `[--preset <uri>]`, `[--lang <id>]`, `[--unit-root <glob>]`, `[--allow <globs>]`, `[--legacy <globs>]`, `[--adopt <map>]`, `[--domain <ids>]`, `[--yes]`, `--output <path>` | `cmd-scaffolder`, `telemetry` | Brownfield-by-default setup. Launches split-pane TTY wizard if terminal attached; non-interactive auto-sniffs roots, snapshots pre-existing debt to `.lasagna/baseline.json`, whitelists `root_allowlist`, freezes `legacy_paths`, syncs `AGENTS.md`, writes compact `lasagna.yaml`, and outputs Day-1 green HUD. `--output` captures summary log; **does not** redirect generated source. |
 | `lasagna domain add <ids>...` | `--layout <flat\|dir>`, `--lang <id>`, `--output <path>` | `cmd-scaffolder`, `rule-topology` | Batch-scaffolds 1..N domains atomically (`P0` stubs), syncs `AGENTS.md`, and updates `REPO_MAP.md`. Aborts with Exit 1 and zero disk writes on collision or banned stem. |
-| `lasagna contract <add\|extract\|diff\|codegen\|pin>` | `add <ids>... --idl <t>`; `extract --from <dom> --out <id>`; `diff --base <ref> [--allow-contract-change]`; `codegen <id> [--strict]`; `pin <id> --scope <dom>\|--all --reason <txt>`; `--output`, `--page`, `--limit` | `cmd-scaffolder`, `rule-dag-purity`, `codegen-idl`, `containment` | Unified contract lifecycle: batch-scaffold IDLs, extract `P1` contracts, run semantic AST diff, run strict IDL codegen (`contracts/*/gen/`), and update consumer `pinned_abi_hash`. |
+| `lasagna contract <add\|extract\|diff\|pin>` | `add <ids>... --idl <t>`; `extract --from <dom> --out <id>`; `diff --base <ref> [--allow-contract-change]`; `pin <id> --scope <dom>\|--all --reason <txt>`; `--output`, `--page`, `--limit` | `cmd-scaffolder`, `rule-dag-purity`, `containment` | Unified contract lifecycle: batch-scaffold IDLs, extract `P1` contracts, run semantic AST diff, and update consumer `pinned_abi_hash`. |
 | `lasagna check` | `[--scope <target>]`, `--strict`, `--no-fail-fast`, `--base <ref>`, `--tokens`, `--prune-baseline --reason <txt>`, `--no-sync`, `--format <tty\|agent-json\|sarif>`, `--output <path>`, `--page <N>`, `--limit <K>`, `--all`, `--units-page <N>`, `--allow-out-of-scope-write`, `--frozen` | `pipeline`, `containment`, `sync-harnesses`, active plugins | Single source of truth for local and CI verification. Executes 7-stage pipeline offline validating current-phase completion, auto-syncs harnesses on pass unless `--no-sync`, evaluates `--tokens` BPE budget breakdown, or prunes baseline debt. Scope defaults to global (`§4.0.1`). `--all` expands nominal units in the unit summary table; `--units-page <N>` paginates when workspace exceeds 12 non-nominal units. |
 | `lasagna ctx <dom> \| --contracts-all` | `--app <id>`, `--layer <L>`, `--tier <auto\|full\|sigs\|used>`, `--budget`, `--cursor <token>`, `--output <path>`, `--allow-out-of-scope-write` | `ctx-bpe`, `ctx-*` | Packs targeted context slice or prints ranked BPE token footprint (`--budget`). Unit or `--contracts-all` is mandatory; omitting exits 1. `--cursor` is the pagination primitive. |
 | `lasagna promote <dom> <phase> \| --wave <phase>` | `--dry-run`, `--sign`, `--sig <path>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `lifecycle-*`, `sync-harnesses`, `telemetry` | Evaluates target-phase entry gates, advances phase, regenerates `REPO_MAP.md`, and syncs harnesses. Omitting target exits 1. |
@@ -862,18 +860,13 @@ All functions inside `domains/*/core/` and `plugins/*/core/` accept immutable `c
 * **Extension & Layer Whitelist Resolver:** Enforces configured `topology.units` (enabling `plugins/*` only when declared) and per-unit `allowed_layers` (`[flow, core, ports, adapters, tests]` for `domain`/`kernel`; `[flow, core, ports, adapters, assets, tests]` for `plugin`).
 * **Unit Mass & Context Ceilings:** Enforces `flat_max_loc`, `dir_required_loc`, and `max_loc_per_unit`. Implementation file counts are uncapped provided the domain task slice under `lasagna ctx` stays within `token_budget.caps.task_pack` (`12,000` BPE).
 * **Banned Stem & Identifier Matcher:** Rejects file stems and AST declaration identifiers (`class_declaration`, `function_item`, `struct_item`, `interface_declaration > identifier`) matching `utils`, `helpers`, `common`, `misc`, `shared`, `manager`, `constants`, `consts`, `temp`, `scratch`, `debug`, or regex `.*(_v\d+|_old|_copy|\.bak)$` (`SEMANTIC_STEM_EVASION`, Exit 1).
-* **Structural File Limits:** Evaluates `topology.file_limits` on populated layers: `0` files in `dir` mode emits `TOPOLOGY_EMPTY_LAYER`; `1` file in non-exempt `dir` layers (`min_exempt_layers: [ports, assets, tests]`) emits `TOPOLOGY_SINGLE_FILE_DIR` (warning at `P0–P3`, error at `P4`); exceeding `dir_layer.max` (`8`) emits `DIR_LAYER_FILE_LIMIT`, `tests_max` (`20`) emits `TESTS_FILE_LIMIT`, and `contract_max` (`8` non-generated files, excluding `contracts/*/tests/**`, `contracts/*/gen/**`, and `topology.exemptions.codegen.paths`) emits `CONTRACT_FILE_LIMIT`, all failing L1.
+* **Structural File Limits:** Evaluates `topology.file_limits` on populated layers: `0` files in `dir` mode emits `TOPOLOGY_EMPTY_LAYER`; `1` file in non-exempt `dir` layers (`min_exempt_layers: [ports, assets, tests]`) emits `TOPOLOGY_SINGLE_FILE_DIR` (warning at `P0–P3`, error at `P4`); exceeding `dir_layer.max` (`8`) emits `DIR_LAYER_FILE_LIMIT`, `tests_max` (`20`) emits `TESTS_FILE_LIMIT`, and `contract_max` (`8` specification files in `contracts/<id>/idl/`, excluding `contracts/<id>/tests/**`) emits `CONTRACT_FILE_LIMIT`, all failing L1.
 * **Layout, Barrel & Filename Guillotine:** Layer dirs not declared in `allowed_layers` (manifest, else `topology.defaults.<kind>.allowed_layers`) emit `LAYER_NOT_ALLOWED`; a `flat`-configured layer containing a directory (or a `dir`-configured layer carrying `{unit}.{layer}.{ext}` files) emits `MIXED_LAYOUT_FORBIDDEN`; files violating `naming.flat_pattern` emit `FLAT_PATTERN_MISMATCH` (skipped when `enforce_flat_pattern: false`); nested `mod.rs`/`index.*`/`__init__.py` barrels re-exporting symbols inside a unit emit `NESTED_BARREL_FORBIDDEN` under `barrel_policy: domain_root_only`; files matching `topology.banned_filenames` (`.gitkeep`) emit `BANNED_FILENAME` (Exit 1). Files reported in `snapshot.unmapped_files` that match neither `root_allowlist` nor any unit root emit `UNMAPPED_FILE_ERROR` (Exit 1).
-* **Layout Hysteresis & Filesystem Hygiene:** Domains `< 500` LOC enforce `flat` (`FLAT_LAYOUT_REQUIRED` when a layout-less unit below `flat_max_loc` declares layer directories); `500–800` LOC warn (`RECOMMEND_DIR_LAYOUT`); `> 800` LOC require `dir` (`REQUIRES_DIR_LAYOUT`); `max_loc_per_unit` (`8,000`) emits `MAX_LOC_PER_UNIT` (LOC estimated from BPE tokens at ~9 tokens/LOC). Maximum depth is `≤ 3` from unit root, overridable per-kind via `topology.defaults.<kind>.max_depth` (`apps`/`frontend`: `5`); paths matching `topology.exemptions.codegen.paths` bypass depth when `bypass_depth: true`. Rejects git-tracked symlinks, hardlinks, and case-colliding filenames. Untracked symlinks within gitignored directories (`node_modules`) are exempt.
+* **Layout Hysteresis & Filesystem Hygiene:** Domains `< 500` LOC enforce `flat` (`FLAT_LAYOUT_REQUIRED` when a layout-less unit below `flat_max_loc` declares layer directories); `500–800` LOC warn (`RECOMMEND_DIR_LAYOUT`); `> 800` LOC require `dir` (`REQUIRES_DIR_LAYOUT`); `max_loc_per_unit` (`8,000`) emits `MAX_LOC_PER_UNIT` (LOC estimated from BPE tokens at ~9 tokens/LOC). Maximum depth is `≤ 3` from unit root, overridable per-kind via `topology.defaults.<kind>.max_depth` (`apps`/`frontend`: `5`). Rejects git-tracked symlinks, hardlinks, and case-colliding filenames. Untracked symlinks within gitignored directories (`node_modules`) are exempt.
 * **Cross-Platform Path & Case Normalization:** Case-collision checks evaluate normalized in-memory Git tree/index entries (`gix`), defeating APFS/NTFS case-insensitivity. Windows backslashes (`\`) normalize to canonical forward slashes (`/`) prior to `globset` layer, boundary, and `legacy_paths` evaluation.
 * **Frontend Isolation:** Units with `kind: frontend` restrict layers to `[routes, components, hooks, tests]` and allow imports strictly from `contracts/*` and `packages/*` (zero imports from `domains/*`).
 * **Strict Control-Plane Parsing:** Rejects unknown YAML fields (`deny_unknown_fields`), duplicate keys, YAML anchors/aliases (`&`/`*`), and non-canonical `depends_on` shapes in L1.
 * **Negative Invariants Guard & External Roots:** Verifies root `AGENTS.md` and every `AGENT.md` (mandatory on `kind: domain | kernel`, checked if present on `kind: app | plugin | platform`, forbidden on `contract | package | infra`) contain `containment.negative_invariants.anchor` (`## Negative Invariants`), and resolves `reachability.external_roots` sibling contract paths with canonical traversal guards.
-* **Codegen Exemption & Tamper Parity:** Paths matching `topology.exemptions.codegen.paths` are exempt from AST cyclomatic, token caps, and (when `bypass_depth: true`) `max_depth`; verified by `blake3(idl_bytes || gen_bytes)` parity and clean temp-dir `codegen` diff in L4/CI.
-
-### 5.2 3-Tier Config & Pragma Resolver (`plugins/rule-topology/core`)
-Config precedence resolves deterministically from lowest to highest specificity:
-$$\text{Preset Defaults} \prec \text{Root } \texttt{lasagna.yaml} \prec \text{Domain } \texttt{manifest.yaml} \prec \text{Inline Pragma}$$
 * **Check vs. Parameter Reconciliation:** Parameter/output blocks (`token_budget`, `telemetry`, `containment.isolation`) deep-merge partial overrides over defaults and never silently disable check engines. `manifest.token_budget.per_file` acts as a monotonic ceiling clamped `<= global_per_file * token_multiplier`. Explicit `severity: off` overrides are rejected under `Strict` phase specs and `--strict`.
 * **Declarative Layering Bans (`forbidden_targets`):** Evaluates `{ source, pattern, except, severity }` rules over import/config/doc paths prior to inline pragmas, eliminating per-file suppression clutter for declared architectural exceptions.
 * **Legacy Import Containment:** AST visitors unconditionally reject imports from `legacy_paths` inside any governed `flow/` or `core/` layer (`LEGACY_IMPORT_CONTAGION`, Exit 3). New domains may only bind to legacy code through declared `ports/` implemented inside `adapters/`.
@@ -1021,9 +1014,9 @@ When `--base <git-ref>` or `--affected` is supplied:
 ## 7. Plugin-First Architecture & Lifecycle
 
 ### 7.1 Microkernel Rule
-The kernel (`domains/pipeline`, `domains/plugin-registry`, `domains/containment`) contains **zero hardcoded language syntax, lifecycle phase names, or domain rules**. Built-in stacks (`plugins/lang-*`, `plugins/lifecycle-sdd`, `plugins/rule-*`, `plugins/ctx-bpe`, `plugins/sync-harnesses`, `plugins/cmd-scaffolder`, `plugins/codegen-idl`) compile statically into `apps/cli` using the `contracts/plugin-abi` traits; the external stdio plugin runtime was dropped (Option B).
+The kernel (`domains/pipeline`, `domains/containment`) contains **zero hardcoded language syntax, lifecycle phase names, or domain rules**. Built-in stacks (`plugins/lang-*`, `plugins/lifecycle-sdd`, `plugins/rule-*`, `plugins/ctx-bpe`, `plugins/sync-harnesses`, `plugins/cmd-scaffolder`) compile statically into `apps/cli` using the `contracts/plugin-abi` traits; the external stdio plugin runtime was dropped (Option B).
 
-### 7.2 The Seven Extension Hooks (`contracts/plugin-abi`)
+### 7.2 The Six Extension Hooks (`contracts/plugin-abi`)
 
 ```rust
 // Uses PhaseId, UnitState, LifecycleSchema, RuleId, TelemetrySink from `contracts/kernel-ir`
@@ -1103,10 +1096,6 @@ pub trait SyncPlugin {
     fn target_files(&self, root: &Path) -> Vec<PathBuf>;
     fn render_fence(&self, map: &RepoMapSummary) -> String;
 }
-pub trait CodegenPlugin {
-    fn compile_idl(&self, idl_path: &Path, out_dir: &Path, strict: bool) -> Result<CodegenReport, PluginErr>;
-    fn supported_idls(&self) -> Vec<String>; // "proto", "openapi", "smithy"
-}
 pub trait CommandPlugin {
     fn spec(&self) -> CommandSpec;
     fn run(&self, args: &[String], snapshot: Option<&WorkspaceSnapshot>, scope: Option<ExecutionScope>, report_sink: Option<&dyn ReportSink>) -> ExitCode;
@@ -1154,7 +1143,7 @@ When `--preset <uri>` is supplied to `init`:
 Built-in plugins compile statically into the `lasagna` binary and execute in-process against `contracts/plugin-abi` traits:
 1. **`DISCOVER`:** Resolve enabled built-ins from `lasagna.yaml#plugins.builtin_enabled`.
 2. **`VERIFY`:** Assert `abi_version` SemVer major equality at registry reconcile; mismatch aborts immediately (Exit `7`).
-3. **`EXECUTE`:** Dispatch typed hook calls (`rule-*`, `lifecycle-*`, `lang-*`, `ctx-*`, `sync-*`, `codegen-*`, `cmd-*`) with W3C `traceparent` propagation.
+3. **`EXECUTE`:** Dispatch typed hook calls (`rule-*`, `lifecycle-*`, `lang-*`, `ctx-*`, `sync-*`, `cmd-*`) with W3C `traceparent` propagation.
 
 ---
 

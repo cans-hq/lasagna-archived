@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use kernel_ir::idl::lifecycle::LifecycleSchema;
 use kernel_ir::idl::module_ir::{CacheError, ModuleCacheHook, ModuleCacheKey, ParsedModule};
 use kernel_ir::idl::workspace::DomainId;
-use super::fs_store::ModuleCacheStore;
+use crate::adapters::ModuleCacheStore;
 type ModuleContentKey = (Option<DomainId>, [u8; 32]);
 fn lock_poisoned(guard: &str) -> CacheError {
     CacheError::IoFault(format!("memory cache mutex poisoned: {guard}"))

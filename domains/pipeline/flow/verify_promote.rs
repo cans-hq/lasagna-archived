@@ -28,7 +28,7 @@ use crate::flow::stage_dispatch::collect_cst_modules;
 
 /// Lifecycle-phase failure exit code (the CLI's `EXIT_LIFECYCLE`): the exit
 /// code carried by lifecycle-gate diagnostics.
-const EXIT_LIFECYCLE: u8 = 2;
+pub(crate) const EXIT_LIFECYCLE: u8 = 2;
 
 /// Outcome of a target-phase verification: the exit code the promotion
 /// should fail with (0 when `blockers` is empty) and the blocking
@@ -60,7 +60,7 @@ fn collect_check_blockers(report: &CheckReport) -> (Vec<Diagnostic>, Option<u8>)
 /// task 5), so the lifecycle gates below reuse them instead of re-collecting
 /// the whole workspace through a second CST pass.
 #[allow(clippy::too_many_arguments)]
-fn run_target_check(
+pub(crate) fn run_target_check(
     root: &Path,
     opts: &CheckOptions,
     ports: &PipelinePorts<'_>,
@@ -78,7 +78,7 @@ fn run_target_check(
 }
 
 /// Lifecycle target-phase entry errors for the simulated unit.
-fn collect_entry_blockers(
+pub(crate) fn collect_entry_blockers(
     lifecycle: &dyn LifecyclePlugin,
     input: &LifecycleEvalInput<'_>,
     target: &PhaseId,
@@ -117,7 +117,7 @@ fn check_test_globs(
 /// gates, plus the target phase's ci_plan test_globs — each glob must
 /// match at least one workspace file or the phase's test gate is vacuous.
 #[allow(clippy::too_many_arguments)]
-fn collect_plan_blockers(
+pub(crate) fn collect_plan_blockers(
     lifecycle: &dyn LifecyclePlugin,
     unit: &UnitState,
     target: &PhaseId,
@@ -242,7 +242,7 @@ pub fn verify_target_phase(
     Ok(TargetPhaseReport { exit_code, blockers })
 }
 
-fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
+pub(crate) fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     for unit in snap.units.values() {
@@ -297,3 +297,8 @@ fn test_glob_covered(snap: &WorkspaceSnapshot, glob: &str) -> bool {
                     .is_some_and(|name| glob_match(glob, &name.to_string_lossy()))
         })
 }
+
+/// Wave-promotion verification lives in `wave_promote` (same flow layer,
+/// split for the per-file token budget); re-exported here because the
+/// CLI and the workorder contract address it through `verify_promote`.
+pub use super::wave_promote::verify_wave_target_phase;

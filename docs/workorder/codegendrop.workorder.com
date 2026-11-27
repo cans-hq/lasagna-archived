@@ -60,6 +60,7 @@ Agent 1 implements these exact signatures in `contracts/*`; Agents 2, 3, and 4 p
 - `lasagna.yaml`
 - `lasagna.lock`
 - `REPO_MAP.md`
+- `docs/lasagna-cli.architecture.md`
 - `contracts/kernel-ir/**`
 - `contracts/plugin-abi/**`
 - `plugins/codegen-idl/**` *(DELETE entire directory)*
