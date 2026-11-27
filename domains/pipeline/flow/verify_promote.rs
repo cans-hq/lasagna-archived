@@ -23,7 +23,7 @@ use plugin_abi::idl::hooks::{
 };
 
 use crate::adapters::fs_workspace::{FsWorkspaceReader, OsDelegateRunner, RayonTreeSitterPool};
-use crate::flow::run_check::{execute_check_full, PipelinePorts};
+use crate::flow::run_check::{execute_check_full_with_modules, PipelinePorts};
 use crate::flow::stage_dispatch::collect_cst_modules;
 
 /// Lifecycle-phase failure exit code (the CLI's `EXIT_LIFECYCLE`): the exit
@@ -54,7 +54,11 @@ fn collect_check_blockers(report: &CheckReport) -> (Vec<Diagnostic>, Option<u8>)
     (blockers, exit_code)
 }
 
-/// Full L1–L5 target-phase check; infrastructure faults are `Err`.
+/// Full L1–L5 target-phase check; infrastructure faults are `Err`. Returns
+/// the blocking diagnostics, their exit code, and the parsed CST modules —
+/// the check already staged and parsed the target snapshot once (WO Agent 3
+/// task 5), so the lifecycle gates below reuse them instead of re-collecting
+/// the whole workspace through a second CST pass.
 #[allow(clippy::too_many_arguments)]
 fn run_target_check(
     root: &Path,
@@ -63,9 +67,12 @@ fn run_target_check(
     hooks: &HookBundle<'_>,
     scope_guard: Option<&dyn ScopeVerifyHook>,
     cache: Option<&dyn ModuleCacheHook>,
-) -> Result<(Vec<Diagnostic>, Option<u8>), String> {
-    match execute_check_full(root, opts, ports, hooks, scope_guard, cache) {
-        Ok(report) => Ok(collect_check_blockers(&report)),
+) -> Result<(Vec<Diagnostic>, Option<u8>, Vec<kernel_ir::idl::module_ir::ParsedModule>), String> {
+    match execute_check_full_with_modules(root, opts, ports, hooks, scope_guard, cache) {
+        Ok((report, modules)) => {
+            let (blockers, exit_code) = collect_check_blockers(&report);
+            Ok((blockers, exit_code, modules))
+        }
         Err(err) => Err(format!("promote verification fault: {err:?}")),
     }
 }
@@ -201,10 +208,18 @@ pub fn verify_target_phase(
         prune_reason: None,
         hard_control_locks: cfg.containment.hard_control_locks.clone(),
     };
-    let (mut blockers, mut exit_code) =
+    let (mut blockers, mut exit_code, parsed_modules) =
         run_target_check(root, &opts, &ports, hooks, scope_guard, cache)?;
-    let (modules, _) = collect_cst_modules(&ports, hooks, &target_snap, cache, None)
-        .map_err(|err| format!("target-phase module staging fault: {err:?}"))?;
+    // Reuse the modules the check just parsed (single CST pass, WO Agent 3
+    // task 5). An early fail-fast stop yields an empty set — fall back to one
+    // explicit collection so the lifecycle gates still see the workspace.
+    let modules = if parsed_modules.is_empty() {
+        collect_cst_modules(&ports, hooks, &target_snap, cache, None)
+            .map_err(|err| format!("target-phase module staging fault: {err:?}"))?
+            .0
+    } else {
+        parsed_modules
+    };
     let graph = graph_of(&target_snap);
     let input = LifecycleEvalInput {
         unit: &target_unit,

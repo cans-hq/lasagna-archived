@@ -5,6 +5,8 @@ use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::{BaselineFile, LockedPlugin, LockedPreset, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, LanguagePlugin};
+
+use crate::adapters::file_stage::StagedFile;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceIoError {
     #[allow(dead_code)]
@@ -43,6 +45,25 @@ pub trait CstPoolPort: Send + Sync {
     fn parse_with_grammars(
         &self,
         snap: &WorkspaceSnapshot,
+        grammars: &[LanguageGrammar],
+        langs: &[&dyn LanguagePlugin],
+        cache: Option<&dyn ModuleCacheHook>,
+        baseline_digest: Option<[u8; 32]>,
+    ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError>;
+    /// Stage the workspace once: the bounded read + hash of every snapshot
+    /// file, kept in memory so the light (L1/L2) modules and the follow-up
+    /// tree-sitter parse share one I/O pass instead of two (WO Agent 3
+    /// task 5).
+    fn stage_workspace(
+        &self,
+        snap: &WorkspaceSnapshot,
+    ) -> Result<Vec<StagedFile>, WorkspaceIoError>;
+    /// Tree-sitter parse of already-staged files (no re-read, no re-hash);
+    /// `parse_with_grammars` is exactly `stage_workspace` + this.
+    fn parse_staged(
+        &self,
+        snap: &WorkspaceSnapshot,
+        staged: &[StagedFile],
         grammars: &[LanguageGrammar],
         langs: &[&dyn LanguagePlugin],
         cache: Option<&dyn ModuleCacheHook>,

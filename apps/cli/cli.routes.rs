@@ -197,12 +197,12 @@ fn main() -> ExitCode {
         ),
         Commands::Promote { unit, phase, wave, dry_run, sign, sig } => wiring::run_promote_command(
             &root, unit.as_deref(), phase.as_deref(), wave.as_deref(), dry_run, sign,
-            sig.as_deref(), format, output, allow_out,
+            sig.as_deref(), format, output, allow_out, page, limit,
         ),
         Commands::Demote { unit, phase, reason, restore, soft, cascade, force, sign, sig } => {
             wiring::run_demote_command(
                 &root, &unit, &phase, &reason, restore, soft, cascade, force, sign, sig.as_deref(),
-                format, output, allow_out,
+                format, output, allow_out, page, limit,
             )
         }
         Commands::Ctx { dom, contracts_all, app, layer, tier, budget, cursor } => {
@@ -217,9 +217,9 @@ fn main() -> ExitCode {
         }
         Commands::Scaffold { args } => wiring::run_scaffold_command(&root, &args, format, output, allow_out),
         Commands::Domain { args } => wiring::run_domain_command(&root, &args, format, output, allow_out),
-        Commands::Preset { args } => wiring::run_preset_command(&root, &args, format, output, allow_out),
-        Commands::Contract { args } => wiring::run_contract_command(&root, &args, format, output, allow_out),
-        Commands::Plugin { args } => wiring::run_plugin_command(&root, &args, format, output, allow_out),
+        Commands::Preset { args } => wiring::run_preset_command(&root, &args, format, output, allow_out, page, limit),
+        Commands::Contract { args } => wiring::run_contract_command(&root, &args, format, output, allow_out, page, limit),
+        Commands::Plugin { args } => wiring::run_plugin_command(&root, &args, format, output, allow_out, page, limit),
         Commands::Mcp { stdio, sse } => wiring::run_mcp_command(stdio, sse.as_deref()),
         Commands::External(args) => wiring::run_external_command(&root, &args, scope, output),
     }

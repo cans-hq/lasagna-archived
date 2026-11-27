@@ -4,16 +4,16 @@
 //! writer behind `SnapshotAssemblerPort`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use gix::bstr::{ByteSlice, BStr};
+use gix::status::index_worktree::iter::Item as StatusItem;
 use kernel_ir::idl::config::{ResolvedGlobalConfig, UnitRootRule};
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::workspace::{
     ContractId, ContractMode, ContractState, ControlFiles, DomainId, DomainManifest,
     DiscoveryMode, LayerKind, LayoutOverride, LayoutStyle, LockedPlugin, LockedPreset,
-    ReachabilitySpec, SourceUri, TopologyLayout, UnitId, UnitState, WorkspaceSnapshot,
+    ReachabilitySpec, TopologyLayout, UnitId, UnitState, WorkspaceSnapshot,
 };
 use plugin_abi::idl::hooks::glob_match;
 
@@ -258,21 +258,80 @@ fn contract_layer_files(root: &Path, contract_dir: &Path) -> Vec<(PathBuf, Vec<u
     files
 }
 
+/// `gix::bstr::BStr` (a git path) to a `PathBuf` without round-tripping
+/// through lossy UTF-8 on Unix.
+fn bstr_to_path(path: &BStr) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes: &[u8] = path.as_ref();
+        return PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(path.to_string_lossy().into_owned())
+    }
+}
+
+/// Worktree inventory for `collect_unmapped_files` (WO Agent 3 task 1):
+/// the union of the HEAD tree, the git index, and the untracked
+/// non-ignored worktree files, all read in-process through `gix` (the
+/// L0–L2 SLA forbids spawning the `git` CLI). Falls back to an empty
+/// inventory when `root` is not (inside) a git repository — the same
+/// graceful degradation the old `git`-subprocess path had when the CLI
+/// was missing.
 fn git_inventory_files(root: &Path) -> Vec<PathBuf> {
-    let listings: [&[&str]; 2] = [
-        &["ls-files", "-z"],
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-    ];
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
-    for args in listings {
-        let Ok(output) = Command::new("git").current_dir(root).args(args).output() else {
-            continue;
-        };
-        if !output.status.success() {
-            continue;
+    let Ok(repo) = gix::discover(root) else {
+        return Vec::new();
+    };
+    // HEAD tree: every file tracked at the current commit.
+    if let Ok(tree) = repo.head_tree() {
+        let mut stack: Vec<(gix::ObjectId, String)> =
+            vec![(tree.id().into(), String::new())];
+        while let Some((tree_id, prefix)) = stack.pop() {
+            let Ok(tree_obj) = repo.find_object(tree_id).map_err(|_| ()).and_then(
+                |object| object.try_into_tree().map_err(|_| ()),
+            ) else {
+                continue;
+            };
+            for entry in tree_obj.iter().flatten() {
+                let name = entry.filename().to_str().unwrap_or_default().to_string();
+                let rel = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                if entry.mode().is_tree() {
+                    stack.push((entry.oid().to_owned(), rel));
+                } else if !entry.mode().is_commit() {
+                    seen.insert(PathBuf::from(rel));
+                }
+            }
         }
-        for chunk in output.stdout.split(|byte| *byte == 0).filter(|chunk| !chunk.is_empty()) {
-            seen.insert(PathBuf::from(String::from_utf8_lossy(chunk).into_owned()));
+    }
+    // Index: tracked + staged paths (`git ls-files`).
+    if let Ok(index) = repo.index_or_empty() {
+        let state: &gix::index::State = &index;
+        for entry in state.entries() {
+            seen.insert(bstr_to_path(entry.path(state)));
+        }
+    }
+    // Untracked, non-ignored worktree files (`ls-files --others
+    // --exclude-standard`): surfaced by the status walk as directory
+    // contents whose dirwalk entry is Untracked.
+    if let Ok(platform) = repo.status(gix::progress::Discard) {
+        let platform = platform.untracked_files(gix::status::UntrackedFiles::Files);
+        if let Ok(iterator) =
+            platform.into_index_worktree_iter(Vec::<gix::bstr::BString>::new())
+        {
+            for item in iterator.flatten() {
+                if let StatusItem::DirectoryContents { entry, .. } = &item {
+                    if matches!(entry.status, gix::dir::entry::Status::Untracked) {
+                        seen.insert(bstr_to_path(item.rela_path()));
+                    }
+                }
+            }
         }
     }
     seen.into_iter().collect()
@@ -413,7 +472,17 @@ fn assemble_snapshot(
         .cloned()
         .unwrap_or_else(|| PhaseId("P0".into()));
     let macro_roots = unit_root_rules(cfg);
-    for (macro_root, rule) in &macro_roots {
+    // Owner macro roots are processed before `contracts` (WO Agent 3 task 2):
+    // an `owned` unit's real `UnitState` must already be in `units` when the
+    // `contracts/*` root synthesizes manifest-less contract units, so the
+    // synthetic duplicate can be detected and skipped instead of clobbering
+    // the owning unit's state.
+    let ordered_roots: Vec<(&String, &UnitRootRule)> = {
+        let mut roots: Vec<(&String, &UnitRootRule)> = macro_roots.iter().collect();
+        roots.sort_by_key(|(root, _)| root.as_str() == "contracts");
+        roots
+    };
+    for (macro_root, rule) in ordered_roots {
         let base = root.join(macro_root);
         if !base.is_dir() {
             continue;
@@ -465,6 +534,17 @@ fn assemble_snapshot(
                 None
             };
             let unit_id = UnitId(manifest.id.0.clone());
+            // Manifest-less `contracts/<id>` synthesis must not clobber the
+            // real unit that owns the `contracts.<id>` contract: when an
+            // owned unit (under `domains/`, `plugins/`, …) already claims
+            // `<id>`, the synthetic `UnitState` is dropped — `contracts` and
+            // `owned_contract_roots` below still get populated.
+            let synthesized_contract_root =
+                macro_root.as_str() == "contracts" && !unit_dir.join("manifest.yaml").is_file();
+            let owned_elsewhere = synthesized_contract_root
+                && units
+                    .get(&unit_id)
+                    .is_some_and(|owner| owner.manifest.contract_mode == ContractMode::Owned);
             let state = UnitState {
                 manifest: manifest.clone(),
                 root_dir: root_dir.clone(),
@@ -491,6 +571,12 @@ fn assemble_snapshot(
                     let content_hash = hash_bytes(&[&content]);
                     let contract_id = ContractId(format!("contracts.{}", manifest.id.0));
                     let abi_hash = hash_bytes(&[&content, contract_id.0.as_bytes()]);
+                    // Owned elsewhere: the owning unit's richer
+                    // `ContractState` (its phase / published anchor) wins;
+                    // only fill the slot when the owner did not populate it.
+                    if owned_elsewhere && contracts.contains_key(&contract_id) {
+                        continue;
+                    }
                     contracts.insert(
                         contract_id.clone(),
                         ContractState {
@@ -509,6 +595,9 @@ fn assemble_snapshot(
                         },
                     );
                 }
+            }
+            if owned_elsewhere {
+                continue;
             }
             units.insert(unit_id, state);
         }
@@ -601,22 +690,14 @@ fn assemble_snapshot(
     })
 }
 
-/// Atomic snapshot cache write: `.tmp.{pid}` staging + `sync_all` + rename
-/// (WO-3.3.2; ARCH §9.2 house pattern with Windows lock retry skipped —
-/// the cache is not a control plane file).
+/// Atomic snapshot cache write via `file_stage::atomic_write` (tempfile
+/// staging + `sync_all` + rename with Windows lock backoff, ARCH §9.2; the
+/// hand-rolled `.tmp.{pid}` staging was replaced in WO Agent 3 task 5).
 fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String> {
     let path = root
         .join(&snap.config.platform.cache_dir)
         .join("snapshot.json");
     let bytes = serde_json::to_vec(snap).map_err(|err| format!("snapshot serialize: {err}"))?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
-    }
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    {
-        let mut file = fs::File::create(&tmp).map_err(|err| format!("create {}: {err}", tmp.display()))?;
-        file.write_all(&bytes).map_err(|err| format!("write {}: {err}", tmp.display()))?;
-        file.sync_all().map_err(|err| format!("sync {}: {err}", tmp.display()))?;
-    }
-    fs::rename(&tmp, &path).map_err(|err| format!("persist {}: {err}", path.display()))
+    crate::adapters::file_stage::atomic_write(&path, &bytes)
+        .map_err(|err| format!("persist {}: {err}", path.display()))
 }

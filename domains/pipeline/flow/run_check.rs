@@ -21,9 +21,10 @@ use crate::core::stage_plan::{
     compute_affected_units, filter_diagnostics_by_scope, lifecycle_describe_config,
     scoped_unit_ids, validate_frozen_snapshot,
 };
+use crate::adapters::file_stage::{stage_module, StagedFile};
 use crate::flow::stage_dispatch::{
-    collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_static,
-    run_l2_static, run_l3_static, run_l4_compiler, run_l5_tests, run_l6_containment,
+    collect_grammars, has_errors, layer_status_from, run_l0_integrity, run_l1_static, run_l2_static,
+    run_l3_static, run_l4_compiler, run_l5_tests, run_l6_containment,
 };
 use crate::ports::workspace_io::{
     CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
@@ -348,20 +349,43 @@ fn run_static_stages(
     all_diags: &mut Vec<Diagnostic>,
 ) -> Result<(Vec<ParsedModule>, DomainGraph, Option<f64>, Option<PipelineLayer>), PipelineError> {
     // ARCH §6.1 stage order: L1/L2 run on the light pass first; the CST stage
-    // (which re-reads and parses every file) only runs once the cheap gates pass.
-    // This removes the double read+hash of every file and stops tree-sitter
-    // parsing from running before the fail-fast L1/L2 gates.
-    let light = ports.reader.collect_modules(snap)?;
+    // (which parses every file) only runs once the cheap gates pass.
+    // Single I/O pass (WO Agent 3 task 5): when a CST pool is bound, the
+    // workspace is staged once and the light modules derive from the staged
+    // bytes — the reader's `collect_modules` pass no longer re-reads and
+    // re-hashes every file ahead of `parse_staged`.
+    let staged: Option<Vec<StagedFile>> = match ports.cst_pool {
+        Some(pool) => Some(pool.stage_workspace(snap)?),
+        None => None,
+    };
+    let light = match &staged {
+        Some(files) if !files.is_empty() => {
+            files.iter().map(|file| stage_module(snap, file)).collect::<Vec<ParsedModule>>()
+        }
+        // No staged files (empty workspace, or a pool that stages nothing —
+        // the test fakes): the light pass falls back to the reader.
+        _ => ports.reader.collect_modules(snap)?,
+    };
     if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, baseline, &light, health, all_diags) {
         return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
     }
     let baseline_digest: Option<[u8; 32]> = Some(*blake3::hash(
         &serde_json::to_vec(baseline).unwrap_or_default(),
     ).as_bytes());
-    let (modules, hit_pct) = if ports.cst_pool.is_some() {
-        collect_cst_modules(ports, hooks, snap, cache, baseline_digest)?
-    } else {
-        (light, None)
+    let (modules, hit_pct) = match (ports.cst_pool, staged) {
+        (Some(pool), Some(files)) => {
+            let langs: Vec<&dyn plugin_abi::idl::hooks::LanguagePlugin> =
+                hooks.languages.iter().copied().collect();
+            pool.parse_staged(
+                snap,
+                &files,
+                &collect_grammars(hooks),
+                &langs,
+                cache,
+                baseline_digest,
+            )?
+        }
+        _ => (light, None),
     };
     let (l3_diags, graph) = run_l3_static(root, hooks, &modules, snap)?;
     health[3] = layer_status_from(&l3_diags);
@@ -475,6 +499,24 @@ pub fn execute_check_full(
     scope_guard: Option<&dyn ScopeVerifyHook>,
     cache: Option<&dyn ModuleCacheHook>,
 ) -> Result<CheckReport, PipelineError> {
+    execute_check_full_with_modules(root, opts, ports, hooks, scope_guard, cache)
+        .map(|(report, _)| report)
+}
+
+/// `execute_check_full`, also returning the parsed CST modules (WO Agent 3
+/// task 5): target-phase verification (`verify_target_phase`) needs the
+/// modules for its lifecycle gates and previously re-collected — re-parsing
+/// the whole workspace — right after the check had just parsed it. Early
+/// stops (L0 tamper, frozen gate) yield an empty module set and callers fall
+/// back to collecting when they must.
+pub fn execute_check_full_with_modules(
+    root: &Path,
+    opts: &CheckOptions,
+    ports: &PipelinePorts<'_>,
+    hooks: &HookBundle<'_>,
+    scope_guard: Option<&dyn ScopeVerifyHook>,
+    cache: Option<&dyn ModuleCacheHook>,
+) -> Result<(CheckReport, Vec<ParsedModule>), PipelineError> {
     let started = Instant::now();
     let mut health = [LayerStatus::Skip; 7];
     // L0 runs once per invocation: callers that already verified it (CLI
@@ -497,7 +539,7 @@ pub fn execute_check_full(
     if (opts.fail_fast && has_errors(&all_diags)) || l0_tampered {
         let report = finish_report(started, opts, None, &empty_scope, None, &BTreeMap::new(), &Vec::new(), health, all_diags, None, None, None, Some(PipelineLayer::L0));
         emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
-        return Ok(report);
+        return Ok((report, Vec::new()));
     }
 
     let snap = resolve_lifecycle_schema(
@@ -511,7 +553,7 @@ pub fn execute_check_full(
     let (git_ref, git_sha) = read_head_meta(root, scope_guard)?;
     let scoped_units = scoped_unit_ids(&snap, &opts.scope);
     if let Some(report) = frozen_gate(started, opts, hooks, &snap, &scoped_units, &baseline, &mut health, &mut all_diags, git_ref.clone(), git_sha.clone()) {
-        return Ok(report);
+        return Ok((report, Vec::new()));
     }
     let affected_units = resolve_affected(root, opts, &snap, scope_guard, ports.affected_dirty)?;
     let (modules, graph, cache_hit_pct, stop_layer) =
@@ -524,5 +566,5 @@ pub fn execute_check_full(
     let module_hashes = module_hashes_of(&modules);
     let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &module_hashes, &modules, health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);
     emit_check_span(hooks.telemetry, opts.trace_id, report.elapsed_ms);
-    Ok(report)
+    Ok((report, modules))
 }

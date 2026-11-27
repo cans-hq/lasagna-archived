@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kernel_ir::idl::module_ir::{ModuleCacheHook, ModuleCacheKey, ParsedModule};
+use kernel_ir::idl::module_ir::{hex_encode as kernel_ir_hex, ImportEdge, ModuleCacheHook, ModuleCacheKey, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{CompilerSpec, GrammarSource, LanguageGrammar, LanguagePlugin};
@@ -30,6 +30,8 @@ const BASELINE_REL: &str = ".lasagna/baseline.json";
 const REPO_MAP_REL: &str = "REPO_MAP.md";
 
 const REPO_MAP_CACHE_REL: &str = ".lasagna/cache/REPO_MAP.md";
+
+const REPO_MAP_STAMP_REL: &str = ".lasagna/cache/repo_map.blake3";
 
 const HARD_CONTROL_LOCKS: [&str; 3] = ["lasagna.yaml", "lasagna.lock", "AGENTS.md"];
 
@@ -503,10 +505,10 @@ fn hash_u64(text: &str) -> u64 {
 pub struct RayonTreeSitterPool;
 
 impl RayonTreeSitterPool {
-    fn stage_all(
-        &self,
-        snap: &WorkspaceSnapshot,
-    ) -> Result<Vec<StagedFile>, WorkspaceIoError> {
+    /// The single bounded I/O pass (WO Agent 3 task 5): every snapshot
+    /// file read + hashed once; the light modules and the tree-sitter
+    /// parse below both reuse these staged bytes.
+    fn stage_all(&self, snap: &WorkspaceSnapshot) -> Result<Vec<StagedFile>, WorkspaceIoError> {
         let files = enumerate_unit_files(snap);
         let staged: Vec<Result<Option<StagedFile>, String>> = files
             .par_iter()
@@ -582,7 +584,26 @@ impl CstPoolPort for RayonTreeSitterPool {
         cache: Option<&dyn ModuleCacheHook>,
         baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
-        let staged = self.stage_all(snap)?;
+        let staged = self.stage_workspace(snap)?;
+        self.parse_staged(snap, &staged, grammars, langs, cache, baseline_digest)
+    }
+
+    fn stage_workspace(
+        &self,
+        snap: &WorkspaceSnapshot,
+    ) -> Result<Vec<StagedFile>, WorkspaceIoError> {
+        self.stage_all(snap)
+    }
+
+    fn parse_staged(
+        &self,
+        snap: &WorkspaceSnapshot,
+        staged: &[StagedFile],
+        grammars: &[LanguageGrammar],
+        langs: &[&dyn LanguagePlugin],
+        cache: Option<&dyn ModuleCacheHook>,
+        baseline_digest: Option<[u8; 32]>,
+    ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
         let total = staged.len();
         if total == 0 {
             return Ok((Vec::new(), None));
@@ -706,7 +727,14 @@ impl CstPoolPort for RayonTreeSitterPool {
         }
 
         out_modules.sort_by(|a, b| a.path.cmp(&b.path));
-        resolve_transitive_type_hashes(&mut out_modules);
+        // Cross-unit import edges (WO Agent 3 task 4): the language
+        // plugins resolve non-relative specifiers (`use kernel_ir::…`, Go
+        // module paths, TS aliases, Python packages) against the workspace
+        // unit/contract map, so the transitive fold below sees upstream
+        // `contracts/*` modules and breaking changes there propagate into
+        // downstream `transitive_type_hash` values.
+        let import_edges = resolve_cross_unit_imports(snap, langs, &out_modules);
+        resolve_transitive_type_hashes(&mut out_modules, &import_edges);
         let hit_pct = (hits as f64) / (total as f64) * 100.0;
         Ok((out_modules, Some(hit_pct)))
     }
@@ -776,10 +804,27 @@ fn resolve_relative_import(
         .find(|candidate| by_path.contains_key(candidate))
 }
 
+/// Resolve cross-unit import edges with the language plugins' own
+/// resolvers (the same resolver L3 uses): the manifest walk is bounded and
+/// read-only, so the adapters layer may run it here.
+fn resolve_cross_unit_imports(
+    snap: &WorkspaceSnapshot,
+    langs: &[&dyn LanguagePlugin],
+    modules: &[ParsedModule],
+) -> Vec<ImportEdge> {
+    let (index, manifests) =
+        crate::adapters::manifest_walk::workspace_index_for(&snap.repo_root, snap);
+    langs
+        .iter()
+        .flat_map(|lang| lang.resolve_imports(&index, &manifests, modules))
+        .collect()
+}
+
 fn module_closure_hash(
     idx: usize,
     modules: &[ParsedModule],
     by_path: &std::collections::BTreeMap<PathBuf, usize>,
+    edge_targets: &std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<usize>>,
     memo: &mut Vec<Option<u64>>,
     visiting: &mut Vec<bool>,
 ) -> u64 {
@@ -818,10 +863,26 @@ fn module_closure_hash(
             })
             .collect();
         if named.is_empty() {
-            import_hashes.push(module_closure_hash(target, modules, by_path, memo, visiting));
+            import_hashes.push(module_closure_hash(
+                target, modules, by_path, edge_targets, memo, visiting,
+            ));
         } else {
             import_hashes.extend(named);
         }
+    }
+    // Cross-unit/crate imports (WO Agent 3 task 4): non-relative
+    // specifiers the plugins resolved to workspace files. Any such edge
+    // folds the target's whole closure, so a breaking change in an
+    // upstream `contracts/*` module moves this module's closure hash.
+    if let Some(targets) = edge_targets.get(&module.path) {
+        import_hashes.extend(
+            targets
+                .iter()
+                .map(|&target| {
+                    module_closure_hash(target, modules, by_path, edge_targets, memo, visiting)
+                })
+                .collect::<Vec<u64>>(),
+        );
     }
     import_hashes.sort_unstable();
     parts.extend(import_hashes);
@@ -838,17 +899,34 @@ fn module_closure_hash(
 /// imports — so a breaking change in an imported contract symbol moves the
 /// dependent's hash. `parse_file` alone can only hash local declaration
 /// text; the closure needs the whole parsed module set, which exists only
-/// once `parse_with_grammars` has assembled it.
-fn resolve_transitive_type_hashes(modules: &mut [ParsedModule]) {
+/// once `parse_with_grammars` has assembled it. `import_edges` carries the
+/// cross-unit imports (`use kernel_ir::…`, Go module paths, TS aliases,
+/// Python packages) resolved by the language plugins, so upstream
+/// `contracts/*` breakage propagates here too (WO Agent 3 task 4).
+fn resolve_transitive_type_hashes(modules: &mut [ParsedModule], import_edges: &[ImportEdge]) {
     let by_path: std::collections::BTreeMap<PathBuf, usize> = modules
         .iter()
         .enumerate()
         .map(|(idx, module)| (module.path.clone(), idx))
         .collect();
+    // Edge targets, keyed by the importing module's path: only edges whose
+    // destination is a module in this set fold into the closure.
+    let mut edge_targets: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<usize>> =
+        std::collections::BTreeMap::new();
+    for edge in import_edges {
+        if let Some(&target) = by_path.get(&edge.dst_file) {
+            edge_targets
+                .entry(edge.src_file.clone())
+                .or_default()
+                .insert(target);
+        }
+    }
     let mut memo: Vec<Option<u64>> = vec![None; modules.len()];
     let mut visiting: Vec<bool> = vec![false; modules.len()];
     let closures: Vec<u64> = (0..modules.len())
-        .map(|idx| module_closure_hash(idx, modules, &by_path, &mut memo, &mut visiting))
+        .map(|idx| {
+            module_closure_hash(idx, modules, &by_path, &edge_targets, &mut memo, &mut visiting)
+        })
         .collect();
     for (idx, module) in modules.iter_mut().enumerate() {
         for export in &mut module.exports {
@@ -1011,6 +1089,47 @@ impl FsWorkspaceWriter {
             PathBuf::from(REPO_MAP_CACHE_REL)
         }
     }
+
+    /// Stamp path for a written repo map (WO Agent 3 task 3):
+    /// `.lasagna/cache/repo_map.blake3` under the repo root, whether the map
+    /// itself lives at the root (main worktree) or already inside
+    /// `.lasagna/cache/` (linked worktree) — matching
+    /// `GixWorktreeAdapter::repo_map_stamp_path`.
+    fn repo_map_stamp_path(map_path: &Path) -> PathBuf {
+        let parent = map_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let in_cache = parent.file_name().is_some_and(|name| name == "cache")
+            && parent
+                .parent()
+                .and_then(|grand| grand.file_name())
+                .is_some_and(|name| name == ".lasagna");
+        if in_cache {
+            let file_name = Path::new(REPO_MAP_STAMP_REL)
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("repo_map.blake3"));
+            parent.join(file_name)
+        } else {
+            parent.join(REPO_MAP_STAMP_REL)
+        }
+    }
+
+    /// BLAKE3 stamp of the written bytes: without it, L6 `exempt_repo_maps`
+    /// trips `REPO_MAP_TAMPER` on the next `lasagna check` (a kernel-written
+    /// map must be distinguishable from a hand edit). A stamp write failure
+    /// fails the write — a map without its stamp is indistinguishable from
+    /// a tampered one.
+    fn stamp_repo_map(map_path: &Path, content: &str) -> Result<(), WorkspaceIoError> {
+        let stamp_path = Self::repo_map_stamp_path(map_path);
+        let digest = kernel_ir_hex(blake3::hash(content.as_bytes()).as_bytes());
+        atomic_write(&stamp_path, format!("{digest}\n").as_bytes()).map_err(|err| {
+            WorkspaceIoError::SnapshotFault(format!(
+                "repo-map stamp write to {} failed: {err}",
+                stamp_path.display()
+            ))
+        })
+    }
 }
 
 impl WorkspaceWriterPort for FsWorkspaceWriter {
@@ -1022,6 +1141,7 @@ impl WorkspaceWriterPort for FsWorkspaceWriter {
             }
             atomic_write(&path, content.as_bytes())
                 .map_err(|err| WorkspaceIoError::SnapshotFault(format!("REPO_MAP.md write failed: {err}")))?;
+            Self::stamp_repo_map(&path, content)?;
             return Ok(());
         }
         if strict {
@@ -1042,7 +1162,8 @@ impl WorkspaceWriterPort for FsWorkspaceWriter {
             )));
         }
         atomic_write(&path, content.as_bytes())
-            .map_err(|err| WorkspaceIoError::SnapshotFault(format!("REPO_MAP.md write failed: {err}")))
+            .map_err(|err| WorkspaceIoError::SnapshotFault(format!("REPO_MAP.md write failed: {err}")))?;
+        Self::stamp_repo_map(&path, content)
     }
 
     fn write_baseline(&self, root: &Path, baseline: &BaselineFile) -> Result<(), WorkspaceIoError> {

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::audit::{AuditEvent, TelemetrySink, TraceSpan};
@@ -7,6 +8,7 @@ use kernel_ir::idl::telemetry::{
     CheckStateFooter, FooterStatus, LasagnaAgentScreenEnvelope, PaginationResolution, PaginationState,
     ScreenId, TelemetryError,
 };
+use crate::core::sarif::RuleTaxonomy;
 const CHECK_COMMAND: &str = "lasagna check";
 #[derive(Debug, Clone)]
 pub struct JsonlTelemetrySink {
@@ -150,6 +152,26 @@ impl JsonlTelemetrySink {
         format: &str,
         taxonomies: &[String],
     ) -> Result<String, TelemetryError> {
+        Self::render_check_output_with_taxa(
+            report,
+            screen_id,
+            format,
+            taxonomies,
+            &BTreeMap::new(),
+        )
+    }
+    /// `render_check_output` with per-rule governance taxonomy mappings
+    /// (WO Agent 4 task 1): under `--format sarif` the rule metadata lands in
+    /// `tool.driver.taxa` and in each finding's `results[].taxa`; every other
+    /// format is byte-identical to `render_check_output`, so existing callers
+    /// (mcp-server, screen parity) stay output-parity clean.
+    pub fn render_check_output_with_taxa(
+        report: &CheckReport,
+        screen_id: ScreenId,
+        format: &str,
+        taxonomies: &[String],
+        rule_taxa: &BTreeMap<String, RuleTaxonomy>,
+    ) -> Result<String, TelemetryError> {
         match normalize_format(format).as_str() {
             "tty" => Ok(crate::core::footer::render_tty_hud(report)),
             "agent-json" => {
@@ -160,10 +182,11 @@ impl JsonlTelemetrySink {
                 );
                 crate::core::footer::render_agent_json(&envelope)
             }
-            "sarif" => crate::core::sarif::render_sarif_2_1_0(
+            "sarif" => crate::core::sarif::render_sarif_2_1_0_with_taxa(
                 report,
                 &report.diagnostics_page.items,
                 taxonomies,
+                rule_taxa,
             ),
             other => Err(TelemetryError::SerializationFault(format!(
                 "unsupported report format: {other}"
@@ -177,6 +200,20 @@ impl JsonlTelemetrySink {
         format: &str,
         taxonomies: &[String],
     ) -> Result<String, TelemetryError> {
+        Self::render_screen_output_with_taxa(payload, command, screen_id, format, taxonomies, &BTreeMap::new())
+    }
+    /// `render_screen_output` with per-rule governance taxonomy mappings
+    /// (WO Agent 4 task 1): under `--format sarif` the envelope's diagnostics
+    /// carry `tool.driver.taxa` and `results[].taxa` from the rule metadata;
+    /// every other format is byte-identical to `render_screen_output`.
+    pub fn render_screen_output_with_taxa(
+        payload: &ScreenPayload<'_>,
+        command: &str,
+        screen_id: ScreenId,
+        format: &str,
+        taxonomies: &[String],
+        rule_taxa: &BTreeMap<String, RuleTaxonomy>,
+    ) -> Result<String, TelemetryError> {
         match normalize_format(format).as_str() {
             "tty" => Ok(crate::core::footer::render_tty_screen(payload)),
             "agent-json" => {
@@ -187,7 +224,7 @@ impl JsonlTelemetrySink {
             "sarif" => {
                 let envelope =
                     crate::core::footer::screen_to_envelope(payload, command, screen_id);
-                crate::core::sarif::render_envelope_sarif_2_1_0(&envelope, taxonomies)
+                crate::core::sarif::render_envelope_sarif_2_1_0_with_taxa(&envelope, taxonomies, rule_taxa)
             }
             other => Err(TelemetryError::SerializationFault(format!(
                 "unsupported report format: {other}"

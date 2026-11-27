@@ -5,7 +5,11 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::workspace::{DomainId, LayerKind, UnitState, WorkspaceSnapshot};
 const MAX_STAGE_BYTES: u64 = 16 * 1024 * 1024;
-pub(crate) struct StagedFile {
+/// One staged workspace file: the bounded read of its bytes plus its BLAKE3
+/// hash, kept in memory so the light (L1/L2) module pass and the tree-sitter
+/// parse share a single I/O pass (WO Agent 3 task 5). Public only because the
+/// crate-private `CstPoolPort` trait hands it between `flow` and `adapters`.
+pub struct StagedFile {
     pub path: PathBuf,
     pub domain: Option<DomainId>,
     pub layer: Option<LayerKind>,

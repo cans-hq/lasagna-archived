@@ -5,7 +5,7 @@ use kernel_ir::idl::lifecycle::{
     ApprovalPolicy, CiPhasePlan, ConfiguredRule, LifecycleSchema, MountPolicy, PhaseId, PhaseSpec,
     QuarantineSpec,
 };
-use kernel_ir::idl::module_ir::{DomainGraph, DomainGraphEdge, ImportEdge, ParsedModule};
+use kernel_ir::idl::module_ir::{DomainGraph, DomainGraphEdge, ImportEdge};
 use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::{
     Diagnostic, ExecutionScope, PipelineLayer, Severity, UnitScopeSpec,

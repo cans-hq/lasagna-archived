@@ -467,6 +467,7 @@ name = "domain-pipeline"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "gix",
  "ignore",
  "kernel-ir",
  "platform-telemetry",

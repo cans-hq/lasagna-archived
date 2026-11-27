@@ -11,6 +11,7 @@ kernel-ir = { path = "../../contracts/kernel-ir" }
 tempfile.workspace = true
 plugin-abi = { path = "../../contracts/plugin-abi" }
 blake3.workspace = true
+gix.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
 serde_yml.workspace = true

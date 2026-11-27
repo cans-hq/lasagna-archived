@@ -76,6 +76,25 @@ impl CstPoolPort for FakeCstPool {
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
         Ok((self.modules.clone(), None))
     }
+    fn stage_workspace(
+        &self,
+        _snap: &WorkspaceSnapshot,
+    ) -> Result<Vec<crate::adapters::file_stage::StagedFile>, WorkspaceIoError> {
+        // The fake never touches the filesystem: no staged bytes exist, so
+        // callers fall back to the reader's light module pass.
+        Ok(Vec::new())
+    }
+    fn parse_staged(
+        &self,
+        _snap: &WorkspaceSnapshot,
+        _staged: &[crate::adapters::file_stage::StagedFile],
+        _grammars: &[LanguageGrammar],
+        _langs: &[&dyn LanguagePlugin],
+        _cache: Option<&dyn ModuleCacheHook>,
+        _baseline_digest: Option<[u8; 32]>,
+    ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
+        Ok((self.modules.clone(), None))
+    }
 }
 #[derive(Default)]
 pub struct FakeScopeVerify {

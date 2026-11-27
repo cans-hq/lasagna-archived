@@ -9,7 +9,9 @@ use kernel_ir::idl::config::{ReportFormat, ResolvedGlobalConfig, UnitRootRule};
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::reports::ScreenPayload;
-use kernel_ir::idl::telemetry::{CheckStateFooter, CheckOptions, Diagnostic, ExecutionScope, ScreenId};
+use kernel_ir::idl::telemetry::{
+    CheckStateFooter, CheckOptions, Diagnostic, ExecutionScope, PaginationResolution, ScreenId,
+};
 use kernel_ir::idl::workspace::{
     ContractId, ContractState, DomainId, LockfileManifest, LockedPlugin, LockedPreset,
     SourceUri, UnitId, UnitState, WorkspaceSnapshot,
@@ -32,7 +34,7 @@ use domain_pipeline::adapters::fs_workspace::{
 };
 use domain_pipeline::flow::run_check::PipelinePorts;
 use domain_pipeline::adapters::{SnapshotAssemblerPort, WorkspaceReaderPort};
-use domain_pipeline::flow::run_check::execute_check_full;
+use domain_pipeline::flow::run_check::{execute_check_full, execute_check_full_with_modules};
 use domain_plugin_registry::adapters::fs_registry::{FsRegistryStore, OfflineBlockedFetcher};
 use domain_plugin_registry::flow::discover::{
     doctor_locked_plugins, RegistryPorts,
@@ -51,6 +53,7 @@ use plugin_rule_dag_purity::{RuleDagPurityCstPlugin, RuleDagPurityPlugin};
 use plugin_rule_topology::{RuleTopologyCstPlugin, RuleTopologyPlugin};
 use platform_cache::adapters::fs_store::{FsCacheStore, ModuleCacheStore};
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
+use platform_telemetry::core::sarif::RuleTaxonomy;
 const SNAPSHOT_CACHE_REL: &str = ".lasagna/cache/snapshot.json";
 const RESOLVER_CONFIG_FILES: [&str; 5] = ["Cargo.toml", "Cargo.lock", "tsconfig.json", "go.mod", "pyproject.toml"];
 const EXTERNAL_CONTRACT_PHASE: &str = "P4";
@@ -59,6 +62,207 @@ const EXIT_LIFECYCLE: u8 = 2;
 const EXIT_TOPOLOGY: u8 = 1;
 const EXIT_FAULT: u8 = 7;
 const KERNEL_ABI_VERSION: &str = "1.0.0";
+
+/// Embedded built-in rule registries (WO Agent 4 task 1): the `taxonomies`
+/// fields of `plugins/*/assets/rules.json` feed the SARIF `tool.driver.taxa`
+/// and per-finding `results[].taxa` descriptors for `--format sarif`.
+const RULES_REGISTRY_JSONS: [&str; 3] = [
+    include_str!("../../plugins/rule-dag-purity/assets/rules.json"),
+    include_str!("../../plugins/rule-topology/assets/rules.json"),
+    include_str!("../../plugins/lifecycle-sdd/assets/rules.json"),
+];
+
+fn classify_taxonomy_id(taxonomy: &mut RuleTaxonomy, id: &str) {
+    let id = id.trim();
+    if id.is_empty() {
+        return;
+    }
+    if id.starts_with("CWE-") {
+        taxonomy.cwe.push(id.to_string());
+    } else if id.starts_with("CC") {
+        taxonomy.soc2.push(id.to_string());
+    } else if id.starts_with("A.") {
+        taxonomy.iso27001.push(id.to_string());
+    }
+}
+
+/// `rule_id` → CWE/SOC2/ISO27001 ids from the built-in rules.json
+/// registries. Both registry shapes are honored: the flat list
+/// (`["CWE-284", "CC6.1", "A.8.3"]`) and the structured map
+/// (`{"CWE": [...], "SOC2": [...], "ISO27001": [...]}`).
+fn builtin_rule_taxa() -> &'static BTreeMap<String, RuleTaxonomy> {
+    static TABLE: std::sync::OnceLock<BTreeMap<String, RuleTaxonomy>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut out: BTreeMap<String, RuleTaxonomy> = BTreeMap::new();
+        for raw in RULES_REGISTRY_JSONS {
+            let Ok(doc) = serde_json::from_str::<serde_json::Value>(raw) else { continue };
+            let Some(rules) = doc.get("rules").and_then(|value| value.as_array()) else { continue };
+            for rule in rules {
+                let Some(id) = rule.get("id").and_then(|value| value.as_str()) else { continue };
+                let entry = out.entry(id.to_string()).or_default();
+                match rule.get("taxonomies") {
+                    Some(serde_json::Value::Array(ids)) => {
+                        for id in ids.iter().filter_map(|value| value.as_str()) {
+                            classify_taxonomy_id(entry, id);
+                        }
+                    }
+                    Some(serde_json::Value::Object(groups)) => {
+                        for (name, ids) in groups {
+                            let Some(ids) = ids.as_array() else { continue };
+                            let ids = ids.iter().filter_map(|value| value.as_str());
+                            match name.as_str() {
+                                "CWE" => entry.cwe.extend(ids.map(str::to_string)),
+                                "SOC2" => entry.soc2.extend(ids.map(str::to_string)),
+                                "ISO27001" => entry.iso27001.extend(ids.map(str::to_string)),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Resolved page window over a report's item stream (WO Agent 4 task 2,
+/// ARCH §4.0.2): honors `cfg.reporting.pagination`, the file-sink and
+/// `--format sarif` bypasses, and emits the mandatory stderr WARNs
+/// (`--limit > max_page_size` clamping, bypass notices, beyond-total pages).
+struct PageWindow {
+    start: usize,
+    end: usize,
+    resolution: PaginationResolution,
+}
+
+fn report_page_window(
+    cfg: &ResolvedGlobalConfig,
+    format: &str,
+    is_file_sink: bool,
+    page: u32,
+    limit: Option<u32>,
+    total_items: usize,
+) -> PageWindow {
+    let pagination = &cfg.reporting.pagination;
+    // The page count must use the same clamped effective limit the policy
+    // will apply, or the final page would be off by one.
+    let max_size = pagination.max_page_size.max(1);
+    let default_size = pagination.default_page_size.max(1);
+    let mut effective = limit.unwrap_or(default_size);
+    if effective == 0 {
+        effective = default_size;
+    }
+    let effective = effective.min(max_size);
+    let total = u32::try_from(total_items).unwrap_or(u32::MAX);
+    let total_pages = total.div_ceil(effective).max(1);
+    let resolution = JsonlTelemetrySink::resolve_pagination(
+        page, limit, total_pages, total, format, is_file_sink, pagination,
+    );
+    for warning in &resolution.warnings {
+        eprintln!("lasagna: WARN {warning}");
+    }
+    if resolution.bypassed {
+        return PageWindow { start: 0, end: total_items, resolution };
+    }
+    let start = (resolution.page as usize)
+        .saturating_sub(1)
+        .saturating_mul(resolution.effective_limit as usize);
+    let end = start.saturating_add(resolution.effective_limit as usize).min(total_items.max(start));
+    PageWindow { start, end, resolution }
+}
+
+/// [start,end) ∩ [offset, offset+len) in component-local indices: a screen
+/// whose item stream concatenates component A (at offset 0) then component
+/// B pages over the combined stream, so each component keeps its slice.
+fn combined_window(len: usize, offset: usize, start: usize, end: usize) -> std::ops::Range<usize> {
+    let lo = start.max(offset);
+    let hi = end.min(offset.saturating_add(len)).max(lo);
+    lo.saturating_sub(offset)..hi.saturating_sub(offset)
+}
+
+/// Window a `PromoteReport`'s blockers for display (WO Agent 4 task 2):
+/// the exit code was already computed from the full blocker set, so the gate
+/// itself is unaffected — only the rendered screen shows the requested page.
+fn paginate_promote_report(
+    cfg: &ResolvedGlobalConfig,
+    format: &str,
+    is_file_sink: bool,
+    page: u32,
+    limit: Option<u32>,
+    mut report: kernel_ir::idl::reports::PromoteReport,
+) -> kernel_ir::idl::reports::PromoteReport {
+    let window =
+        report_page_window(cfg, format, is_file_sink, page, limit, report.blockers.len());
+    let range = combined_window(report.blockers.len(), 0, window.start, window.end);
+    report.blockers = report.blockers[range].to_vec();
+    report
+}
+
+/// Window a `DemoteReport`'s impact rows + blockers (combined stream, in
+/// screen order: impact rows first, then blockers).
+fn paginate_demote_report(
+    cfg: &ResolvedGlobalConfig,
+    format: &str,
+    is_file_sink: bool,
+    page: u32,
+    limit: Option<u32>,
+    mut report: kernel_ir::idl::reports::DemoteReport,
+) -> kernel_ir::idl::reports::DemoteReport {
+    let total = report.impact_rows.len() + report.blockers.len();
+    let window = report_page_window(cfg, format, is_file_sink, page, limit, total);
+    let rows = combined_window(report.impact_rows.len(), 0, window.start, window.end);
+    let blockers = combined_window(
+        report.blockers.len(),
+        report.impact_rows.len(),
+        window.start,
+        window.end,
+    );
+    report.impact_rows = report.impact_rows[rows].to_vec();
+    report.blockers = report.blockers[blockers].to_vec();
+    report
+}
+
+/// Window a `PluginDoctorReport`'s health rows + faults (combined stream,
+/// screen order: rows first, then faults).
+fn paginate_plugin_doctor_report(
+    cfg: &ResolvedGlobalConfig,
+    format: &str,
+    is_file_sink: bool,
+    page: u32,
+    limit: Option<u32>,
+    mut report: kernel_ir::idl::reports::PluginDoctorReport,
+) -> kernel_ir::idl::reports::PluginDoctorReport {
+    let total = report.rows.len() + report.faults.len();
+    let window = report_page_window(cfg, format, is_file_sink, page, limit, total);
+    let rows = combined_window(report.rows.len(), 0, window.start, window.end);
+    let faults = combined_window(report.faults.len(), report.rows.len(), window.start, window.end);
+    report.rows = report.rows[rows].to_vec();
+    report.faults = report.faults[faults].to_vec();
+    report
+}
+
+/// Window a `ContractDiffReport`'s consumer blast rows and carry the window
+/// into its `page` state.
+fn paginate_contract_diff_report(
+    cfg: &ResolvedGlobalConfig,
+    format: &str,
+    is_file_sink: bool,
+    page: u32,
+    limit: Option<u32>,
+    mut report: kernel_ir::idl::reports::ContractDiffReport,
+) -> kernel_ir::idl::reports::ContractDiffReport {
+    let window =
+        report_page_window(cfg, format, is_file_sink, page, limit, report.consumers.len());
+    let consumers = combined_window(report.consumers.len(), 0, window.start, window.end);
+    report.consumers = report.consumers[consumers].to_vec();
+    let mut page_state = Some(report.page.clone());
+    JsonlTelemetrySink::apply_pagination(&mut page_state, &window.resolution);
+    if let Some(state) = page_state {
+        report.page = state;
+    }
+    report
+}
 pub(crate) fn die(code: u8, message: &str) -> ExitCode {
     eprintln!("lasagna: {message}");
     eprintln!("{}", state_footer_line(code));
@@ -192,7 +396,21 @@ fn prepare_inner(root: &Path) -> Result<(ResolvedGlobalConfig, WorkspaceSnapshot
     let l0_probe = scope_hook
         .verify_l0_hard_locks(root, &default_locks)
         .map_err(|err| PrepFault(EXIT_FAULT, format!("L0 scope fault: {}", err.message)))?;
-    let cfg = load_config(root).map_err(|err| PrepFault(EXIT_USAGE, err))?;
+    let cfg = match load_config(root) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            // Tamper precedence (WO Agent 4 task 3): when L0 already flagged a
+            // HARD_LOCK_TAMPER (Exit 6), the tampered `lasagna.yaml` may no
+            // longer parse, but the tamper is the primary fault — surfacing
+            // the parse error would downgrade Exit 6 to Exit 1.
+            if let Some(tamper) = l0_probe.iter().find(|diag| {
+                diag.severity == kernel_ir::idl::telemetry::Severity::Error && diag.exit_code == 6
+            }) {
+                return Err(PrepFault(tamper.exit_code, tamper.message.clone()));
+            }
+            return Err(PrepFault(EXIT_USAGE, err));
+        }
+    };
     // The pre-config probe already verified the default lock list; the
     // configured list is re-run only for locks it did not cover, so the
     // same L0 does not run twice when the lists agree (as they do here).
@@ -591,8 +809,8 @@ pub fn run_check_command(
                 ExecutionScope::Global => ScreenId::CheckGlobal,
                 _ => ScreenId::CheckScoped,
             };
-            let rendered = match JsonlTelemetrySink::render_check_output(
-                &report, screen, &format, &cfg.telemetry.sarif_taxonomies,
+            let rendered = match JsonlTelemetrySink::render_check_output_with_taxa(
+                &report, screen, &format, &cfg.telemetry.sarif_taxonomies, builtin_rule_taxa(),
             ) {
                 Ok(text) => text,
                 Err(err) => return die(EXIT_FAULT, &format!("report render fault: {err:?}")),
@@ -827,6 +1045,8 @@ pub fn run_promote_command(
     cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
+    page: u32,
+    limit: Option<u32>,
 ) -> ExitCode {
     let started = Instant::now();
     let (cfg, mut snap) = match prepare(root) {
@@ -874,7 +1094,7 @@ pub fn run_promote_command(
                 };
                 return promote_verify_failure(
                     root, &cfg, unit, &target, code, blockers, dry_run, started,
-                    cli_format, output_path, allow_out_of_scope,
+                    cli_format, output_path, allow_out_of_scope, page, limit,
                 );
             }
             execute_promote_wave(
@@ -909,7 +1129,7 @@ pub fn run_promote_command(
             if let Err((code, blockers)) = verify_unit_before_promote(root, &cfg, &snap, unit, &target) {
                 return promote_verify_failure(
                     root, &cfg, unit, &target, code, blockers, dry_run, started,
-                    cli_format, output_path, allow_out_of_scope,
+                    cli_format, output_path, allow_out_of_scope, page, limit,
                 );
             }
             execute_promote(
@@ -967,6 +1187,16 @@ pub fn run_promote_command(
     } else {
         ScreenId::PromotePlan
     };
+    // Display pagination (WO Agent 4 task 2): the exit code above was decided
+    // by the full blocker set; the rendered screen carries the requested page.
+    let report = paginate_promote_report(
+        &cfg,
+        &format_str(&cfg, cli_format),
+        output_path.is_some(),
+        page,
+        limit,
+        report,
+    );
     emit_screen_report(
         root,
         &cfg,
@@ -1012,10 +1242,20 @@ fn promote_verify_failure(
     cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
+    page: u32,
+    limit: Option<u32>,
 ) -> ExitCode {
     let plan = bare_promote_plan(UnitId(unit.manifest.id.0.clone()), unit.manifest.phase.clone(), target);
     let report = promote_report(&plan, None, blockers, code, dry_run, started);
     let exit_code = report.exit_code;
+    let report = paginate_promote_report(
+        cfg,
+        &format_str(cfg, cli_format),
+        output_path.is_some(),
+        page,
+        limit,
+        report,
+    );
     emit_screen_report(
         root,
         cfg,
@@ -1152,11 +1392,12 @@ fn emit_screen_report(
     exit_code: u8,
 ) -> ExitCode {
     let format = format_str(cfg, cli_format);
-    let rendered =
-        match JsonlTelemetrySink::render_screen_output(&payload, command, screen_id, &format, &cfg.telemetry.sarif_taxonomies) {
-            Ok(text) => text,
-            Err(err) => return die(EXIT_FAULT, &format!("render fault: {err:?}")),
-        };
+    let rendered = match JsonlTelemetrySink::render_screen_output_with_taxa(
+        &payload, command, screen_id, &format, &cfg.telemetry.sarif_taxonomies, builtin_rule_taxa(),
+    ) {
+        Ok(text) => text,
+        Err(err) => return die(EXIT_FAULT, &format!("render fault: {err:?}")),
+    };
     let trace = JsonlTelemetrySink::new_trace_id();
     if let Some(code) = write_report(
         root,
@@ -1412,8 +1653,12 @@ fn verify_wave_before_promote(
     };
     let mut blockers: Vec<Diagnostic> = Vec::new();
     let mut exit_code: Option<u8> = None;
-    match execute_check_full(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
-        Ok(report) => {
+    // Reuse the modules the check just parsed (WO Agent 4 task 4): the
+    // wave pass binds the same `--wave` scope guard + module cache as the
+    // single-unit `verify_target_phase`, and the lifecycle gates below no
+    // longer re-collect the whole workspace through a second CST pass.
+    let parsed_modules = match execute_check_full_with_modules(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
+        Ok((report, modules)) => {
             for diag in &report.diagnostics_page.items {
                 if diag.severity != kernel_ir::idl::telemetry::Severity::Error {
                     continue;
@@ -1425,6 +1670,7 @@ fn verify_wave_before_promote(
             if !blockers.is_empty() {
                 exit_code = Some(report.exit_code);
             }
+            modules
         }
         Err(err) => {
             return Err((
@@ -1433,22 +1679,26 @@ fn verify_wave_before_promote(
                 wave_units[0].clone(),
             ));
         }
-    }
-    let modules = match domain_pipeline::flow::stage_dispatch::collect_cst_modules(
-        &ports,
-        &hooks,
-        &wave_snap,
-        Some(&cache),
-        None,
-    ) {
-        Ok((modules, _)) => modules,
-        Err(err) => {
-            return Err((
-                EXIT_FAULT,
-                vec![verify_fault_blocker(format!("wave module staging fault: {err:?}"))],
-                wave_units[0].clone(),
-            ));
+    };
+    let modules = if parsed_modules.is_empty() {
+        match domain_pipeline::flow::stage_dispatch::collect_cst_modules(
+            &ports,
+            &hooks,
+            &wave_snap,
+            Some(&cache),
+            None,
+        ) {
+            Ok((modules, _)) => modules,
+            Err(err) => {
+                return Err((
+                    EXIT_FAULT,
+                    vec![verify_fault_blocker(format!("wave module staging fault: {err:?}"))],
+                    wave_units[0].clone(),
+                ));
+            }
         }
+    } else {
+        parsed_modules
     };
     let graph = graph_of(&wave_snap);
     for uid in &wave_units {
@@ -1513,6 +1763,8 @@ pub fn run_demote_command(
     cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
+    page: u32,
+    limit: Option<u32>,
 ) -> ExitCode {
     let started = Instant::now();
     let (cfg, mut snap) = match prepare(root) {
@@ -1577,6 +1829,14 @@ pub fn run_demote_command(
         },
     };
     let exit_code = report.exit_code;
+    let report = paginate_demote_report(
+        &cfg,
+        &format_str(&cfg, cli_format),
+        output_path.is_some(),
+        page,
+        limit,
+        report,
+    );
     emit_screen_report(
         root,
         &cfg,
@@ -1765,7 +2025,7 @@ fn scope_label(scope: &ExecutionScope) -> String {
 
 pub fn run_plugin_command(
     root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
-    allow_out_of_scope: bool,
+    allow_out_of_scope: bool, page: u32, limit: Option<u32>,
 ) -> ExitCode {
     let (cfg, _snap) = match prepare(root) {
         Ok(pair) => pair,
@@ -1792,9 +2052,17 @@ pub fn run_plugin_command(
             ) {
                 Ok(report) => {
                     let format = format_str(&cfg, cli_format);
+                    let report = paginate_plugin_doctor_report(
+                        &cfg,
+                        &format,
+                        output_path.is_some(),
+                        page,
+                        limit,
+                        report,
+                    );
                     let payload = ScreenPayload::PluginDoctor(&report);
-                    let rendered = match JsonlTelemetrySink::render_screen_output(
-                        &payload, "lasagna plugin", ScreenId::PluginListDoctor, &format, &[]) {
+                    let rendered = match JsonlTelemetrySink::render_screen_output_with_taxa(
+                        &payload, "lasagna plugin", ScreenId::PluginListDoctor, &format, &[], builtin_rule_taxa()) {
                         Ok(text) => text,
                         Err(err) => return die(EXIT_FAULT, &format!("plugin render fault: {err:?}")),
                     };
@@ -1987,6 +2255,17 @@ fn run_plugin_external_command(
 fn builtin_command_specs() -> Vec<plugin_abi::idl::hooks::CommandSpec> {
     vec![CmdScaffolderPlugin.spec()]
 }
+/// CLI page/limit window for report-sink adapters (WO Agent 4 task 2):
+/// plugins hand their serialized report envelope to the sink; when the CLI
+/// carries a page window (the `preset` receipts), `ActionReceiptReport::items`
+/// are windowed before the bytes reach the sink.
+#[derive(Clone)]
+struct SinkPagination {
+    page: u32,
+    limit: Option<u32>,
+    format: String,
+}
+
 /// Report sink adapter routing a plugin's JSON report envelope through the
 /// CLI report writer (output dir templates, out-of-scope containment).
 struct CliReportSink<'a> {
@@ -1995,10 +2274,48 @@ struct CliReportSink<'a> {
     command: &'a str,
     output_path: Option<&'a str>,
     allow_out_of_scope: bool,
+    pagination: Option<SinkPagination>,
+}
+impl CliReportSink<'_> {
+    /// Apply the CLI page window to an `ActionReceiptReport` envelope when
+    /// the plugin bytes are one: `items` keeps the requested page and the
+    /// receipt's `pagination` state reflects the resolved window (ARCH
+    /// §4.0.2 — file sink and `--format sarif` bypasses included). Bytes that
+    /// are not a receipt pass through unchanged.
+    fn paginate_receipt_bytes(&self, rendered: &str) -> String {
+        let Some(pagination) = &self.pagination else {
+            return rendered.to_string();
+        };
+        let Ok(mut receipt) = serde_json::from_str::<kernel_ir::idl::reports::ActionReceiptReport>(rendered) else {
+            return rendered.to_string();
+        };
+        let window = report_page_window(
+            self.cfg,
+            &pagination.format,
+            self.output_path.is_some(),
+            pagination.page,
+            pagination.limit,
+            receipt.items.len(),
+        );
+        let range = combined_window(receipt.items.len(), 0, window.start, window.end);
+        let original_len = receipt.items.len();
+        let had_state = receipt.pagination.is_some();
+        let windowed = &receipt.items[range];
+        let changed = windowed.len() != original_len || window.resolution.page != 1;
+        receipt.items = windowed.to_vec();
+        JsonlTelemetrySink::apply_pagination(&mut receipt.pagination, &window.resolution);
+        if !changed && !had_state {
+            // Default window covering the whole receipt: keep the plugin's own
+            // bytes (no formatting drift) instead of re-serializing.
+            return rendered.to_string();
+        }
+        serde_json::to_string_pretty(&receipt).unwrap_or_else(|_| rendered.to_string())
+    }
 }
 impl ReportSink for CliReportSink<'_> {
     fn write_report(&self, bytes: &[u8]) -> Result<(), plugin_abi::idl::hooks::PluginErr> {
-        let rendered = String::from_utf8_lossy(bytes).into_owned();
+        let raw = String::from_utf8_lossy(bytes).into_owned();
+        let rendered = self.paginate_receipt_bytes(&raw);
         let trace = JsonlTelemetrySink::new_trace_id();
         match write_report(
             self.root,
@@ -2038,6 +2355,7 @@ fn dispatch_builtin_command(
         command: "scaffold",
         output_path,
         allow_out_of_scope: false,
+        pagination: None,
     };
     let exit = CommandPlugin::run(&CmdScaffolderPlugin, args, Some(&snap), Some(scope.clone()), Some(&sink));
     ExitCode::from(exit.0)
@@ -2047,6 +2365,7 @@ fn run_scaffolder_command(
     argv: &[String],
     output_path: Option<&str>,
     allow_out_of_scope: bool,
+    pagination: Option<SinkPagination>,
 ) -> ExitCode {
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
@@ -2058,6 +2377,7 @@ fn run_scaffolder_command(
         command: "scaffold",
         output_path,
         allow_out_of_scope,
+        pagination,
     };
     let exit = CommandPlugin::run(&CmdScaffolderPlugin, argv, Some(&snap), None, Some(&sink));
     ExitCode::from(exit.0)
@@ -2069,13 +2389,13 @@ pub fn run_init_command(
 ) -> ExitCode {
     let mut argv = vec!["init".to_string()];
     argv.extend_from_slice(args);
-    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope)
+    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None)
 }
 pub fn run_scaffold_command(
     root: &Path, args: &[String], _cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
-    run_scaffolder_command(root, args, output_path, allow_out_of_scope)
+    run_scaffolder_command(root, args, output_path, allow_out_of_scope, None)
 }
 pub fn run_domain_command(
     root: &Path, args: &[String], _cli_format: Option<&str>, output_path: Option<&str>,
@@ -2083,19 +2403,35 @@ pub fn run_domain_command(
 ) -> ExitCode {
     let mut argv = vec!["domain".to_string()];
     argv.extend_from_slice(args);
-    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope)
+    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None)
 }
 pub fn run_preset_command(
-    root: &Path, args: &[String], _cli_format: Option<&str>, output_path: Option<&str>,
-    allow_out_of_scope: bool,
+    root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
+    allow_out_of_scope: bool, page: u32, limit: Option<u32>,
 ) -> ExitCode {
     let mut argv = vec!["preset".to_string()];
     argv.extend_from_slice(args);
-    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope)
+    // WO Agent 4 task 2: the global --page/--limit window rides into the
+    // scaffolder's report sink so `ActionReceiptReport::items` pages like
+    // every other list-shaped CLI report.
+    let pagination = SinkPagination {
+        page,
+        limit,
+        format: format_str_cfg(cli_format),
+    };
+    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, Some(pagination))
+}
+
+/// `format_str` without a loaded config: the scaffolder path runs before a
+/// config is pinned in `run_scaffolder_command`, and the CLI flag wins over
+/// every default when it is set (the window only needs the sarif-bypass
+/// decision, which needs the requested format string).
+fn format_str_cfg(cli_format: Option<&str>) -> String {
+    cli_format.map(str::to_string).unwrap_or_else(|| "tty".to_string())
 }
 pub fn run_contract_command(
     root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
-    allow_out_of_scope: bool,
+    allow_out_of_scope: bool, page: u32, limit: Option<u32>,
 ) -> ExitCode {
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
@@ -2174,9 +2510,17 @@ pub fn run_contract_command(
                 &snap,
             );
             let format = format_str(&cfg, cli_format);
+            let report = paginate_contract_diff_report(
+                &cfg,
+                &format,
+                output_path.is_some(),
+                page,
+                limit,
+                report,
+            );
             let payload = ScreenPayload::ContractDiff(&report);
-            let rendered = match JsonlTelemetrySink::render_screen_output(
-                &payload, "lasagna contract", ScreenId::ContractDiffReport, &format, &[]) {
+            let rendered = match JsonlTelemetrySink::render_screen_output_with_taxa(
+                &payload, "lasagna contract", ScreenId::ContractDiffReport, &format, &[], builtin_rule_taxa()) {
                 Ok(text) => text,
                 Err(err) => return die(EXIT_FAULT, &format!("contract render fault: {err:?}")),
             };
@@ -2201,7 +2545,7 @@ pub fn run_contract_command(
         "add" | "extract" | "pin" => {
             let mut argv = vec!["contract".to_string()];
             argv.extend_from_slice(args);
-            run_scaffolder_command(root, &argv, output_path, allow_out_of_scope)
+            run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None)
         }
         other => die(EXIT_USAGE, &format!("unknown contract subcommand `{other}` (diff|codegen|add|extract|pin)")),
     }
