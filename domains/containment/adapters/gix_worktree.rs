@@ -1,7 +1,7 @@
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: gix oracle breadth; split lock/restore/quarantine adapters at P4, until: P4, approved_by: p3-boot-slice)
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use wait_timeout::ChildExt;
@@ -15,7 +15,9 @@ use kernel_ir::idl::module_ir::hex_encode as kernel_ir_hex;
 use kernel_ir::idl::workspace::DomainManifest;
 use crate::core::quarantine::classify_quarantine_reason;
 use crate::core::scope_guard::{normalize_lexical, path_starts_with_os};
-use crate::ports::git_containment::{ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort};
+use crate::ports::git_containment::{
+    ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort, REPO_MAP_STAMP_REL,
+};
 const SIGN_NAMESPACE: &str = "lasagna";
 const VERIFY_TIMEOUT_MS: u64 = 10_000;
 const SIGN_TIMEOUT_MS: u64 = 30_000;
@@ -62,14 +64,6 @@ fn resolve_writable(path: &Path) -> PathBuf {
 }
 
 
-fn unique_suffix() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_nanos())
-        .unwrap_or(0);
-    format!("{}-{}", std::process::id(), nanos)
-}
-
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -82,6 +76,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
         tmp.write_all(bytes)?;
         tmp.flush()?;
+        tmp.as_file().sync_all()?;
         match tmp.persist(path) {
             Ok(_) => return Ok(()),
             Err(err) => {
@@ -360,6 +355,8 @@ fn quarantine_candidate(
     rel: &Path,
     quarantine_root: &Path,
     legacy_paths: &[PathBuf],
+    auto_purge_patterns: &[String],
+    hard_control_locks: &[String],
     entries: &mut Vec<QuarantineEntry>,
 ) -> Result<(), ContainmentFault> {
     let src = root.join(rel);
@@ -369,9 +366,9 @@ fn quarantine_candidate(
         Err(err) => return Err(io_fault("quarantine stat", &src, &err)),
     };
     if metadata.is_dir() {
-        quarantine_tree(&src, rel, quarantine_root, legacy_paths, entries, 0)?;
+        quarantine_tree(&src, rel, quarantine_root, legacy_paths, auto_purge_patterns, hard_control_locks, entries, 0)?;
     } else {
-        quarantine_file(&src, rel, quarantine_root, legacy_paths, entries)?;
+        quarantine_file(&src, rel, quarantine_root, legacy_paths, auto_purge_patterns, hard_control_locks, entries)?;
     }
     Ok(())
 }
@@ -380,6 +377,8 @@ fn quarantine_file(
     rel: &Path,
     quarantine_root: &Path,
     legacy_paths: &[PathBuf],
+    auto_purge_patterns: &[String],
+    hard_control_locks: &[String],
     entries: &mut Vec<QuarantineEntry>,
 ) -> Result<(), ContainmentFault> {
     let (pre_blake3, bytes) = if src.symlink_metadata()
@@ -402,7 +401,7 @@ fn quarantine_file(
         quarantined_path: dst,
         pre_blake3,
         bytes,
-        reason: classify_quarantine_reason(rel, legacy_paths).to_string(),
+        reason: classify_quarantine_reason(rel, legacy_paths, auto_purge_patterns, hard_control_locks).to_string(),
     });
     Ok(())
 }
@@ -411,6 +410,8 @@ fn quarantine_tree(
     rel_dir: &Path,
     quarantine_root: &Path,
     legacy_paths: &[PathBuf],
+    auto_purge_patterns: &[String],
+    hard_control_locks: &[String],
     entries: &mut Vec<QuarantineEntry>,
     depth: usize,
 ) -> Result<(), ContainmentFault> {
@@ -435,9 +436,9 @@ fn quarantine_tree(
             .map(|meta| meta.is_dir())
             .unwrap_or(false)
         {
-            quarantine_tree(&child, &child_rel, quarantine_root, legacy_paths, entries, depth + 1)?;
+            quarantine_tree(&child, &child_rel, quarantine_root, legacy_paths, auto_purge_patterns, hard_control_locks, entries, depth + 1)?;
         } else {
-            quarantine_file(&child, &child_rel, quarantine_root, legacy_paths, entries)?;
+            quarantine_file(&child, &child_rel, quarantine_root, legacy_paths, auto_purge_patterns, hard_control_locks, entries)?;
         }
     }
     Ok(())
@@ -491,6 +492,7 @@ fn purge_post_anchor_files(
     root: &Path,
     anchor_tree: &gix::Tree<'_>,
     rel: &Path,
+    exclude: &Path,
 ) -> Result<(), ContainmentFault> {
     let head_tree = repo
         .head_tree()
@@ -509,6 +511,9 @@ fn purge_post_anchor_files(
             continue;
         }
         let zombie = normalize_lexical(&bstr_to_path(location.as_bstr()));
+        if zombie == normalize_lexical(exclude) {
+            continue;
+        }
         if path_starts_with_os(&zombie, rel) && !zombies.contains(&zombie) {
             zombies.push(zombie);
         }
@@ -537,39 +542,26 @@ impl WorktreePort for GixWorktreeAdapter {
                 return Ok(());
             }
         }
-        #[cfg(unix)]
-        {
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&target)
-                .map_err(|err| io_fault("lock open", &target, &err))?;
-            if file.try_lock().is_err() {
-                return Err(ContainmentFault::LockBusy);
-            }
-            let _ = file.set_len(0);
-            let _ = (&file).write_all(std::process::id().to_string().as_bytes());
-            *held = Some((target, file));
-            Ok(())
+        // OS-kernel lock on every platform (`std::fs::File::try_lock` is
+        // `flock(LOCK_EX|LOCK_NB)` on Unix and `LockFileEx` on Windows): the
+        // kernel releases it when the process dies, so a `panic = "abort"`
+        // crash can never wedge `.lasagna/.lock` the way the old
+        // `create_new(true)` fallback did. The `File` stays in
+        // `HELD_TRANSITION_LOCK` for the whole hold so the lock is not
+        // dropped (and the file unlinked) while still held.
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&target)
+            .map_err(|err| io_fault("lock open", &target, &err))?;
+        if file.try_lock().is_err() {
+            return Err(ContainmentFault::LockBusy);
         }
-        #[cfg(not(unix))]
-        {
-            match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
-                Ok(mut file) => {
-                    let pid = std::process::id().to_string();
-                    file.write_all(pid.as_bytes())
-                        .and_then(|()| file.sync_all())
-                        .map_err(|err| io_fault("lock stamp", &target, &err))?;
-                    *held = Some((target, file));
-                    Ok(())
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Err(ContainmentFault::LockBusy)
-                }
-                Err(err) => Err(io_fault("lock create", &target, &err)),
-            }
-        }
+        let _ = file.set_len(0);
+        let _ = (&file).write_all(std::process::id().to_string().as_bytes());
+        *held = Some((target, file));
+        Ok(())
     }
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
         let target = resolve_writable(lock_path);
@@ -685,6 +677,8 @@ impl WorktreePort for GixWorktreeAdapter {
         paths: &[PathBuf],
         quarantine_dir: &Path,
         legacy_paths: &[PathBuf],
+        auto_purge_patterns: &[String],
+        hard_control_locks: &[String],
     ) -> Result<QuarantineManifest, ContainmentFault> {
         let quarantine_root = resolve_writable(quarantine_dir);
         let now = SystemTime::now()
@@ -727,7 +721,7 @@ impl WorktreePort for GixWorktreeAdapter {
                     "sweep exceeded the {MAX_SWEEP_FILES}-file quarantine cap"
                 )));
             }
-            quarantine_candidate(root, &rel, &sweep_root, legacy_paths, &mut entries)?;
+            quarantine_candidate(root, &rel, &sweep_root, legacy_paths, auto_purge_patterns, hard_control_locks, &mut entries)?;
         }
         let manifest = QuarantineManifest {
             quarantine_id: quarantine_id.clone(),
@@ -782,7 +776,13 @@ impl WorktreePort for GixWorktreeAdapter {
         if rel == Path::new(".") {
             return Ok(());
         }
-        purge_post_anchor_files(&repo, root, &anchor_tree, &rel)?;
+        // `manifest.yaml` is excluded from every step of the restore: the
+        // transition rewrites it via `write_manifests_batch` after the
+        // checkout, so an interrupted restore must never revert it to the
+        // old anchor (or delete it as a post-anchor zombie).
+        let manifest_rel = rel.join("manifest.yaml");
+        let manifest_exclude = format!(":!{}", manifest_rel.to_string_lossy());
+        purge_post_anchor_files(&repo, root, &anchor_tree, &rel, &manifest_rel)?;
         let entry = anchor_tree
             .lookup_entry_by_path(&rel)
             .map_err(|err| git_fault("anchor tree lookup", err))?;
@@ -798,7 +798,7 @@ impl WorktreePort for GixWorktreeAdapter {
             .to_string();
         run_git(
             root,
-            &["checkout", "-f", anchor_sha, "--", &rel_str],
+            &["checkout", "-f", anchor_sha, "--", &rel_str, &manifest_exclude],
             "restore anchor tree",
         )?;
         let added = run_git(
@@ -819,6 +819,7 @@ impl WorktreePort for GixWorktreeAdapter {
         let additions: Vec<&str> = added
             .split('\0')
             .filter(|name| !name.is_empty())
+            .filter(|name| normalize_lexical(Path::new(name)) != manifest_rel)
             .collect();
         for chunk in additions.chunks(64) {
             let mut args: Vec<&str> = vec!["rm", "-f", "--ignore-unmatch", "--"];
@@ -828,7 +829,7 @@ impl WorktreePort for GixWorktreeAdapter {
         // `clean -fd` (not -fdx): .gitignore'd build artifacts inside the unit
         // root belong to the developer's workspace and must survive a
         // `demote --restore`; only untracked non-ignored leftovers are purged.
-        run_git(root, &["clean", "-fd", "--", &rel_str], "prune untracked leftovers")?;
+        run_git(root, &["clean", "-fd", "--", &rel_str, &manifest_exclude], "prune untracked leftovers")?;
         Ok(())
     }
 
@@ -977,7 +978,39 @@ impl WorktreePort for GixWorktreeAdapter {
             }
         }
         atomic_write(&target, content.as_bytes())
-            .map_err(|err| io_fault("repo-map write", &target, &err))
+            .map_err(|err| io_fault("repo-map write", &target, &err))?;
+        // Stamp the kernel-written bytes so L6 can tell a kernel repo map
+        // from a hand edit: the stamp is the BLAKE3 hex of exactly what was
+        // written. A stamp write failure fails the op — a map without its
+        // stamp would trip REPO_MAP_TAMPER on the next check.
+        let stamp_path = repo_map_stamp_path(&target);
+        let digest = kernel_ir_hex(blake3::hash(content.as_bytes()).as_bytes());
+        atomic_write(&stamp_path, format!("{digest}\n").as_bytes())
+            .map_err(|err| io_fault("repo-map stamp write", &stamp_path, &err))
+    }
+}
+
+/// Stamp path for a repo map: `.lasagna/cache/repo_map.blake3` under the
+/// repo root, whether the map itself lives at the root (main branches) or
+/// already inside `.lasagna/cache/` (other branches).
+fn repo_map_stamp_path(map_path: &Path) -> PathBuf {
+    let parent = map_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let in_cache = parent.file_name().map(|name| name == "cache").unwrap_or(false)
+        && parent
+            .parent()
+            .and_then(|grand| grand.file_name())
+            .map(|name| name == ".lasagna")
+            .unwrap_or(false);
+    if in_cache {
+        let file_name = Path::new(REPO_MAP_STAMP_REL)
+            .file_name()
+            .unwrap_or_else(|| std::ffi::OsStr::new("repo_map.blake3"));
+        parent.join(file_name)
+    } else {
+        parent.join(REPO_MAP_STAMP_REL)
     }
 }
 impl GixWorktreeAdapter {
@@ -1102,6 +1135,24 @@ fn sign_via_agent_then_verify(
     payload: &[u8],
     principals: &[String],
 ) -> Result<String, ContainmentFault> {
+    // Unattended `ssh-agent` auto-signing is denied by default: an
+    // autonomous agent must never be able to self-approve a P1/P4
+    // transition by silently signing with whatever key the agent holds.
+    // Opt in explicitly, per invocation, either interactively (a human at a
+    // terminal) or with `LASAGNA_ALLOW_AGENT_SIGN=1` in the environment.
+    // Otherwise pass a detached `--sig <path>` produced by a human signer.
+    let interactive = std::io::stdin().is_terminal();
+    let env_opt_in = std::env::var("LASAGNA_ALLOW_AGENT_SIGN")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if !interactive && !env_opt_in {
+        return Err(ContainmentFault::SignatureRequired(
+            "unattended ssh-agent signing is disabled: run interactively, set \
+             LASAGNA_ALLOW_AGENT_SIGN=1, or pass a detached `--sig <path>` \
+             produced by a human signer"
+                .to_string(),
+        ));
+    }
     let mut list = Command::new(ssh_add_program());
     list.arg("-L");
     let listing = match run_bounded(&mut list, None, VERIFY_TIMEOUT_MS) {
@@ -1128,8 +1179,9 @@ fn sign_via_agent_then_verify(
             "ssh-agent reported no keys; pass a detached `--sig <path>` instead".to_string(),
         ));
     }
-    let scratch = std::env::temp_dir().join(format!("lasagna-sign-{}", unique_suffix()));
-    let staging = StagingFile::new(scratch.clone())?;
+    let staging = tempfile::TempDir::new()
+        .map_err(|err| io_fault("sign scratch mkdir", std::env::temp_dir().as_path(), &err))?;
+    let scratch = staging.path();
     for key in keys {
         let key_path = scratch.join("agent.pub");
         let payload_path = scratch.join("payload");
@@ -1169,30 +1221,6 @@ fn sign_via_agent_then_verify(
 
 fn write_staging(path: &Path, bytes: &[u8]) -> Result<(), ContainmentFault> {
     fs::write(path, bytes).map_err(|err| io_fault("sign scratch write", path, &err))
-}
-
-struct StagingFile(PathBuf);
-
-impl StagingFile {
-    fn new(path: PathBuf) -> Result<Self, ContainmentFault> {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder
-            .create(&path)
-            .map_err(|err| io_fault("sign scratch mkdir", &path, &err))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for StagingFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 

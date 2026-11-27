@@ -82,22 +82,29 @@ fn tool_def(name: &str, description: &str, properties: &[(&str, &str)]) -> Value
 /// in `.lasagna/plugins.idx`.
 pub fn list_tool_definitions(root: &Path) -> Vec<Value> {
     let mut tools = vec![
-        tool_def("lasagna_check", "Run the L0-L6 gate and return structured diagnostics with the state footer", &[("scope", "string"), ("strict", "boolean")]),
+        tool_def("lasagna_check", "Run the L0-L6 gate and return structured diagnostics with the state footer", &[("scope", "string"), ("strict", "boolean"), ("base", "string"), ("affected", "boolean")]),
         tool_def("lasagna_ctx", "Pack workspace context with write locks and token budget counts", &[("domain", "string"), ("layer", "string"), ("tier", "string"), ("budget", "boolean")]),
-        tool_def("lasagna_promote", "Execute the gate check and update the unit manifest to the target phase", &[("unit", "string"), ("phase", "string"), ("dry_run", "boolean")]),
+        tool_def("lasagna_promote", "Execute the target-phase gate check and update the unit manifest to the target phase", &[("unit", "string"), ("phase", "string"), ("dry_run", "boolean"), ("sign", "boolean"), ("sig", "string")]),
         tool_def("lasagna_sweep", "Clean out-of-scope debris within the active worktree (quarantine, non-destructive)", &[("restore", "string"), ("force", "boolean"), ("reason", "string")]),
-        tool_def("lasagna_contract_diff", "Return semantic AST drift between refs with the consumer blast radius", &[("base", "string"), ("target", "string")]),
-        tool_def("lasagna_contract_pin", "Update consumer pinned_abi_hash to the current contract ABI and check diamond parity", &[("contract", "string"), ("scope", "string"), ("all", "boolean")]),
+        tool_def("lasagna_contract_diff", "Return semantic AST drift between refs with the consumer blast radius", &[("base", "string"), ("target", "string"), ("allow_contract_change", "boolean")]),
+        tool_def("lasagna_contract_pin", "Update consumer pinned_abi_hash to the current contract ABI and check diamond parity", &[("contract", "string"), ("scope", "string"), ("all", "boolean"), ("reason", "string")]),
     ];
-    if let Ok(raw) = std::fs::read_to_string(root.join(".lasagna/plugins.idx")) {
-        if let Ok(index) = serde_json::from_str::<kernel_ir::idl::workspace::PluginIndex>(&raw) {
-            for command in index.commands {
-                tools.push(json!({
-                    "name": command.name,
-                    "description": command.about,
-                    "inputSchema": { "type": "object", "properties": {}, "required": [] },
-                }));
-            }
+    // Dynamic `cmd-*` tools come from the verified plugin index, read
+    // through domain-plugin-registry (schema + reserved-verb validated)
+    // instead of a raw read of `.lasagna/plugins.idx`.
+    let store = domain_plugin_registry::adapters::fs_registry::FsRegistryStore;
+    let registry_ports =
+        domain_plugin_registry::flow::discover::RegistryPorts::new(&store, None);
+    if let Ok(index) = domain_plugin_registry::flow::discover::load_verified_index(
+        &registry_ports,
+        &root.join(".lasagna/plugins.idx"),
+    ) {
+        for command in index.commands {
+            tools.push(json!({
+                "name": command.name,
+                "description": command.about,
+                "inputSchema": { "type": "object", "properties": {}, "required": [] },
+            }));
         }
     }
     tools
@@ -108,7 +115,7 @@ pub fn dispatch_tool_call(root: &Path, tool: &str, args: &Value) -> Result<Value
     match tool {
         "lasagna_check" => super::workers::tool_check(root, args),
         "lasagna_ctx" => super::workers::tool_ctx(root, args),
-        "lasagna_promote" => super::workers::tool_promote(root, args),
+        "lasagna_promote" => super::promote::tool_promote(root, args),
         "lasagna_sweep" => super::workers::tool_sweep(root, args),
         "lasagna_contract_diff" => super::workers::tool_contract_diff(root, args),
         "lasagna_contract_pin" => super::workers::tool_contract_pin(root, args),

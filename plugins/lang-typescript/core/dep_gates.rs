@@ -3,7 +3,8 @@ use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::UnitState;
 use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
-use super::delegate::{module_in_unit, semantic_diag_exit};
+use plugin_abi::idl::workspace_index::semantic_diag;
+use super::delegate::module_in_unit;
 use super::resolver::module_path_of;
 
 fn imports_package(spec: &str, dep: &str) -> bool {
@@ -54,7 +55,7 @@ pub(super) fn unused_dependency_gate(
             if used.contains(dep) {
                 continue;
             }
-            diags.push(semantic_diag_exit(
+            diags.push(semantic_diag(
                 "rule-dag-purity/zero-unused-deps",
                 Severity::Error,
                 3,
@@ -123,7 +124,7 @@ pub(super) fn unpinned_dependency_gate(
                 if !version_unpinned(&version) {
                     continue;
                 }
-                diags.push(semantic_diag_exit(
+                diags.push(semantic_diag(
                     "rule-dag-purity/require-pinned-dependencies",
                     Severity::Error,
                     1,
@@ -199,7 +200,7 @@ pub(super) fn stale_feature_flag_gate(
     if rank < 4 {
         return Vec::new();
     }
-    let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n == "package.json") else {
+    let Some((_, text)) = input.package_manifests.iter().find(|(n, _)| n.ends_with("package.json")) else {
         return Vec::new();
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
@@ -228,7 +229,7 @@ pub(super) fn stale_feature_flag_gate(
         .iter()
         .filter(|flag| !used.contains(*flag))
         .map(|flag| {
-            semantic_diag_exit(
+            semantic_diag(
                 "rule-dag-purity/no-stale-feature-flags",
                 Severity::Error,
                 3,

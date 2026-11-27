@@ -1,7 +1,7 @@
 // lasagna-ignore: ctx-bpe/token-budget (reason: report planning; split report/baseline/pagination at P4, until: P4, approved_by: p3-boot-slice)
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use kernel_ir::idl::lifecycle::{PhaseId, WriteAccess};
+use kernel_ir::idl::lifecycle::{PhaseId, PhaseSpec, WriteAccess};
 use kernel_ir::idl::module_ir::hex_encode;
 use kernel_ir::idl::reports::{CheckReport, CheckUnitDetail, DiagnosticCluster};
 use kernel_ir::idl::telemetry::{
@@ -14,7 +14,7 @@ use kernel_ir::idl::workspace::{
 };
 use super::precedence::{highest_exit_code, precedence_contenders};
 use super::stage_plan::{
-    effective_phase_spec, layer_of_file_in_unit, layer_segment, path_segments, phase_rank,
+    effective_phase_spec, layer_of_file_in_unit, layer_segment, path_segments,
     unit_of_path,
 };
 const UNITS_PAGE_SIZE: u32 = 12;
@@ -32,9 +32,14 @@ pub fn build_repo_map_markdown(snap: &WorkspaceSnapshot) -> String {
     for (uid, unit) in &snap.units {
         let kind = unit_kind_str(unit.manifest.kind).to_string();
         let phase = unit.manifest.phase.0.clone();
-        if phase_rank(&unit.manifest.phase)
+        if snap
+            .lifecycle_schema
+            .rank_of(&unit.manifest.phase)
             .unwrap_or(0)
-            > phase_rank(&PhaseId(title_phase.clone())).unwrap_or(0)
+            > snap
+                .lifecycle_schema
+                .rank_of(&PhaseId(title_phase.clone()))
+                .unwrap_or(0)
         {
             title_phase = phase.clone();
         }
@@ -134,23 +139,29 @@ pub(crate) fn normalized_ast_hash(module: &kernel_ir::idl::module_ir::ParsedModu
     hasher.update(&[u8::from(module.has_impl_bodies)]);
     blake3_hex(hasher.finalize().as_bytes())
 }
-const ZERO_BASELINED_DEBT_RULE_ID: &str = "rule-topology/zero-baselined-debt";
+/// Full rule id of the PhaseSpec rule with the given leaf name, if the
+/// spec activates it. Freeze/debt/badge behavior is driven by the spec:
+/// the diagnostic carries the rule id exactly as the spec declares it, so
+/// a preset that renames `rule-topology/freeze-baseline` (or the debt
+/// rule) flows through instead of a hardcoded literal.
+fn spec_rule_id<'a>(spec: &'a PhaseSpec, leaf: &str) -> Option<&'a str> {
+    spec.rules
+        .iter()
+        .find(|rule| rule.rule_id.0.rsplit('/').next() == Some(leaf))
+        .map(|rule| rule.rule_id.0.as_str())
+}
+
 pub fn build_baseline_debt_diagnostics(
     snap: &WorkspaceSnapshot,
     baseline: &BaselineFile,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for (uid, unit) in &snap.units {
-        let rule_active = effective_phase_spec(snap, &unit.manifest.phase)
-            .map(|spec| {
-                spec.rules
-                    .iter()
-                    .any(|rule| rule.rule_id.0 == ZERO_BASELINED_DEBT_RULE_ID)
-            })
-            .unwrap_or(false);
-        if !rule_active {
+        let Some(debt_rule_id) = effective_phase_spec(snap, &unit.manifest.phase)
+            .and_then(|spec| spec_rule_id(&spec, "zero-baselined-debt").map(str::to_string))
+        else {
             continue;
-        }
+        };
         let entries: Vec<&BaselineEntry> = baseline
             .entries
             .iter()
@@ -168,7 +179,7 @@ pub fn build_baseline_debt_diagnostics(
             .map(|entry| entry.file.clone())
             .unwrap_or_else(|| unit.root_dir.clone());
         let diag = Diagnostic {
-            rule_id: ZERO_BASELINED_DEBT_RULE_ID.to_string(),
+            rule_id: debt_rule_id,
             severity: Severity::Error,
             domain: None,
             file: first_file,
@@ -238,22 +249,21 @@ pub fn apply_baseline_ratchet(
             remaining.push(diag);
         }
     }
+    // A unit is baseline-frozen only when its own effective PhaseSpec
+    // activates the freeze-baseline rule (Arch §3.1 P3 gate); the emitted
+    // diagnostic carries the rule id exactly as the spec declares it.
+    let mut frozen_rule_id: Option<String> = None;
     let frozen_units: BTreeSet<String> = baseline
         .entries
         .iter()
         .filter_map(|entry| {
             let (owner, unit) = unit_of_path(snap, &entry.file)?;
-            // A unit is baseline-frozen only when its own effective PhaseSpec
-            // activates the freeze-baseline rule (Arch §3.1 P3 gate), not
-            // merely because its phase rank reached 3.
-            let frozen_unit = effective_phase_spec(snap, &unit.manifest.phase)
-                .map(|spec| {
-                    spec.rules
-                        .iter()
-                        .any(|rule| rule.rule_id.0 == "rule-topology/freeze-baseline")
-                })
-                .unwrap_or(false);
-            frozen_unit.then(|| owner.0.clone())
+            let frozen_rule = effective_phase_spec(snap, &unit.manifest.phase)
+                .and_then(|spec| spec_rule_id(&spec, "freeze-baseline").map(str::to_string));
+            if frozen_rule_id.is_none() {
+                frozen_rule_id = frozen_rule.clone();
+            }
+            frozen_rule.is_some().then(|| owner.0.clone())
         })
         .collect();
     let frozen = !frozen_units.is_empty();
@@ -266,12 +276,18 @@ pub fn apply_baseline_ratchet(
         })
         .collect();
     if !frozen_net_new.is_empty() {
+        // frozen_units is non-empty here, so a freeze rule id was recorded
+        // from some unit's PhaseSpec above; the guard only satisfies the
+        // type checker, it cannot fire on a reachable path.
+        let Some(freeze_rule_id) = frozen_rule_id else {
+            return (remaining, debt, frozen);
+        };
         let first = frozen_net_new
             .first()
             .map(|diag| diag.file.clone())
             .unwrap_or_default();
         remaining.push(Diagnostic {
-            rule_id: "rule-topology/freeze-baseline".to_string(),
+            rule_id: freeze_rule_id,
             severity: Severity::Error,
             domain: None,
             file: first,
@@ -414,6 +430,10 @@ pub fn build_check_report(
         status_label: None,
     };
     footer.token_count = footer_token_estimate(&footer);
+    // Cap the footer the pipeline itself emits: the envelope builders
+    // enforce the 250-token budget, but a footer built here and rendered
+    // without an envelope would otherwise grow unbounded.
+    let footer = platform_telemetry::core::footer::enforce_state_footer_budget(footer);
     let token_warn_files: Vec<kernel_ir::idl::telemetry::TokenWarnEntry> = modules
         .iter()
         .filter_map(|module| {
@@ -624,7 +644,7 @@ fn unit_table(
         .collect();
     let unit_details: Vec<CheckUnitDetail> = shown
         .iter()
-        .map(|(uid, unit, errors, warnings)| check_unit_detail(uid, unit, *errors, *warnings, diags))
+        .map(|(uid, unit, errors, warnings)| check_unit_detail(snap, uid, unit, *errors, *warnings, diags))
         .collect();
     (
         unit_statuses,
@@ -704,6 +724,7 @@ fn unit_phase_status(
     }
 }
 fn check_unit_detail(
+    snap: &WorkspaceSnapshot,
     uid: &UnitId,
     unit: &kernel_ir::idl::workspace::UnitState,
     _errors: u32,
@@ -726,7 +747,12 @@ fn check_unit_detail(
             layer_badges.push(format!("{}:{}E/{}W", layer_segment(*layer), errors, warnings));
         }
     }
-    let lock_badge = if phase_rank(&unit.manifest.phase).unwrap_or(0) >= 3 {
+    // Frozen iff the unit's effective PhaseSpec activates the
+    // freeze-baseline rule — never a phase-rank threshold: a preset may
+    // freeze at any rank, and a high-rank phase without the rule stays open.
+    let lock_badge = if effective_phase_spec(snap, &unit.manifest.phase)
+        .is_some_and(|spec| spec_rule_id(&spec, "freeze-baseline").is_some())
+    {
         "baseline-frozen"
     } else {
         "baseline-open"
@@ -825,22 +851,45 @@ fn build_clusters(diags: &[Diagnostic]) -> Vec<DiagnosticCluster> {
         })
         .collect()
 }
+/// Leaf of a rule id (`rule-topology/freeze-baseline` -> `freeze-baseline`),
+/// normalized so kebab-case plugin ids and SCREAMING kernel codes compare
+/// on the same footing.
+fn normalized_rule_leaf(rule_id: &str) -> String {
+    rule_id
+        .rsplit('/')
+        .next()
+        .unwrap_or(rule_id)
+        .to_uppercase()
+        .replace('-', "_")
+}
+
+fn leaf_in_family(leaf: &str, needles: &[&str]) -> bool {
+    needles
+        .iter()
+        .any(|needle| leaf == *needle || leaf.starts_with(&format!("{needle}_")))
+}
+
 fn count_rule_family(diags: &[Diagnostic], needles: &[&str]) -> u32 {
     diags
         .iter()
-        .filter(|diag| {
-            let upper = diag.rule_id.to_uppercase();
-            needles.iter().any(|needle| upper.contains(needle))
-        })
+        .filter(|diag| leaf_in_family(&normalized_rule_leaf(&diag.rule_id), needles))
         .count() as u32
 }
 fn count_scope_violations(diags: &[Diagnostic]) -> u32 {
+    // Scope is a layer/family property, not a substring: L6 diagnostics, or
+    // a rule whose leaf belongs to the scope/containment families, or one of
+    // the kernel scope codes that carry no SCOPE_ prefix.
+    const SCOPE_KERNEL_CODES: [&str; 2] =
+        ["OUT_OF_SCOPE_WRITE_FORBIDDEN", "GLOBAL_SCOPE_DEFAULT"];
     diags
         .iter()
         .filter(|diag| {
             diag.pipeline_layer == PipelineLayer::L6
-                || diag.rule_id.to_uppercase().contains("SCOPE")
-                || diag.rule_id.to_uppercase().contains("CONTAINMENT")
+                || leaf_in_family(
+                    &normalized_rule_leaf(&diag.rule_id),
+                    &["SCOPE", "CONTAINMENT"],
+                )
+                || SCOPE_KERNEL_CODES.contains(&normalized_rule_leaf(&diag.rule_id).as_str())
         })
         .count() as u32
 }

@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::core::resolver::WorkspaceIndex;
 use crate::ports::TsWorkspacePort;
 
 const CANNED_MANIFESTS: &[(&str, &str)] = &[
@@ -39,32 +37,11 @@ const CANNED_MANIFESTS: &[(&str, &str)] = &[
 pub struct FakeTsconfigAdapter;
 
 impl TsWorkspacePort for FakeTsconfigAdapter {
-    fn read_tsconfigs(&self, _root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
-        Ok(CANNED_MANIFESTS
-            .iter()
-            .map(|(path, body)| (PathBuf::from(*path), body.to_string()))
-            .collect())
-    }
+
     fn has_tsconfig(&self, unit_root: &Path) -> bool {
         CANNED_MANIFESTS.iter().any(|(path, _)| {
             path.ends_with("tsconfig.json") && Path::new(path).parent() == Some(unit_root)
         })
     }
-    fn read_workspace_index(&self, _root: &Path) -> WorkspaceIndex {
-        let unit_pairs: [(PathBuf, &str); 2] = [
-            (PathBuf::from("domains/billing"), "billing"),
-            (PathBuf::from("plugins/lang-typescript"), "lang-typescript"),
-        ];
-        let contract_pairs: [(PathBuf, &str); 1] =
-            [(PathBuf::from("contracts/ts-ir"), "contracts.ts-ir")];
-        let unit_ids: BTreeMap<PathBuf, String> = unit_pairs
-            .iter()
-            .map(|(path, id)| (path.clone(), (*id).to_string()))
-            .collect();
-        let contract_ids: BTreeMap<PathBuf, String> = contract_pairs
-            .iter()
-            .map(|(path, id)| (path.clone(), (*id).to_string()))
-            .collect();
-        WorkspaceIndex { unit_ids, contract_ids, external_roots: BTreeMap::new() }
-    }
+
 }

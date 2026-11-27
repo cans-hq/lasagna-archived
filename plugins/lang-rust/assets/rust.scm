@@ -1,6 +1,7 @@
 
 ; @lasagna-query exports
 (function_item name: (identifier) @exports body: (block) @body) @decl
+(function_signature_item name: (identifier) @exports) @decl
 (struct_item name: (type_identifier) @exports) @decl
 (enum_item name: (type_identifier) @exports) @decl
 (trait_item name: (type_identifier) @exports) @decl

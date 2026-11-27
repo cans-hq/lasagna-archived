@@ -6,7 +6,7 @@ use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{
     IndexedCommandSpec, LockfileManifest, LockfilePluginEntry, PluginIndex, SourceUri,
 };
-use crate::core::abi_verifier::{find_command, validate_command_index, verify_abi_major};
+use crate::core::abi_verifier::{decode_hex, find_command, validate_command_index, verify_abi_major};
 use crate::core::uri_guard::{parse_immutable_uri, reconcile_external_plugins, validate_source_uri, RegistryFault};
 use crate::ports::registry_io::{LockfileStorePort, RemoteFetchPort};
 pub fn parse_locked_source_uri(raw: &str) -> Result<SourceUri, String> {
@@ -97,6 +97,57 @@ pub fn reconcile_plugin_registry(
     let index = load_verified_index(ports, index_path)?;
     reconcile_external_plugins(cfg, &lock, &index)?;
     Ok((lock, index))
+}
+
+/// Verified L0 registry state, for `pipeline` and `apps/cli` to share
+/// instead of each re-implementing lockfile/index checks.
+#[derive(Debug, Clone)]
+pub struct L0RegistryState {
+    pub lockfile: LockfileManifest,
+    pub index: PluginIndex,
+}
+
+/// Validates the L0 registry state rooted at `root`:
+/// - every `lasagna.lock` plugin/preset entry carries a well-formed SHA-256
+///   hex pin (64 hex chars) and an immutable source URI;
+/// - `.lasagna/plugins.idx` passes schema checks (no duplicate or empty
+///   command names, no empty `plugin_id`) and no indexed command shadows a
+///   reserved verb.
+///
+/// This checks pin *shape* and source immutability only — it does not hash
+/// artifacts (that is `doctor_locked_plugins`, which needs artifact paths).
+/// Paths are repo-root-relative (`lockfile_rel` is usually `lasagna.lock`,
+/// `index_rel` usually `.lasagna/plugins.idx`).
+pub fn verify_l0_registry_state(
+    ports: &RegistryPorts<'_>,
+    root: &Path,
+    lockfile_rel: &Path,
+    index_rel: &Path,
+) -> Result<L0RegistryState, RegistryError> {
+    let lockfile_path = root.join(lockfile_rel);
+    let index_path = root.join(index_rel);
+    let lockfile = ports.store.read_lockfile(&lockfile_path)?;
+    let index = ports.store.read_index(&index_path)?;
+    for (id, entry) in &lockfile.plugins {
+        if decode_hex::<32>(&entry.sha256).is_none() {
+            return Err(RegistryError::DigestMismatch { plugin_id: id.clone() });
+        }
+        let uri = parse_locked_source_uri(&entry.source)
+            .map_err(RegistryError::FloatingSourceRejected)?;
+        validate_source_uri(&uri)
+            .map_err(|fault| RegistryError::FloatingSourceRejected(format!("{fault:?}")))?;
+    }
+    for (id, entry) in &lockfile.presets {
+        if decode_hex::<32>(&entry.sha256).is_none() {
+            return Err(RegistryError::DigestMismatch { plugin_id: id.clone() });
+        }
+        let uri = parse_locked_source_uri(&entry.source)
+            .map_err(RegistryError::FloatingSourceRejected)?;
+        validate_source_uri(&uri)
+            .map_err(|fault| RegistryError::FloatingSourceRejected(format!("{fault:?}")))?;
+    }
+    validate_command_index(&index)?;
+    Ok(L0RegistryState { lockfile, index })
 }
 pub fn route_external_command<'a>(
     index: &'a PluginIndex,

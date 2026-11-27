@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use kernel_ir::idl::lifecycle::{PhaseId, WriteAccess};
+use kernel_ir::idl::lifecycle::{LifecycleSchema, PhaseId, WriteAccess};
 use kernel_ir::idl::module_ir::{ParsedModule, SymbolKind};
 use kernel_ir::idl::reports::{ContextDeferredEntry, ContextFileEntry, ContextPackReport};
 use kernel_ir::idl::telemetry::{AgentAction, AgentActionKind, ExecutionScope};
@@ -29,8 +29,8 @@ struct Entry {
     snippet: Option<String>,
 }
 
-fn phase_rank(id: &PhaseId) -> u32 {
-    u32::from(id.rank_or_zero())
+fn phase_rank(schema: &LifecycleSchema, id: &PhaseId) -> u32 {
+    schema.rank_of(id).unwrap_or(0)
 }
 
 fn is_contract_module(module: &ParsedModule) -> bool {
@@ -144,17 +144,28 @@ fn symbol_prefix(kind: SymbolKind) -> &'static str {
 }
 
 fn module_signature_text(module: &ParsedModule) -> String {
+    let ext = module
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("rs");
     let mut lines: Vec<String> = Vec::new();
     for hit in module.captures.get("exports").into_iter().flatten() {
         let Some(decl) = hit.metadata.get("decl") else { continue };
         let head = match hit.metadata.get("body") {
             Some(body) if decl.ends_with(body.as_str()) => {
-                decl[..decl.len() - body.len()].trim_end()
+                // Tier C: brace body replaced by a language-valid no-op
+                // sentinel, re-parsed in-memory; Tier B (bare signature)
+                // on any parse failure or non-brace body.
+                match tier_c_signature(decl, body, ext) {
+                    Some(tier_c) => tier_c,
+                    None => decl[..decl.len() - body.len()].trim_end().to_string(),
+                }
             }
-            _ => decl.trim_end(),
+            _ => decl.trim_end().to_string(),
         };
         if !head.is_empty() {
-            lines.push(head.to_string());
+            lines.push(head);
         }
     }
     if lines.is_empty() {
@@ -166,6 +177,134 @@ fn module_signature_text(module: &ParsedModule) -> String {
             .join("\n");
     }
     lines.join("\n")
+}
+
+/// Tier C stripping for one export declaration: replace a trailing brace
+/// body with the empty-block no-op sentinel (`{}`) and verify the result
+/// still parses with tree-sitter. Returns `None` — caller falls back to
+/// Tier B — when the body is not a brace block, the language has no linked
+/// grammar, or the re-parse reports a syntax error.
+fn tier_c_signature(decl: &str, body: &str, ext: &str) -> Option<String> {
+    if !body.trim_start().starts_with('{') {
+        return None;
+    }
+    let head = decl[..decl.len() - body.len()].trim_end();
+    if head.is_empty() {
+        return None;
+    }
+    let candidate = format!("{head} {{}}");
+    let language = grammar_for(ext)?;
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language).ok()?;
+    let tree = parser.parse(&candidate, None)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    Some(candidate)
+}
+
+fn grammar_for(ext: &str) -> Option<tree_sitter::Language> {
+    match ext {
+        "rs" => Some(tree_sitter_rust::LANGUAGE.into()),
+        "ts" | "tsx" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        "go" => Some(tree_sitter_go::LANGUAGE.into()),
+        "py" => Some(tree_sitter_python::LANGUAGE.into()),
+        _ => None,
+    }
+}
+
+/// Symbol-level focus tree-shaking for `ContextTier::Used`: keep only the
+/// exports whose declared name is imported by a focus module, sliced from
+/// the real source via their `signature_span`/`body_span`. Returns `None`
+/// when shaking is impossible (no exports, no named references, or a span
+/// that does not slice the source) so the caller falls back to signatures
+/// instead of silently dropping content.
+pub fn strip_unreferenced_symbols(
+    module: &ParsedModule,
+    source: &str,
+    referenced: &BTreeSet<String>,
+) -> Option<String> {
+    if module.exports.is_empty() || referenced.is_empty() {
+        return None;
+    }
+    let mut chunks: Vec<&str> = Vec::new();
+    for export in &module.exports {
+        let decl_text = source.get(export.signature_span.start..export.signature_span.end)?;
+        let end = export
+            .body_span
+            .map(|span| span.end)
+            .unwrap_or(export.signature_span.end);
+        let chunk = source.get(export.signature_span.start..end)?;
+        match decl_symbol_name(decl_text) {
+            // Unparseable name: keep the export rather than drop it.
+            None => chunks.push(chunk),
+            Some(name) if referenced.contains(&name) => chunks.push(chunk),
+            Some(_) => {}
+        }
+    }
+    if chunks.is_empty() {
+        return None;
+    }
+    Some(chunks.join("\n"))
+}
+
+/// Declared identifier of one export declaration (`pub fn foo(` -> `foo`,
+/// `export interface Bar` -> `Bar`). Returns `None` when no kind keyword
+/// + identifier shape is found (attributes, macros, re-exports).
+fn decl_symbol_name(decl: &str) -> Option<String> {
+    const QUALIFIERS: [&str; 16] = [
+        "pub", "pub(crate)", "pub(super)", "async", "unsafe", "extern", "export", "default",
+        "declare", "abstract", "final", "override", "public", "private", "protected", "inline",
+    ];
+    const KINDS: [&str; 17] = [
+        "fn", "function", "def", "func", "struct", "class", "enum", "type", "union", "trait",
+        "interface", "const", "let", "var", "static", "impl", "mod",
+    ];
+    let mut tokens = decl.split_whitespace();
+    for token in tokens.by_ref() {
+        let bare = token.trim_end_matches(['(', '<', ':', ';', '{', ',']);
+        if QUALIFIERS.contains(&bare) {
+            continue;
+        }
+        if KINDS.contains(&bare) {
+            let name = tokens.next()?;
+            let name = name.trim_start_matches(['*', '&']);
+            let end = name
+                .find(|c: char| c == '(' || c == '<' || c == ':' || c == ';' || c == '{' || c == ',' || c == '>')
+                .unwrap_or(name.len());
+            let name = &name[..end];
+            if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+                return None;
+            }
+            return Some(name.to_string());
+        }
+        return None;
+    }
+    None
+}
+
+/// Bare symbol names imported by the focus modules: the signal for
+/// symbol-level shaking (crate-level filtering only decides *which*
+/// modules ride the slice).
+fn referenced_symbol_names(slice: &ContextSlice) -> BTreeSet<String> {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for module in &slice.modules {
+        if !in_focus(module, slice) {
+            continue;
+        }
+        for import in &module.raw_imports {
+            for symbol in &import.imported_symbols {
+                let leaf = symbol.rsplit("::").next().unwrap_or(symbol.as_str());
+                let leaf = leaf.rsplit('.').next().unwrap_or(leaf);
+                let leaf = leaf.rsplit('/').next().unwrap_or(leaf);
+                let leaf = leaf.trim();
+                if !leaf.is_empty() {
+                    names.insert(leaf.to_string());
+                }
+            }
+        }
+    }
+    names
 }
 
 fn contract_signature_text(contract: &ContractState) -> String {
@@ -214,7 +353,7 @@ fn resolve_phase(slice: &ContextSlice) -> PhaseId {
     candidates
         .iter()
         .map(|contract| &contract.phase)
-        .max_by_key(|phase| (phase_rank(phase), phase.0.clone()))
+        .max_by_key(|phase| (phase_rank(&slice.lifecycle_schema, phase), phase.0.clone()))
         .cloned()
         .unwrap_or_else(|| PhaseId(INITIAL_PHASE.to_string()))
 }
@@ -317,7 +456,7 @@ fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<St
         .as_deref()
         .and_then(|root| root.rsplit('/').next().map(str::to_string));
     let mut access: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
-    let rank = phase.rank().unwrap_or(0);
+    let rank = slice.lifecycle_schema.rank_of(phase).unwrap_or(0);
     // Walk the real preset phases by rank — synthesized `P{step}` ids break
     // the moment a preset names its phases differently.
     let phase_ids: Vec<&PhaseId> = slice
@@ -460,6 +599,7 @@ pub fn pack_context_slice(
 
     let phase = resolve_phase(slice);
     let referenced = referenced_crates(slice);
+    let referenced_names = referenced_symbol_names(slice);
 
     let mut covered_contracts: BTreeSet<String> = BTreeSet::new();
     for module in &slice.modules {
@@ -518,7 +658,7 @@ pub fn pack_context_slice(
 
     // Test-tier sources only ride context slices once the unit reached P4
     // (below that the test surface is not contractual context).
-    let tests_allowed = phase_rank(&phase) >= 4;
+    let tests_allowed = phase_rank(&slice.lifecycle_schema, &phase) >= 4;
     let mut module_rows: Vec<(&ParsedModule, bool)> = Vec::new();
     for module in &slice.modules {
         if !tests_allowed && is_tests_module(module) {
@@ -559,8 +699,29 @@ pub fn pack_context_slice(
             let tokens = count_bpe_tokens(tokenizer, &text);
             ("sigs".to_string(), tokens, (!text.is_empty()).then_some(text))
         } else if slice.tier == ContextTier::Used && contract_row {
-            let body = sources.get(&module.path).map(|text| truncate_snippet(text));
-            ("used".to_string(), module.bpe_tokens, body)
+            // Symbol-level tree-shaking replaces the old coarse behaviour
+            // (full body of every referenced crate): keep only the exports
+            // the focus modules import by name. When shaking is impossible
+            // (no source/spans, or no named references) fall back to Tier C
+            // signatures — never the full body.
+            let shaken = if slice.config.token_budget.context_packing.strip_unreferenced_symbols {
+                sources
+                    .get(&module.path)
+                    .and_then(|text| strip_unreferenced_symbols(module, text, &referenced_names))
+            } else {
+                None
+            };
+            match shaken {
+                Some(text) => {
+                    let tokens = count_bpe_tokens(tokenizer, &text);
+                    ("used".to_string(), tokens, Some(truncate_snippet(&text)))
+                }
+                None => {
+                    let text = module_signature_text(module);
+                    let tokens = count_bpe_tokens(tokenizer, &text);
+                    ("used".to_string(), tokens, (!text.is_empty()).then_some(text))
+                }
+            }
         } else {
             let body = sources.get(&module.path).map(|text| truncate_snippet(text));
             (tier_label.clone(), module.bpe_tokens, body)

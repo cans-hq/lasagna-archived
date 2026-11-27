@@ -14,6 +14,41 @@ use kernel_ir::idl::workspace::{UnitId, UnitKind};
 
 const SCREEN_ENVELOPE_SCHEMA_VERSION: &str = "1.0";
 
+/// State-footer token ceiling from `lasagna.yaml`
+/// `token_budget.caps.state_footer` (250). The footer is the agent's
+/// next-action surface; anything over the cap is trimmed, never emitted.
+pub const STATE_FOOTER_TOKEN_CAP: u32 = 250;
+
+/// Deterministic footer size estimate: serialized JSON bytes / 4 — the same
+/// estimator `domains/pipeline` uses when it first computes
+/// `CheckStateFooter.token_count` (true BPE lives in ctx-bpe; the footer
+/// only needs a stable size gate).
+pub fn footer_token_estimate(footer: &CheckStateFooter) -> u32 {
+    let body = serde_json::to_string(footer).unwrap_or_default();
+    ((body.len() as u64 / 4).min(u64::from(u32::MAX))) as u32
+}
+
+/// Enforces `token_budget.caps.state_footer` on a footer by value: drops
+/// trailing `next_actions` (whole actions only, newest-last, order kept)
+/// until the estimate fits the cap, then refreshes `token_count`. Fixed
+/// fields alone can never exceed the cap, so the loop always terminates
+/// with the estimate at or under it. Value in, value out: `core/` takes
+/// and returns values; mutation belongs to adapters.
+pub fn enforce_state_footer_budget(footer: CheckStateFooter) -> CheckStateFooter {
+    enforce_state_footer_budget_with_cap(footer, STATE_FOOTER_TOKEN_CAP)
+}
+
+pub fn enforce_state_footer_budget_with_cap(
+    mut footer: CheckStateFooter,
+    cap: u32,
+) -> CheckStateFooter {
+    while footer_token_estimate(&footer) > cap && !footer.next_actions.is_empty() {
+        footer.next_actions.pop();
+    }
+    footer.token_count = footer_token_estimate(&footer);
+    footer
+}
+
 
 pub fn status_for_exit_code(exit_code: u8) -> FooterStatus {
     match exit_code {
@@ -337,7 +372,7 @@ pub fn check_report_to_envelope(
         pagination: report.pagination.clone(),
         truncated: Some(report.truncated),
         items: diagnostics_to_items(&report.diagnostics_page.items),
-        footer: Some(report.footer.clone()),
+        footer: Some(enforce_state_footer_budget(report.footer.clone())),
     }
 }
 
@@ -697,13 +732,14 @@ fn init_envelope(r: &InitReport, command: &str, screen_id: ScreenId) -> LasagnaA
         .collect();
     items.extend(diagnostics_to_items(&r.failures));
     env.items = items;
-    env.footer = Some(CheckStateFooter {
+    let footer = enforce_state_footer_budget(CheckStateFooter {
         exit_code: r.exit_code,
         status: status_for_exit_code(r.exit_code),
         token_count: 0,
         next_actions: r.next_actions.clone(),
         status_label: None,
     });
+    env.footer = Some(footer);
     env
 }
 

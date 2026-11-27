@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const SUPPORTED: &[&str] = &["proto", "openapi", "jsonschema"];
 
@@ -23,4 +23,15 @@ pub fn kind_of(idl_path: &Path) -> Option<&'static str> {
 
 pub fn is_supported(kind: &str) -> bool {
     SUPPORTED.contains(&kind)
+}
+
+/// Committed generated-artifact directory for an IDL file:
+/// `contracts/<unit>/gen` — the sibling of the `idl/` directory, NOT
+/// `contracts/<unit>/idl/gen`.
+pub fn gen_dir_of(idl_path: &Path) -> PathBuf {
+    idl_path
+        .parent()
+        .and_then(|idl_dir| idl_dir.parent())
+        .map(|unit_dir| unit_dir.join("gen"))
+        .unwrap_or_else(|| PathBuf::from("gen"))
 }

@@ -7,12 +7,12 @@ use kernel_ir::idl::telemetry::{
     AgentAction, AgentActionKind, Diagnostic, LayerStatus,
 };
 use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::workspace::{BaselineFile, ContractMode, UnitKind, WorkspaceSnapshot};
+use kernel_ir::idl::workspace::{ContractMode, UnitKind, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::PluginErr;
 
-use super::manifest_text::manifest_yaml_for;
+use super::scaffold_plan::manifest_yaml_for;
 use super::scaffold_plan::{
-    augment_snapshot, phase_rank, BANNED_ID_SUFFIXES, BASELINE_REL, LOCKFILE_REL, REPO_MAP_REL,
+    augment_snapshot, schema_rank, BANNED_ID_SUFFIXES, BASELINE_REL, LOCKFILE_REL, REPO_MAP_REL,
 };
 
 /// Scaffold mass floor below which `init` emits the low-mass ROI warning
@@ -36,8 +36,8 @@ pub fn render_repo_map(snapshot: &WorkspaceSnapshot) -> String {
     let mut rows: Vec<(String, &'static str, String, &'static str, String)> = Vec::new();
     for (uid, unit) in &snapshot.units {
         let phase = unit.manifest.phase.0.clone();
-        if phase_rank(&unit.manifest.phase).unwrap_or(0)
-            > phase_rank(&PhaseId(title_phase.clone())).unwrap_or(0)
+        if schema_rank(snapshot, &unit.manifest.phase)
+            > schema_rank(snapshot, &PhaseId(title_phase.clone()))
         {
             title_phase = phase.clone();
         }
@@ -109,9 +109,16 @@ fn parse_init_flag_list(args: &[String], flag: &str) -> Result<Vec<String>, Plug
 /// Plan the 2PC `lasagna init` write batch (ARCH §8.7): lockfile pin,
 /// day-1 baseline, REPO_MAP.md regen, and `--domain` P0 skeletons, plus the
 /// matching `InitReport` for the report sink.
+///
+/// `sniffed` carries the build manifests the flow auto-sniffed at the repo
+/// root (`"Cargo.toml (rust)"`, …): they name the detected languages when
+/// the snapshot holds no units yet and are reported in the commit steps.
+/// Existing snapshot units are adopted at their snapshot phases — init
+/// never fabricates a phase for them.
 pub fn build_init_report(
     args: &[String],
     snapshot: &WorkspaceSnapshot,
+    sniffed: &[String],
 ) -> Result<(InitReport, Vec<(PathBuf, String)>), PluginErr> {
     let started = Instant::now();
     let cfg = &snapshot.config;
@@ -129,11 +136,9 @@ pub fn build_init_report(
     }
     let mut planned_units = Vec::new();
     let mut writes: Vec<(PathBuf, String)> = Vec::new();
-    let mut adopted = 0usize;
     for domain in &domains {
         let unit = super::scaffold_plan::plan_new_unit(snapshot, "domain", domain, languages.first().map(String::as_str))?;
         planned_units.push(unit);
-        adopted += 1;
     }
     for unit in &planned_units {
         let root = PathBuf::from(&unit.root_dir);
@@ -144,22 +149,47 @@ pub fn build_init_report(
     }
     let augmented = augment_snapshot(snapshot, &planned_units);
     writes.push((PathBuf::from(REPO_MAP_REL), render_repo_map(&augmented)));
-    writes.push((PathBuf::from(BASELINE_REL), render_day1_baseline()));
+    let baseline_entries = super::init_support::day1_baseline_entries(&augmented);
+    writes.push((PathBuf::from(BASELINE_REL), super::init_support::render_baseline(&baseline_entries)));
     let lock_text = super::preset_plan::render_lockfile(&augmented)?;
     writes.push((PathBuf::from(LOCKFILE_REL), lock_text));
     let preset_ref = preset_override
         .or_else(|| Some(cfg.lifecycle.preset.clone()))
         .unwrap_or_default();
+    let existing_units = augmented.units.len() - planned_units.len();
+    let mut phase_posture = std::collections::BTreeMap::new();
+    for unit in augmented.units.values() {
+        *phase_posture.entry(unit.manifest.phase.clone()).or_insert(0u32) += 1;
+    }
+    let posture = phase_posture
+        .iter()
+        .map(|(phase, count)| format!("{}:{count}", phase.0))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let baseline_frozen = baseline_entries
+        .iter()
+        .filter(|entry| {
+            augmented
+                .units
+                .values()
+                .find(|unit| entry.file.starts_with(&unit.root_dir))
+                .map(|unit| schema_rank(snapshot, &unit.manifest.phase) >= 3)
+                .unwrap_or(false)
+        })
+        .count() as u32;
     let mut commit_steps = vec![
         format!("Pinned preset `{preset_ref}` + {} plugins → lasagna.lock", augmented.locked_plugins.len()),
-        format!("Adopted {} existing units (P0 skeletons: {adopted})", augmented.units.len() - planned_units.len()),
-        "Wrote day-1 baseline (.lasagna/baseline.json; existing baselines are never clobbered by the adapter)".into(),
+        format!("Adopted {existing_units} existing unit(s) at their snapshot phases ({posture})"),
+        format!("Wrote day-1 baseline (.lasagna/baseline.json; {} real L1–L3 entries; existing baselines are never clobbered by the adapter)", baseline_entries.len()),
         "Synced REPO_MAP.md from the workspace snapshot".into(),
     ];
-    if adopted > 0 {
+    if !sniffed.is_empty() {
+        commit_steps.push(format!("Auto-sniffed build manifests: {}", sniffed.join(", ")));
+    }
+    if !planned_units.is_empty() {
         commit_steps.insert(
             2,
-            format!("Scaffolded {adopted} P0 domain skeleton(s) (manifest.yaml + AGENT.md)"),
+            format!("Scaffolded {} P0 domain skeleton(s) (manifest.yaml + AGENT.md)", planned_units.len()),
         );
     }
     let rollback_steps = vec![
@@ -177,10 +207,6 @@ pub fn build_init_report(
     } else {
         Vec::new()
     };
-    let mut phase_posture = std::collections::BTreeMap::new();
-    for unit in augmented.units.values() {
-        *phase_posture.entry(unit.manifest.phase.clone()).or_insert(0u32) += 1;
-    }
     let failures: Vec<Diagnostic> = Vec::new();
     let report = InitReport {
         trace_id: trace_id_of(&augmented),
@@ -188,7 +214,11 @@ pub fn build_init_report(
         preset_ref,
         flags_summary: Some(args[1..].join(" ")).filter(|s| !s.is_empty()),
         brownfield_loc: file_mass(&augmented),
-        detected_lang: dominant_language(&augmented),
+        detected_lang: if augmented.units.is_empty() {
+            sniffed.first().cloned().unwrap_or_else(|| "unknown".into())
+        } else {
+            dominant_language(&augmented)
+        },
         harness_count: augmented.units.values().filter(|u| u.control_files.is_some()).count() as u32,
         aborted: false,
         low_mass_warning: file_mass(&augmented) < LOW_MASS_LOC_FLOOR,
@@ -200,8 +230,8 @@ pub fn build_init_report(
         phase_posture,
         legacy_dirs: augmented.legacy_paths.len() as u32,
         legacy_loc: 0,
-        baseline_total: 0,
-        baseline_frozen: 0,
+        baseline_total: baseline_entries.len() as u32,
+        baseline_frozen,
         repro_command: Some(format!("lasagna init {}", args[1..].join(" "))).filter(|s| s.trim() != "lasagna init"),
         exit_code: 0,
         next_actions: vec![
@@ -226,11 +256,6 @@ pub fn build_init_report(
         ],
     };
     Ok((report, writes))
-}
-
-fn render_day1_baseline() -> String {
-    let baseline = BaselineFile { schema_version: 1, entries: Vec::new() };
-    serde_json::to_string_pretty(&baseline).unwrap_or_else(|_| "{\n  \"schema_version\": 1,\n  \"entries\": []\n}".into())
 }
 
 fn trace_id_of(snapshot: &WorkspaceSnapshot) -> [u8; 16] {

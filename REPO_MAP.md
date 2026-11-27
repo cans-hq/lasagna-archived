@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | `cache` | `platform` | `P3` | `consumer` | contracts.kernel-ir |
 | `cli` | `app` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `cmd-scaffolder` | `plugin` | `P2` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
+| `cmd-scaffolder` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
 | `codegen-idl` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
 | `containment` | `kernel` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
 | `ctx-bpe` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
@@ -14,7 +14,7 @@
 | `lang-rust` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
 | `lang-typescript` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
 | `lifecycle-sdd` | `plugin` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
-| `mcp-server` | `app` | `P2` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
+| `mcp-server` | `app` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
 | `pipeline` | `kernel` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |
 | `plugin-abi` | `contract` | `P3` | `owned` | contracts.kernel-ir |
 | `plugin-registry` | `kernel` | `P3` | `consumer` | contracts.kernel-ir, contracts.plugin-abi |

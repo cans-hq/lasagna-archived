@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::core::resolver::WorkspaceIndex;
 use crate::ports::PyWorkspacePort;
 
 const CANNED_PYPROJECTS: &[(&str, &str)] = &[
@@ -42,29 +40,11 @@ impl FakePyprojectAdapter {
 }
 
 impl PyWorkspacePort for FakePyprojectAdapter {
-    fn read_pyprojects(&self, _root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
-        Ok(CANNED_PYPROJECTS
-            .iter()
-            .map(|(path, body)| (PathBuf::from(*path), body.to_string()))
-            .collect())
-    }
+
     fn has_pyproject(&self, unit_root: &Path) -> bool {
         Self::fixture_dirs()
             .iter()
             .any(|dir| unit_root == dir || unit_root.ends_with(dir))
     }
-    fn read_workspace_index(&self, _root: &Path) -> WorkspaceIndex {
-        WorkspaceIndex {
-            unit_ids: BTreeMap::from([
-                (PathBuf::from("domains/pipeline"), "pipeline".to_string()),
-                (PathBuf::from("domains/containment"), "containment".to_string()),
-                (PathBuf::from("plugins/lang-python"), "lang-python".to_string()),
-            ]),
-            contract_ids: BTreeMap::from([
-                (PathBuf::from("contracts/kernel-ir"), "contracts.kernel-ir".to_string()),
-                (PathBuf::from("contracts/plugin-abi"), "contracts.plugin-abi".to_string()),
-            ]),
-            external_roots: BTreeMap::new(),
-        }
-    }
+
 }

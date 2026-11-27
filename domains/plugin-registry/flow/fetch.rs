@@ -35,6 +35,28 @@ pub fn resolve_locked_fetch_uris(manifest: &LockfileManifest) -> Result<Vec<Sour
     Ok(uris)
 }
 
+/// One lockfile entry's digest check against fetched bytes: entries whose
+/// source is not the fetched URI, local entries, and entries whose pinned
+/// hash matches are all fine; anything else is a digest mismatch.
+fn verify_entry_digest(
+    uri: &SourceUri,
+    digest: &[u8; 32],
+    id: &str,
+    source: &str,
+    sha256: &str,
+) -> Result<(), RegistryError> {
+    let Ok(parsed) = parse_immutable_uri(source) else {
+        return Ok(());
+    };
+    if &parsed == uri
+        && !matches!(parsed, SourceUri::Local { .. })
+        && !verify_digest_hex(digest, sha256)
+    {
+        return Err(RegistryError::DigestMismatch { plugin_id: id.to_string() });
+    }
+    Ok(())
+}
+
 fn verify_uri_digest(
     uri: &SourceUri,
     digest: &[u8; 32],
@@ -45,21 +67,11 @@ fn verify_uri_digest(
             return Err(RegistryError::DigestMismatch { plugin_id: "https".into() });
         }
     }
-    let verify = |id: &str, source: &str, sha256: &str| -> Result<(), RegistryError> {
-        let Ok(parsed) = parse_immutable_uri(source) else { return Ok(()) };
-        if &parsed == uri
-            && !matches!(parsed, SourceUri::Local { .. })
-            && !verify_digest_hex(digest, sha256)
-        {
-            return Err(RegistryError::DigestMismatch { plugin_id: id.to_string() });
-        }
-        Ok(())
-    };
     for (id, entry) in &manifest.plugins {
-        verify(id, &entry.source, &entry.sha256)?;
+        verify_entry_digest(uri, digest, id, &entry.source, &entry.sha256)?;
     }
     for (id, entry) in &manifest.presets {
-        verify(id, &entry.source, &entry.sha256)?;
+        verify_entry_digest(uri, digest, id, &entry.source, &entry.sha256)?;
     }
     Ok(())
 }

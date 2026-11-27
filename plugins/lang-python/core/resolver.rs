@@ -4,28 +4,7 @@ use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
-
-#[derive(Debug, Clone, Default)]
-pub struct WorkspaceIndex {
-    pub unit_ids: BTreeMap<PathBuf, String>,
-    pub contract_ids: BTreeMap<PathBuf, String>,
-    pub external_roots: BTreeMap<String, PathBuf>,
-}
-
-impl WorkspaceIndex {
-    pub fn is_external_dir(&self, dir: &Path) -> bool {
-        self.external_roots
-            .values()
-            .any(|root| dir.strip_prefix(root).is_ok())
-    }
-
-    pub fn domain_of(&self, dir: &Path) -> Option<String> {
-        if let Some(contract_id) = self.contract_ids.get(dir) {
-            return Some(contract_id.clone());
-        }
-        self.unit_ids.get(dir).cloned()
-    }
-}
+use plugin_abi::idl::workspace_index::{layer_for_file, layer_of_segment, WorkspaceIndex};
 
 #[derive(Debug, Clone)]
 struct PackageEntry {
@@ -112,25 +91,6 @@ fn module_file(dir: &Path, segments: &[&str]) -> PathBuf {
         path = path.join(seg);
     }
     path.join(format!("{}.py", segs[segs.len() - 1]))
-}
-
-fn layer_of_segment(segment: &str) -> Option<LayerKind> {
-    let layer = match segment {
-        "flow" => LayerKind::Flow,
-        "core" => LayerKind::Core,
-        "ports" => LayerKind::Ports,
-        "adapters" => LayerKind::Adapters,
-        "assets" => LayerKind::Assets,
-        "tests" => LayerKind::Tests,
-        _ => return None,
-    };
-    Some(layer)
-}
-
-fn layer_for_file(package_dir: &Path, file: &Path) -> Option<LayerKind> {
-    let rel = file.strip_prefix(package_dir).ok()?;
-    let first = rel.components().next()?;
-    layer_of_segment(first.as_os_str().to_str()?)
 }
 
 fn resolve_relative(dir: &Path, dots: usize, rest: &str) -> PathBuf {

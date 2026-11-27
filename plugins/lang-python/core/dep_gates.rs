@@ -2,7 +2,8 @@ use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::UnitState;
 use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
-use super::delegate::{module_in_unit, semantic_diag_exit};
+use plugin_abi::idl::workspace_index::semantic_diag;
+use super::delegate::module_in_unit;
 use super::toml_text::{array_string_items, gather_value, pyproject_of, table_field, unquote_toml_key, unquote_value, strip_toml_comment};
 
 #[derive(Debug, Clone)]
@@ -184,7 +185,7 @@ pub(super) fn unused_dependency_gate(
     rows.iter()
         .filter(|row| !row.name.is_empty() && !imported.contains(&normalize_dep_name(&row.name)))
         .map(|row| {
-            semantic_diag_exit(
+            semantic_diag(
                 "rule-dag-purity/zero-unused-deps",
                 Severity::Error,
                 3,
@@ -246,7 +247,7 @@ pub(super) fn unpinned_dependency_gate(
             continue;
         }
         let Some(reason) = row_unpin_reason(&row) else { continue };
-        diags.push(semantic_diag_exit(
+        diags.push(semantic_diag(
             "rule-dag-purity/require-pinned-dependencies",
             Severity::Error,
             1,
@@ -344,7 +345,7 @@ pub(super) fn stale_feature_flag_gate(
         .iter()
         .filter(|(flag, _)| flag.as_str() != "default" && !used.contains(flag))
         .map(|(flag, _)| {
-            semantic_diag_exit(
+            semantic_diag(
                 "rule-dag-purity/no-stale-feature-flags",
                 Severity::Error,
                 3,

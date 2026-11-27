@@ -123,6 +123,11 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
     }
 
     fn verify_l0_lockfiles(&self, root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError> {
+        // Presence of the hard control files only. SHA-256 pin format and
+        // `.lasagna/plugins.idx` schema/reserved-verb integrity belong to
+        // domain-plugin-registry (`load_verified_index` /
+        // `reconcile_plugin_registry`), invoked by apps/cli — pipeline must
+        // not duplicate that inspection (P3 hardening WO Agent 2 task 1).
         let mut diags = Vec::new();
         for lock in HARD_CONTROL_LOCKS {
             let path = root.join(lock);
@@ -144,8 +149,6 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
                 ));
             }
         }
-        diags.extend(verify_lockfile_shas(&root.join("lasagna.lock")));
-        diags.extend(verify_plugin_index(&root.join(".lasagna/plugins.idx")));
         Ok(diags)
     }
 
@@ -203,87 +206,60 @@ fn lockfile_diag(message: String, hint: &str) -> Diagnostic {
     }
 }
 
-const SHA256_HEX_LEN: usize = 64;
-
-fn is_sha256_hex(value: &str) -> bool {
-    value.len() == SHA256_HEX_LEN
-        && value
-            .chars()
-            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c) || ('A'..='F').contains(&c))
+/// L4/L5 delegate runner: every child spawn is bounded by a timeout and
+/// scrubbed of the configured environment globs before it runs.
+///
+/// The ceiling and the scrub list live on the runner (set by the composition
+/// root from `containment.isolation.env_scrub`); no timeout is configurable
+/// in `lasagna.yaml` today (contracts frozen in Wave 1), so the default
+/// ceiling is a constant the roots may tighten via `with_delegate_timeout`.
+/// Children run in their own process group on Unix (`process_group(0)`) so
+/// a timeout kill targets the delegate's group leader; `wait_timeout` +
+/// `kill()` bounds the wait instead of the previous unbounded `output()`.
+#[derive(Debug)]
+pub struct OsDelegateRunner {
+    env_scrub: Vec<String>,
+    delegate_timeout: std::time::Duration,
 }
 
-fn verify_lockfile_shas(lock_path: &Path) -> Vec<Diagnostic> {
-    let Ok(bytes) = read_bounded(lock_path, MAX_SNAPSHOT_BYTES) else {
-        return Vec::new();
-    };
-    let Ok(doc) = serde_yml::from_slice::<kernel_ir::idl::workspace::LockfileManifest>(&bytes) else {
-        return Vec::new();
-    };
-    let mut diags = Vec::new();
-    for (preset_id, entry) in &doc.presets {
-        if !is_sha256_hex(&entry.sha256) {
-            diags.push(lockfile_diag(
-                format!("locked preset `{preset_id}` carries a malformed sha256 pin"),
-                "re-pin the preset via `lasagna plugin fetch --frozen`",
-            ));
+impl Default for OsDelegateRunner {
+    fn default() -> Self {
+        Self {
+            env_scrub: Vec::new(),
+            delegate_timeout: DEFAULT_DELEGATE_TIMEOUT,
         }
     }
-    for (plugin_id, entry) in &doc.plugins {
-        if !is_sha256_hex(&entry.sha256) {
-            diags.push(lockfile_diag(
-                format!("locked plugin `{plugin_id}` carries a malformed sha256 pin"),
-                "re-pin the plugin via `lasagna plugin fetch --frozen`",
-            ));
-        }
-    }
-    diags
 }
 
-fn verify_plugin_index(idx_path: &Path) -> Vec<Diagnostic> {
-    // A missing index is fine (first run); a corrupt one is not.
-    let Ok(bytes) = read_bounded(idx_path, MAX_SNAPSHOT_BYTES) else {
-        return Vec::new();
-    };
-    match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(value) if value.get("schema_version").and_then(|v| v.as_u64()).is_some() => Vec::new(),
-        Ok(_) => vec![Diagnostic {
-            rule_id: "pipeline/lockfile-integrity".to_string(),
-            severity: Severity::Error,
-            domain: None,
-            file: PathBuf::from(".lasagna/plugins.idx"),
-            span: None,
-            message: "plugin index at .lasagna/plugins.idx is missing its schema_version pin"
-                .to_string(),
-            agent_fix_hint: "rebuild the index via `lasagna plugin doctor`".to_string(),
-            exit_code: 7,
-            pipeline_layer: PipelineLayer::L0,
-            unit: None,
-            phase: None,
-            symbol: None,
-            snippet: None,
-            actions: Vec::new(),
-        }],
-        Err(err) => vec![Diagnostic {
-            rule_id: "pipeline/lockfile-integrity".to_string(),
-            severity: Severity::Error,
-            domain: None,
-            file: PathBuf::from(".lasagna/plugins.idx"),
-            span: None,
-            message: format!("plugin index at .lasagna/plugins.idx is malformed: {err}"),
-            agent_fix_hint: "rebuild the index via `lasagna plugin doctor`".to_string(),
-            exit_code: 7,
-            pipeline_layer: PipelineLayer::L0,
-            unit: None,
-            phase: None,
-            symbol: None,
-            snippet: None,
-            actions: Vec::new(),
-        }],
+/// Default ceiling for one L4/L5 delegate spawn.
+const DEFAULT_DELEGATE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(600);
+
+impl OsDelegateRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Glob list (`containment.isolation.env_scrub`) whose matching env vars
+    /// are stripped from every spawned delegate (inherited and spec-given).
+    pub fn with_env_scrub(mut self, globs: Vec<String>) -> Self {
+        self.env_scrub = globs;
+        self
+    }
+
+    /// Per-delegate wall-clock ceiling; a delegate still running past it is
+    /// killed and reported as a delegate fault.
+    pub fn with_delegate_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.delegate_timeout = timeout;
+        self
+    }
+
+    fn env_scrubbed(&self, key: &str) -> bool {
+        self.env_scrub
+            .iter()
+            .any(|glob| plugin_abi::idl::hooks::glob_match(glob, key))
     }
 }
-
-#[derive(Debug, Default)]
-pub struct OsDelegateRunner;
 
 impl OsDelegateRunner {
     fn run_specs(
@@ -307,7 +283,7 @@ impl OsDelegateRunner {
         let results: Vec<Result<Option<Diagnostic>, String>> = pool.install(|| {
             specs
                 .par_iter()
-                .map(|spec| run_one_spec(spec, rule_id, layer))
+                .map(|spec| self.run_one_spec(spec, rule_id, layer))
                 .collect()
         });
 
@@ -321,59 +297,130 @@ impl OsDelegateRunner {
         }
         Ok(diags)
     }
-}
 
-fn run_one_spec(
-    spec: &CompilerSpec,
-    rule_id: &str,
-    layer: PipelineLayer,
-) -> Result<Option<Diagnostic>, String> {
-    let program = which::which(&spec.program)
-        .map_err(|err| format!("delegate program `{}` not found on PATH: {err}", spec.program))?;
-    let mut command = Command::new(program);
-    command
-        .args(&spec.args)
-        .envs(&spec.env)
-        .current_dir(&spec.cwd);
-    let output = command
-        .output()
-        .map_err(|err| format!("delegate `{}` failed to spawn in {}: {err}", spec.program, spec.cwd.display()))?;
-
-    if output.status.success() {
-        return Ok(None);
+    fn run_one_spec(
+        &self,
+        spec: &CompilerSpec,
+        rule_id: &str,
+        layer: PipelineLayer,
+    ) -> Result<Option<Diagnostic>, String> {
+        use std::io::Read;
+        use std::process::Stdio;
+        use wait_timeout::ChildExt;
+        let program = which::which(&spec.program)
+            .map_err(|err| format!("delegate program `{}` not found on PATH: {err}", spec.program))?;
+        let mut command = Command::new(program);
+        command
+            .args(&spec.args)
+            .current_dir(&spec.cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Spec-given env applies only when it survives the scrub list: a
+        // delegate must never inherit LD_*/DYLD_*/NODE_OPTIONS/PYTHONPATH/
+        // RUSTFLAGS (or any configured `containment.isolation.env_scrub`
+        // glob) from either the parent process or its own spec.
+        for (key, value) in &spec.env {
+            if self.env_scrubbed(key) {
+                continue;
+            }
+            command.env(key, value);
+        }
+        for (key, _) in std::env::vars_os() {
+            let key = key.to_string_lossy().into_owned();
+            if self.env_scrubbed(&key) {
+                command.env_remove(&key);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn().map_err(|err| {
+            format!(
+                "delegate `{}` failed to spawn in {}: {err}",
+                spec.program,
+                spec.cwd.display()
+            )
+        })?;
+        // Drain both pipes on helper threads so a verbose delegate cannot
+        // block on a full pipe while the watchdog waits for its exit.
+        let stdout_thread = std::thread::spawn({
+            let mut out = child.stdout.take();
+            move || {
+                let mut buf = Vec::new();
+                if let Some(stream) = out.as_mut() {
+                    let _ = stream.read_to_end(&mut buf);
+                }
+                buf
+            }
+        });
+        let stderr_thread = std::thread::spawn({
+            let mut err = child.stderr.take();
+            move || {
+                let mut buf = Vec::new();
+                if let Some(stream) = err.as_mut() {
+                    let _ = stream.read_to_end(&mut buf);
+                }
+                buf
+            }
+        });
+        let status = match child
+            .wait_timeout(self.delegate_timeout)
+            .map_err(|err| format!("delegate `{}` wait fault: {err}", spec.program))?
+        {
+            Some(status) => status,
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(format!(
+                    "delegate `{}` timed out after {}s in {}",
+                    spec.program,
+                    self.delegate_timeout.as_secs(),
+                    spec.cwd.display()
+                ));
+            }
+        };
+        let stdout = stdout_thread.join().unwrap_or_default();
+        let stderr = stderr_thread.join().unwrap_or_default();
+        if status.success() {
+            return Ok(None);
+        }
+        let code = status.code().unwrap_or(-1);
+        let stderr_head = String::from_utf8_lossy(&stderr);
+        let detail: String = stderr_head.lines().take(2).collect::<Vec<&str>>().join(" | ");
+        let detail = if detail.is_empty() {
+            String::from_utf8_lossy(&stdout)
+                .lines()
+                .take(2)
+                .collect::<Vec<&str>>()
+                .join(" | ")
+        } else {
+            detail
+        };
+        Ok(Some(Diagnostic {
+            rule_id: rule_id.to_string(),
+            severity: Severity::Error,
+            domain: None,
+            file: spec.cwd.clone(),
+            span: None,
+            message: format!(
+                "delegate `{}` exited with {code}: {}",
+                spec.program,
+                truncate_chars(&detail, 240)
+            ),
+            agent_fix_hint: "fix the reported delegate errors and re-run `lasagna check`".to_string(),
+            exit_code: 5,
+            pipeline_layer: layer,
+            unit: None,
+            phase: None,
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        }))
     }
-    let code = output.status.code().unwrap_or(-1);
-    let stderr_head = String::from_utf8_lossy(&output.stderr);
-    let detail: String = stderr_head.lines().take(2).collect::<Vec<&str>>().join(" | ");
-    let detail = if detail.is_empty() {
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .take(2)
-            .collect::<Vec<&str>>()
-            .join(" | ")
-    } else {
-        detail
-    };
-    Ok(Some(Diagnostic {
-        rule_id: rule_id.to_string(),
-        severity: Severity::Error,
-        domain: None,
-        file: spec.cwd.clone(),
-        span: None,
-        message: format!(
-            "delegate `{}` exited with {code}: {}",
-            spec.program,
-            truncate_chars(&detail, 240)
-        ),
-        agent_fix_hint: "fix the reported delegate errors and re-run `lasagna check`".to_string(),
-        exit_code: 5,
-        pipeline_layer: layer,
-        unit: None,
-        phase: None,
-        symbol: None,
-        snippet: None,
-        actions: Vec::new(),
-    }))
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -659,8 +706,158 @@ impl CstPoolPort for RayonTreeSitterPool {
         }
 
         out_modules.sort_by(|a, b| a.path.cmp(&b.path));
+        resolve_transitive_type_hashes(&mut out_modules);
         let hit_pct = (hits as f64) / (total as f64) * 100.0;
         Ok((out_modules, Some(hit_pct)))
+    }
+}
+
+fn fold_hash_u64(parts: &[u64]) -> u64 {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher.update(&part.to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let bytes = digest.as_bytes();
+    u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3],
+        bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
+}
+
+const TRANSITIVE_IMPORT_EXTS: [&str; 6] = ["rs", "ts", "tsx", "go", "py", "js"];
+
+/// Resolve a relative import specifier (`./foo`, `../bar`) to a module path
+/// in this snapshot, trying the literal path, known source extensions, and
+/// directory-index files. Non-relative specifiers (`crate::…`, bare package
+/// names, `contracts.<id>`) have no file to resolve to and return `None`.
+fn resolve_relative_import(
+    from: &Path,
+    specifier: &str,
+    by_path: &std::collections::BTreeMap<PathBuf, usize>,
+) -> Option<PathBuf> {
+    if !specifier.starts_with('.') {
+        return None;
+    }
+    // Lexically normalize `./` and `../` (PathBuf::join keeps them, so a
+    // joined candidate would never equal a snapshot path).
+    let mut parts: Vec<String> = from
+        .parent()
+        .map(|parent| {
+            parent
+                .components()
+                .filter_map(|component| match component {
+                    std::path::Component::Normal(part) => {
+                        part.to_str().map(str::to_string)
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for component in specifier.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part.to_string()),
+        }
+    }
+    let base = PathBuf::from(parts.join("/"));
+    let mut candidates: Vec<PathBuf> = vec![base.clone()];
+    for ext in TRANSITIVE_IMPORT_EXTS {
+        candidates.push(PathBuf::from(format!("{}.{ext}", base.to_string_lossy())));
+        candidates.push(base.join(format!("index.{ext}")));
+        candidates.push(base.join(format!("mod.{ext}")));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| by_path.contains_key(candidate))
+}
+
+fn module_closure_hash(
+    idx: usize,
+    modules: &[ParsedModule],
+    by_path: &std::collections::BTreeMap<PathBuf, usize>,
+    memo: &mut Vec<Option<u64>>,
+    visiting: &mut Vec<bool>,
+) -> u64 {
+    if let Some(hash) = memo[idx] {
+        return hash;
+    }
+    if visiting[idx] {
+        return 0;
+    }
+    visiting[idx] = true;
+    let module = &modules[idx];
+    let mut parts: Vec<u64> = module
+        .exports
+        .iter()
+        .map(|export| export.normalized_sig_hash)
+        .collect();
+    let mut import_hashes: Vec<u64> = Vec::new();
+    for import in &module.raw_imports {
+        let Some(target) = resolve_relative_import(&module.path, &import.specifier, by_path)
+            .and_then(|path| by_path.get(&path).copied())
+        else {
+            continue;
+        };
+        // Fold only the imported symbols' signatures when they name exports
+        // of the target module; otherwise the whole target closure counts.
+        let target_module = &modules[target];
+        let named: Vec<u64> = import
+            .imported_symbols
+            .iter()
+            .filter_map(|symbol| {
+                target_module
+                    .exports
+                    .iter()
+                    .find(|export| &export.name == symbol)
+                    .map(|export| export.normalized_sig_hash)
+            })
+            .collect();
+        if named.is_empty() {
+            import_hashes.push(module_closure_hash(target, modules, by_path, memo, visiting));
+        } else {
+            import_hashes.extend(named);
+        }
+    }
+    import_hashes.sort_unstable();
+    parts.extend(import_hashes);
+    parts.sort_unstable();
+    let hash = fold_hash_u64(&parts);
+    visiting[idx] = false;
+    memo[idx] = Some(hash);
+    hash
+}
+
+/// Replace each export's `transitive_type_hash` with a real transitive fold:
+/// the export's own signature hash, its local declared-type seed from
+/// `parse_file`, and the signature closure of every module it (transitively)
+/// imports — so a breaking change in an imported contract symbol moves the
+/// dependent's hash. `parse_file` alone can only hash local declaration
+/// text; the closure needs the whole parsed module set, which exists only
+/// once `parse_with_grammars` has assembled it.
+fn resolve_transitive_type_hashes(modules: &mut [ParsedModule]) {
+    let by_path: std::collections::BTreeMap<PathBuf, usize> = modules
+        .iter()
+        .enumerate()
+        .map(|(idx, module)| (module.path.clone(), idx))
+        .collect();
+    let mut memo: Vec<Option<u64>> = vec![None; modules.len()];
+    let mut visiting: Vec<bool> = vec![false; modules.len()];
+    let closures: Vec<u64> = (0..modules.len())
+        .map(|idx| module_closure_hash(idx, modules, &by_path, &mut memo, &mut visiting))
+        .collect();
+    for (idx, module) in modules.iter_mut().enumerate() {
+        for export in &mut module.exports {
+            export.transitive_type_hash = fold_hash_u64(&[
+                export.normalized_sig_hash,
+                export.transitive_type_hash,
+                closures[idx],
+            ]);
+        }
     }
 }
 

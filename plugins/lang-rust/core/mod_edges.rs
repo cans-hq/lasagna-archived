@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId};
 
-use super::resolver::{layer_for_file, path_of_attr, WorkspaceIndex};
+use plugin_abi::idl::workspace_index::{layer_for_file, WorkspaceIndex};
+
+use super::resolver::path_of_attr;
 
 pub(crate) fn resolve_mod_edges(
     module: &ParsedModule,

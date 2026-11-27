@@ -2,6 +2,11 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::audit::QuarantineManifest;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::DomainManifest;
+/// BLAKE3 stamp of the last kernel-written repo map, written by
+/// `write_repo_map_atomic` next to the map itself. A working-tree repo map
+/// whose digest matches this stamp is kernel-produced; anything else is a
+/// hand edit and trips `REPO_MAP_TAMPER` (Exit 6) at L6.
+pub const REPO_MAP_STAMP_REL: &str = ".lasagna/cache/repo_map.blake3";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContainmentFault {
     #[allow(dead_code)]
@@ -46,6 +51,8 @@ pub trait WorktreePort: Send + Sync {
         paths: &[PathBuf],
         quarantine_dir: &Path,
         legacy_paths: &[PathBuf],
+        auto_purge_patterns: &[String],
+        hard_control_locks: &[String],
     ) -> Result<QuarantineManifest, ContainmentFault>;
     fn restore_from_quarantine(
         &self,
@@ -63,6 +70,19 @@ pub trait WorktreePort: Send + Sync {
     /// Read a file from the working tree (bounded); lets `flow/` compare the
     /// HEAD and on-disk versions of control files without touching `std::fs`.
     fn read_worktree_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault>;
+    /// BLAKE3 hex stamp of the last kernel-written repo map, if one exists.
+    /// Default: read `REPO_MAP_STAMP_REL` through `read_worktree_blob`;
+    /// a missing or unreadable stamp is `Ok(None)` (fail closed — the map
+    /// is then never exempt). Adapters with in-memory state override this.
+    fn repo_map_stamp(&self, root: &Path) -> Result<Option<String>, ContainmentFault> {
+        match self.read_worktree_blob(root, Path::new(REPO_MAP_STAMP_REL)) {
+            Ok(bytes) => Ok(String::from_utf8(bytes)
+                .ok()
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())),
+            Err(_) => Ok(None),
+        }
+    }
     fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault>;
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault>;
     fn sync_harnesses_batch(

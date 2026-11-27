@@ -7,6 +7,7 @@ use plugin_abi::idl::hooks::{CommandSpec, ExitCode, ReportSink};
 use crate::core::repo_map;
 use crate::core::contract_pin;
 use crate::core::preset_plan;
+use crate::core::contract_cmd;
 use crate::core::scaffold_plan;
 use crate::ports::ScaffoldIoPort;
 
@@ -26,10 +27,44 @@ fn run_init_flow(
     report_sink: Option<&dyn ReportSink>,
     port: &dyn ScaffoldIoPort,
 ) -> ExitCode {
-    let (mut report, writes) = match repo_map::build_init_report(args, snap) {
+    // Auto-sniff the repo root for build manifests (Cargo.toml /
+    // package.json / go.work / go.mod / pyproject.toml) through the IO
+    // port — a missing file simply means that ecosystem is absent.
+    // NOTE: `lasagna.yaml` is NOT synthesized here. The CLI `prepare()`
+    // step reads `lasagna.yaml` before this flow ever runs, so synthesis
+    // inside `init` is unreachable until the CLI gains a pre-config init
+    // path (Agent 2 scope); writing an unloadable guess would break init.
+    const SNIFF: [(&str, &str); 5] = [
+        ("Cargo.toml", "rust"),
+        ("package.json", "typescript"),
+        ("go.work", "go"),
+        ("go.mod", "go"),
+        ("pyproject.toml", "python"),
+    ];
+    let mut sniffed: Vec<String> = Vec::new();
+    for (file, lang) in SNIFF {
+        if port.read_text(&snap.repo_root.join(file)).is_ok() {
+            let label = format!("{file} ({lang})");
+            if !sniffed.contains(&label) {
+                sniffed.push(label);
+            }
+        }
+    }
+    let (mut report, mut writes) = match repo_map::build_init_report(args, snap, &sniffed) {
         Ok(pair) => pair,
         Err(err) => return plan_die(&err.message),
     };
+    // Sync the AGENTS.md fences from the snapshot when the file exists;
+    // a missing AGENTS.md is left alone (init does not invent one).
+    if let Ok(existing) = port.read_text(&snap.repo_root.join("AGENTS.md")) {
+        let synced = crate::core::init_support::inject_fence(&existing, &crate::core::init_support::render_init_fence_body(snap));
+        if synced != existing {
+            writes.push((PathBuf::from("AGENTS.md"), synced));
+            report
+                .commit_steps
+                .push("Synced AGENTS.md fences from the workspace snapshot".into());
+        }
+    }
     if let Ok(loc) = port.measure_repo_loc(&snap.repo_root) {
         repo_map::init_low_mass_report_fixup(&mut report, loc);
     }
@@ -126,7 +161,7 @@ fn run_contract_flow(args: &[String], snap: &WorkspaceSnapshot, port: &dyn Scaff
     match args.first().map(String::as_str) {
         Some("pin") => run_contract_pin(&args[1..], snap, port),
         Some("extract") => run_contract_extract(&args[1..], snap, port),
-        _ => commit_plan(scaffold_plan::plan_contract_cmd(args, snap), snap, port, "contract add"),
+        _ => commit_plan(contract_cmd::plan_contract_cmd(args, snap), snap, port, "contract add"),
     }
 }
 
@@ -148,6 +183,13 @@ fn run_contract_pin(args: &[String], snap: &WorkspaceSnapshot, port: &dyn Scaffo
         Ok(pair) => pair,
         Err(err) => return plan_die(&err.message),
     };
+    // `--reason` arrives forwarded from the CLI but the pin data model has
+    // no reason field; surface it in the 2PC commit log instead of silently
+    // dropping it.
+    let verb = match arg_value(args, "--reason") {
+        Some(reason) => format!("contract pin ({reason})"),
+        None => "contract pin".to_string(),
+    };
     let mut writes = match splice_pin_writes(snap, contract_id, &targets, &new_hash, port) {
         Ok(writes) => writes,
         Err(fault) => return plan_die(&fault),
@@ -156,13 +198,13 @@ fn run_contract_pin(args: &[String], snap: &WorkspaceSnapshot, port: &dyn Scaffo
         eprintln!("lasagna: {note}");
     }
     writes.push((PathBuf::from(scaffold_plan::REPO_MAP_REL), repo_map::render_repo_map(snap)));
-    commit_plan(Ok(writes), snap, port, "contract pin")
+    commit_plan(Ok(writes), snap, port, &verb)
 }
 
 fn run_contract_extract(args: &[String], snap: &WorkspaceSnapshot, port: &dyn ScaffoldIoPort) -> ExitCode {
     let mut plan_args = vec!["extract".to_string()];
     plan_args.extend_from_slice(args);
-    let writes = match scaffold_plan::plan_contract_cmd(&plan_args, snap) {
+    let writes = match contract_cmd::plan_contract_cmd(&plan_args, snap) {
         Ok(writes) => writes,
         Err(code) => return code,
     };
@@ -174,7 +216,7 @@ fn run_contract_extract(args: &[String], snap: &WorkspaceSnapshot, port: &dyn Sc
         Some(unit) => unit,
         None => return plan_die(&format!("contract extract source unit `{from_dom}` not found")),
     };
-    let abi = contract_pin::extracted_contract_abi(&out_id);
+    let abi = contract_pin::extracted_contract_abi(&out_id, &[]);
     let manifest_path = owner_state.root_dir.join("manifest.yaml");
     let text = match port.read_text(&manifest_path) {
         Ok(text) => text,

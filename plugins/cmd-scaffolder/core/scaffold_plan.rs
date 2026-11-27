@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use kernel_ir::idl::config::UnitDefaultConfig;
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::workspace::{
-    ContractMode, ControlFiles, DomainManifest, ReachabilitySpec, UnitId,
-    UnitKind, UnitState, WorkspaceSnapshot,
+    ContractMode, ControlFiles, DomainManifest, LayerKind, LayoutOverride, LayoutStyle,
+    ReachabilitySpec, TopologyLayout, UnitId, UnitKind, UnitState, WorkspaceSnapshot,
 };
 use plugin_abi::idl::hooks::{ExitCode, PluginErr};
 
@@ -22,13 +22,25 @@ const DEFAULT_LANGUAGE: &str = "rust";
 /// `.tmp`).
 pub const BANNED_ID_SUFFIXES: [&str; 4] = ["_old", "_copy", ".bak", ".tmp"];
 
-pub fn phase_rank(phase: &PhaseId) -> Option<u32> {
-    let raw = phase.0.as_str();
-    let digits = raw.strip_prefix('P')?;
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+/// Rank of a phase from the workspace lifecycle schema — the only rank
+/// authority when the schema knows the phase. Scaffolder flows run on the
+/// assembled snapshot, whose schema is still the placeholder (empty phases;
+/// `describe` runs later in check, never in pin/init), so a phase the
+/// schema does not know falls back to its `P<n>` spelling — the same
+/// ordering the pre-migration `phase_rank` produced.
+pub fn schema_rank(snapshot: &WorkspaceSnapshot, phase: &PhaseId) -> u32 {
+    if let Some(rank) = snapshot.lifecycle_schema.rank_of(phase) {
+        return rank;
+    }
+    phase_rank_of(phase).map(u32::from).unwrap_or(0)
+}
+
+fn phase_rank_of(phase: &PhaseId) -> Option<u8> {
+    let digits = phase.0.strip_prefix('P')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok()
+    digits.parse::<u8>().ok()
 }
 
 pub fn parse_kind(raw: &str) -> Option<UnitKind> {
@@ -97,6 +109,19 @@ pub fn plan_new_unit(
     id: &str,
     language: Option<&str>,
 ) -> Result<UnitState, PluginErr> {
+    plan_new_unit_with_layout(snapshot, kind_raw, id, language, None)
+}
+
+/// `plan_new_unit` with an explicit `--layout` override: the manifest
+/// `layout` and the snapshot `topology_mode` both follow the flag instead
+/// of the kind default.
+pub fn plan_new_unit_with_layout(
+    snapshot: &WorkspaceSnapshot,
+    kind_raw: &str,
+    id: &str,
+    language: Option<&str>,
+    layout: Option<LayoutStyle>,
+) -> Result<UnitState, PluginErr> {
     let kind = parse_kind(kind_raw).ok_or_else(|| PluginErr {
         code: "SCAFFOLD_USAGE".into(),
         message: format!("unknown unit kind `{kind_raw}` (domain|kernel|plugin|contract|app|frontend|platform|package|infra)"),
@@ -116,6 +141,9 @@ pub fn plan_new_unit(
         });
     }
     let defaults = kind_defaults(snapshot, kind)?;
+    let layout = layout
+        .map(LayoutOverride::Uniform)
+        .unwrap_or_else(|| defaults.layout.clone());
     let manifest = DomainManifest {
         id: kernel_ir::idl::workspace::DomainId(id.to_string()),
         kind: Some(kind),
@@ -124,7 +152,7 @@ pub fn plan_new_unit(
         implements: None,
         reachability: ReachabilitySpec { discovery: kernel_ir::idl::workspace::DiscoveryMode::Static, entrypoint: None },
         allowed_layers: Some(defaults.allowed_layers.clone()),
-        layout: Some(defaults.layout.clone()),
+        layout: Some(layout.clone()),
         phase: PhaseId("P0".into()),
         published_anchor: None,
         token_budget: None,
@@ -152,7 +180,7 @@ pub fn plan_new_unit(
         layers: BTreeMap::new(),
         root_files: Vec::new(),
         control_files,
-        topology_mode: super::manifest_text::topology_of(&defaults.layout),
+        topology_mode: topology_of(&layout),
     })
 }
 
@@ -181,7 +209,7 @@ pub fn flag_value(args: &[String], flag: &str) -> Result<Option<String>, PluginE
     }
 }
 
-fn lang_flag(args: &[String]) -> Result<Option<String>, PluginErr> {
+pub(crate) fn lang_flag(args: &[String]) -> Result<Option<String>, PluginErr> {
     flag_value(args, "--language").or_else(|_| flag_value(args, "--lang"))
 }
 
@@ -198,8 +226,8 @@ pub fn plan_scaffold(args: &[String], snapshot: &WorkspaceSnapshot) -> Result<Ve
     unit_writes(snapshot, &[unit])
 }
 
-/// `lasagna domain add <id> [--language <l>]`: atomic P0 domain skeleton
-/// (manifest.yaml, AGENT.md, REPO_MAP.md regen).
+/// `lasagna domain add <id> [--language <l>] [--layout <flat|dir>]`: atomic
+/// P0 domain skeleton (manifest.yaml, AGENT.md, REPO_MAP.md regen).
 pub fn plan_domain_add(args: &[String], snapshot: &WorkspaceSnapshot) -> Result<Vec<(PathBuf, String)>, ExitCode> {
     // `lasagna domain add <id>` carries an `add` verb; a bare
     // `lasagna scaffold domain <id>` reaches here without it.
@@ -215,15 +243,34 @@ pub fn plan_domain_add(args: &[String], snapshot: &WorkspaceSnapshot) -> Result<
         Ok(lang) => lang,
         Err(err) => return Err(usage_exit(&err.message)),
     };
-    let unit = plan_new_unit(snapshot, "domain", id, language.as_deref()).map_err(|err| usage_exit(&err.message))?;
+    let layout = match layout_flag(args) {
+        Ok(layout) => layout,
+        Err(code) => return Err(code),
+    };
+    let unit = plan_new_unit_with_layout(snapshot, "domain", id, language.as_deref(), layout)
+        .map_err(|err| usage_exit(&err.message))?;
     unit_writes(snapshot, &[unit])
+}
+
+/// `--layout <flat|dir>`: overrides the kind default layout for the planned
+/// unit (manifest `layout` + snapshot `topology_mode`).
+fn layout_flag(args: &[String]) -> Result<Option<LayoutStyle>, ExitCode> {
+    match flag_value(args, "--layout") {
+        Ok(None) => Ok(None),
+        Ok(Some(raw)) => match raw.as_str() {
+            "flat" => Ok(Some(LayoutStyle::Flat)),
+            "dir" => Ok(Some(LayoutStyle::Dir)),
+            other => Err(usage_exit(&format!("--layout must be flat|dir (got `{other}`)"))),
+        },
+        Err(err) => Err(usage_exit(&err.message)),
+    }
 }
 
 fn unit_writes(snapshot: &WorkspaceSnapshot, planned: &[UnitState]) -> Result<Vec<(PathBuf, String)>, ExitCode> {
     let mut writes = Vec::new();
     for unit in planned {
         let root = unit.root_dir.clone();
-        writes.push((root.join("manifest.yaml"), super::manifest_text::manifest_yaml_for(snapshot, unit).map_err(|err| usage_exit(&err.message))?));
+        writes.push((root.join("manifest.yaml"), manifest_yaml_for(snapshot, unit).map_err(|err| usage_exit(&err.message))?));
         if unit.control_files.is_some() {
             let agent = super::templates::render_domain_agent(&unit.manifest.id.0).map_err(|err| usage_exit(&err.message))?;
             writes.push((root.join("AGENT.md"), agent));
@@ -234,56 +281,64 @@ fn unit_writes(snapshot: &WorkspaceSnapshot, planned: &[UnitState]) -> Result<Ve
     Ok(writes)
 }
 
-/// `lasagna contract add <ids>... [--language <l>]`: batch-scaffold owned
-/// contract units (ARCH §4.1); `extract` plans the P1 contract + the owner
-/// re-pin (splice targets resolved by the flow via the IO port).
-pub fn plan_contract_cmd(args: &[String], snapshot: &WorkspaceSnapshot) -> Result<Vec<(PathBuf, String)>, ExitCode> {
-    let verb = args.first().map(String::as_str).unwrap_or_default();
-    match verb {
-        "add" => {
-            let ids = args[1..].iter().filter(|arg| !arg.starts_with("--")).cloned().collect::<Vec<_>>();
-            if ids.is_empty() {
-                return Err(usage_exit("contract add requires <ids>... (lasagna contract add billing-events)"));
-            }
-            let language = match lang_flag(args) {
-                Ok(lang) => lang,
-                Err(err) => return Err(usage_exit(&err.message)),
-            };
-            let mut writes = Vec::new();
-            for id in &ids {
-                let unit = plan_new_unit(snapshot, "contract", id, language.as_deref()).map_err(|err| usage_exit(&err.message))?;
-                writes.push((unit.root_dir.join("manifest.yaml"), super::manifest_text::manifest_yaml_for(snapshot, &unit).map_err(|err| usage_exit(&err.message))?));
-            }
-            Ok(writes)
-        }
-        "extract" => {
-            let (from, out) = (match flag_value(args, "--from") {
-                Ok(value) => value,
-                Err(err) => return Err(usage_exit(&err.message)),
-            }, match flag_value(args, "--out") {
-                Ok(value) => value,
-                Err(err) => return Err(usage_exit(&err.message)),
-            });
-            let (Some(from_dom), Some(out_id)) = (from, out) else {
-                return Err(usage_exit("contract extract requires --from <dom> --out <id> (ARCH §4.1)"));
-            };
-            let owner = UnitId(from_dom.clone());
-            if !snapshot.units.contains_key(&owner) {
-                return Err(usage_exit(&format!("contract extract source unit `{from_dom}` not found")));
-            }
-            let mut unit = plan_new_unit(snapshot, "contract", &out_id, None).map_err(|err| usage_exit(&err.message))?;
-            unit.manifest.phase = PhaseId("P1".into());
-            let mut writes = vec![(unit.root_dir.join("manifest.yaml"), super::manifest_text::manifest_yaml_for(snapshot, &unit).map_err(|err| usage_exit(&err.message))?)];
-            let augmented = augment_snapshot(snapshot, &[unit]);
-            writes.push((PathBuf::from(REPO_MAP_REL), super::repo_map::render_repo_map(&augmented)));
-            Ok(writes)
-        }
-        "pin" => Err(usage_exit("contract pin is dispatched by the flow (consumer pin splices)")),
-        other => Err(usage_exit(&format!("unknown contract subcommand `{other}` (add|extract|pin)"))),
-    }
-}
-
 pub fn usage_exit(message: &str) -> ExitCode {
     eprintln!("lasagna: {message}");
     ExitCode(1)
 }
+
+fn layout_yaml_text(layout: &LayoutOverride) -> String {
+    match layout {
+        LayoutOverride::Uniform(style) => style_str(style).to_string(),
+        LayoutOverride::PerLayer(map) => {
+            let inner = map
+                .iter()
+                .map(|(kind, style)| format!("{}: {}", layer_name(*kind), style_str(style)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{ {inner} }}")
+        }
+    }
+}
+
+fn style_str(style: &LayoutStyle) -> &'static str {
+    match style {
+        LayoutStyle::Flat => "flat",
+        LayoutStyle::Dir => "dir",
+    }
+}
+
+fn layer_name(kind: LayerKind) -> String {
+    format!("{kind:?}").to_lowercase()
+}
+
+pub fn topology_of(layout: &LayoutOverride) -> TopologyLayout {
+    match layout {
+        LayoutOverride::Uniform(LayoutStyle::Flat) => TopologyLayout::Flat,
+        LayoutOverride::Uniform(LayoutStyle::Dir) => TopologyLayout::Dir,
+        LayoutOverride::PerLayer(map) => TopologyLayout::Hybrid(map.clone()),
+    }
+}
+/// Canonical manifest.yaml text for a planned unit (strict-parseable, no
+/// anchors; the P0 skeleton carries metadata only per ARCH §9.1).
+pub fn manifest_yaml_for(_snapshot: &WorkspaceSnapshot, unit: &UnitState) -> Result<String, PluginErr> {
+    let manifest = &unit.manifest;
+    let allowed = manifest
+        .allowed_layers
+        .as_ref()
+        .map(|layers| layers.iter().map(|kind| layer_name(*kind)).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default();
+    let layout = manifest.layout.as_ref().map(|l| layout_yaml_text(l)).unwrap_or_else(|| "dir".into());
+    let mode = if manifest.contract_mode == ContractMode::Owned { "owned" } else { "consumer" };
+    let mut out = String::new();
+    out.push_str(&format!("id: {}\n", manifest.id.0));
+    out.push_str(&format!("kind: {}\n", manifest.kind.map(super::scaffold_plan::kind_str).unwrap_or("domain")));
+    out.push_str(&format!("language: {}\n", manifest.language));
+    out.push_str(&format!("contract_mode: {mode}\n"));
+    out.push_str("reachability:\n  discovery: static\n");
+    out.push_str(&format!("allowed_layers: [{allowed}]\n"));
+    out.push_str(&format!("layout: {layout}\n"));
+    out.push_str(&format!("phase: {}\n", manifest.phase.0));
+    out.push_str("owns: []\ndepends_on: []\nquarantined_fakes: {}\n");
+    Ok(out)
+}
+

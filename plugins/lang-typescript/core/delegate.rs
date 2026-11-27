@@ -2,11 +2,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::module_ir::{LineColSpan, ParsedModule};
-use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
+use kernel_ir::idl::module_ir::ParsedModule;
+use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
+use plugin_abi::idl::workspace_index::semantic_diag;
 
 use crate::core::resolver::module_path_of;
 
@@ -18,10 +18,6 @@ fn base_env() -> BTreeMap<String, String> {
 
 pub(super) fn is_ts(unit: &UnitState) -> bool {
     unit.manifest.language == "typescript"
-}
-
-pub(super) fn phase_rank(id: &PhaseId) -> u32 {
-    u32::from(id.rank_or_zero())
 }
 
 pub fn tsc_spec(unit: &UnitState) -> Option<CompilerSpec> {
@@ -95,51 +91,6 @@ pub(super) fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
 
-pub(super) fn semantic_diag(
-    rule_id: &str,
-    severity: Severity,
-    unit: &UnitState,
-    phase: &PhaseId,
-    file: &PathBuf,
-    span: Option<LineColSpan>,
-    message: String,
-    hint: &str,
-) -> Diagnostic {
-    Diagnostic {
-        rule_id: rule_id.to_string(),
-        severity,
-        domain: Some(unit.manifest.id.clone()),
-        file: file.clone(),
-        span,
-        message,
-        agent_fix_hint: hint.to_string(),
-        exit_code: EXIT_LANG,
-        pipeline_layer: PipelineLayer::L4,
-        unit: Some(unit.manifest.id.0.clone()),
-        phase: Some(phase.clone()),
-        symbol: None,
-        snippet: None,
-        actions: Vec::new(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn semantic_diag_exit(
-    rule_id: &str,
-    severity: Severity,
-    exit: u8,
-    unit: &UnitState,
-    phase: &PhaseId,
-    file: &PathBuf,
-    span: Option<LineColSpan>,
-    message: String,
-    hint: &str,
-) -> Diagnostic {
-    let mut diag = semantic_diag(rule_id, severity, unit, phase, file, span, message, hint);
-    diag.exit_code = exit;
-    diag
-}
-
 fn port_boundary_severity(rank: u32) -> Severity {
     if rank >= 3 {
         Severity::Error
@@ -164,7 +115,7 @@ fn adapters_relative(spec: &str) -> bool {
 pub fn eval_typescript_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let phase = &input.target_phase;
-    let rank = phase_rank(phase);
+    let rank = input.lifecycle_schema.rank_of(phase).unwrap_or(0);
     let mut diags: Vec<Diagnostic> = Vec::new();
 
     for module in input.modules {
@@ -180,6 +131,7 @@ pub fn eval_typescript_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnosti
                     diags.push(semantic_diag(
                         "lang-typescript/port-boundary-bypass",
                         port_boundary_severity(rank),
+                        EXIT_LANG,
                         unit,
                         phase,
                         &module.path,
@@ -198,6 +150,7 @@ pub fn eval_typescript_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnosti
                 diags.push(semantic_diag(
                     "lang-typescript/require-behavioral-contract-pass",
                     Severity::Warning,
+                    EXIT_LANG,
                     unit,
                     phase,
                     &unit.root_dir.join("manifest.yaml"),

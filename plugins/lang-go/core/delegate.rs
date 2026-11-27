@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::module_ir::{LineColSpan, ParsedModule};
-use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
+use kernel_ir::idl::module_ir::ParsedModule;
+use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
+use plugin_abi::idl::workspace_index::semantic_diag;
 
 use crate::core::gomod_parse::{import_paths_of, require_entries};
 
@@ -18,10 +19,6 @@ fn base_env() -> BTreeMap<String, String> {
 
 fn is_go(unit: &UnitState) -> bool {
     unit.manifest.language == "go"
-}
-
-fn phase_rank(id: &PhaseId) -> u32 {
-    u32::from(id.rank_or_zero())
 }
 
 pub fn go_vet_spec(unit: &UnitState) -> Option<CompilerSpec> {
@@ -91,51 +88,6 @@ fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
 
-fn semantic_diag(
-    rule_id: &str,
-    severity: Severity,
-    unit: &UnitState,
-    phase: &PhaseId,
-    file: &PathBuf,
-    span: Option<LineColSpan>,
-    message: String,
-    hint: &str,
-) -> Diagnostic {
-    Diagnostic {
-        rule_id: rule_id.to_string(),
-        severity,
-        domain: Some(unit.manifest.id.clone()),
-        file: file.clone(),
-        span,
-        message,
-        agent_fix_hint: hint.to_string(),
-        exit_code: EXIT_LANG,
-        pipeline_layer: PipelineLayer::L4,
-        unit: Some(unit.manifest.id.0.clone()),
-        phase: Some(phase.clone()),
-        symbol: None,
-        snippet: None,
-        actions: Vec::new(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn semantic_diag_exit(
-    rule_id: &str,
-    severity: Severity,
-    exit: u8,
-    unit: &UnitState,
-    phase: &PhaseId,
-    file: &PathBuf,
-    span: Option<LineColSpan>,
-    message: String,
-    hint: &str,
-) -> Diagnostic {
-    let mut diag = semantic_diag(rule_id, severity, unit, phase, file, span, message, hint);
-    diag.exit_code = exit;
-    diag
-}
-
 fn unused_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
@@ -178,7 +130,7 @@ fn unused_dependency_gate(
             if used.contains(path) {
                 continue;
             }
-            diags.push(semantic_diag_exit(
+            diags.push(semantic_diag(
                 "rule-dag-purity/zero-unused-deps",
                 Severity::Error,
                 3,
@@ -210,7 +162,7 @@ fn unpinned_dependency_gate(
         }
         for req in require_entries(text) {
             if req.version == "master" || req.version == "main" || req.version == "latest" {
-                diags.push(semantic_diag_exit(
+                diags.push(semantic_diag(
                     "rule-dag-purity/require-pinned-dependencies",
                     Severity::Error,
                     1,
@@ -222,7 +174,7 @@ fn unpinned_dependency_gate(
                     "require the immutable tag / pseudo-version instead of a branch",
                 ));
             } else if req.version.is_empty() {
-                diags.push(semantic_diag_exit(
+                diags.push(semantic_diag(
                     "rule-dag-purity/require-pinned-dependencies",
                     Severity::Error,
                     1,
@@ -239,92 +191,26 @@ fn unpinned_dependency_gate(
     diags
 }
 
-const RUNTIME_BUILD_TAGS: &[&str] = &[
-    "aix", "android", "darwin", "dragonfly", "freebsd", "illumos", "ios", "js", "linux",
-    "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "unix", "386", "amd64",
-    "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64", "ppc64le",
-    "riscv64", "s390x", "wasm", "cgo", "ignore", "race", "msan", "asan", "netgo", "purego",
-];
-
-fn build_tag_comment(comment: &str) -> Option<(bool, Vec<String>)> {
-    let trimmed = comment.trim_start();
-    let (modern, body) = if let Some(rest) = trimmed.strip_prefix("//go:build") {
-        (true, rest)
-    } else {
-        let rest = trimmed.strip_prefix("//")?.trim_start();
-        (false, rest.strip_prefix("+build")?)
-    };
-    let tags = body
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-'))
-        .filter(|tag| {
-            !tag.is_empty()
-                && !tag.starts_with('.')
-                && !tag.starts_with('-')
-                && !tag.chars().next().is_some_and(|c| c.is_ascii_digit())
-                && !tag.starts_with("go1.")
-                && !RUNTIME_BUILD_TAGS.contains(&tag)
-        })
-        .map(str::to_string)
-        .collect();
-    Some((modern, tags))
-}
-
+// Go has no feature-flag declaration site: a `//go:build` / `// +build`
+// line is a build constraint, not a declared flag, so there is nothing
+// to go stale. The previous heuristic treated a tag seen only in a
+// legacy `// +build` line as "declared but never used", which fired
+// STALE_FEATURE_FLAG on every file that had not yet migrated its build
+// lines to `//go:build` syntax. Removed rather than repaired: staleness
+// needs a declaration site, and build tags do not have one.
 fn stale_feature_flag_gate(
-    input: &SemanticEvalInput<'_>,
-    unit: &UnitState,
-    phase: &PhaseId,
-    rank: u32,
+    _input: &SemanticEvalInput<'_>,
+    _unit: &UnitState,
+    _phase: &PhaseId,
+    _rank: u32,
 ) -> Vec<Diagnostic> {
-    if rank < 4 {
-        return Vec::new();
-    }
-    let mut declared: BTreeSet<String> = BTreeSet::new();
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    for module in input.modules {
-        if !module_in_unit(module, unit) {
-            continue;
-        }
-        for hit in module.captures.get("purity").into_iter().flatten() {
-            let comment: &str = match hit.metadata.get("purity_build") {
-                Some(text) => text.as_str(),
-                None => match hit.payload.as_deref() {
-                    Some(text) => text,
-                    None => continue,
-                },
-            };
-            let Some((modern, tags)) = build_tag_comment(comment) else {
-                continue;
-            };
-            for tag in tags {
-                if modern {
-                    used.insert(tag.clone());
-                }
-                declared.insert(tag);
-            }
-        }
-    }
-    declared
-        .difference(&used)
-        .map(|tag| {
-            semantic_diag_exit(
-                "rule-dag-purity/no-stale-feature-flags",
-                Severity::Error,
-                3,
-                unit,
-                phase,
-                &unit.root_dir.join("go.mod"),
-                None,
-                format!("STALE_FEATURE_FLAG: `{tag}` is declared but never referenced by a `//go:build` constraint"),
-                "port the `// +build` line to `//go:build` or delete the stale flag",
-            )
-        })
-        .collect()
+    Vec::new()
 }
 
 pub fn eval_go_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let phase = &input.target_phase;
-    let rank = phase_rank(phase);
+    let rank = input.lifecycle_schema.rank_of(phase).unwrap_or(0);
     let mut diags: Vec<Diagnostic> = Vec::new();
 
     for module in input.modules {
@@ -342,6 +228,7 @@ pub fn eval_go_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
                     diags.push(semantic_diag(
                         "lang-go/port-boundary-bypass",
                         Severity::Warning,
+                        EXIT_LANG,
                         unit,
                         phase,
                         &module.path,
@@ -360,6 +247,7 @@ pub fn eval_go_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
                 diags.push(semantic_diag(
                     "lang-go/require-behavioral-contract-pass",
                     Severity::Warning,
+                    EXIT_LANG,
                     unit,
                     phase,
                     &unit.root_dir.join("manifest.yaml"),

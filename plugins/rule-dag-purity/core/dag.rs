@@ -289,16 +289,82 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                     &std::path::PathBuf::from(format!("{}/tests", unit.root)),
                     None,
                 ));
+                continue;
+            }
+            // Files alone prove nothing: the suite must contain real test
+            // cases (test AST captures) that actually import the contract.
+            // (No test-run/coverage results reach this evaluator through
+            // cfg, so case presence + contract import is the evidence
+            // available at this layer.) If the batch carries no test
+            // modules for the unit at all, absence cannot be proven here
+            // and the file-count check above stands alone.
+            let tests_prefix = format!("{}/tests/", unit.root.replace('\\', "/"));
+            let leaf = unit.id.replace('-', "_");
+            let test_modules: Vec<&ParsedModule> = batch
+                .iter()
+                .filter(|m| {
+                    m.path
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .starts_with(&tests_prefix)
+                })
+                .collect();
+            if test_modules.is_empty() {
+                continue;
+            }
+            let has_test_cases = test_modules
+                .iter()
+                .any(|m| m.captures.get("tests").is_some_and(|hits| !hits.is_empty()));
+            let imports_contract = test_modules.iter().any(|m| {
+                m.raw_imports
+                    .iter()
+                    .any(|imp| imp.specifier.contains(&leaf))
+            });
+            if !has_test_cases {
+                diags.push(raw_emit(
+                    &def.kebab,
+                    "BEHAVIORAL_CONTRACT_FAILED",
+                    def.exit,
+                    format!("contract unit `{}` has {tests_files} test file(s) in tests/ but no test cases", unit.id),
+                    "add real test cases (#[test] / it / Test*) to the suite; files without cases do not cover the contract",
+                    kernel_ir::idl::telemetry::Severity::Error,
+                    &std::path::PathBuf::from(format!("{}/tests", unit.root)),
+                    None,
+                ));
+            } else if !imports_contract {
+                diags.push(raw_emit(
+                    &def.kebab,
+                    "BEHAVIORAL_CONTRACT_FAILED",
+                    def.exit,
+                    format!("contract unit `{}` has test cases but none import the contract (`{leaf}`)", unit.id),
+                    "exercise the contract's own types through the suite; tests that never touch the contract do not cover it",
+                    kernel_ir::idl::telemetry::Severity::Error,
+                    &std::path::PathBuf::from(format!("{}/tests", unit.root)),
+                    None,
+                ));
             }
         }
     }
     if let Some(def) = super::context::find_def("rule-dag-purity/zero-dead-exports") {
-        let mut imported: BTreeSet<String> = BTreeSet::new();
-        for m in batch {
-            for imp in &m.raw_imports {
-                for sym in &imp.imported_symbols {
-                    imported.insert(sym.clone());
-                }
+        // Imported symbols scoped by resolved ImportEdge destination file:
+        // a symbol only counts as used for the file the importing module
+        // actually has an edge to. A global bare-name set let a live export
+        // in one file (e.g. `new`) mask a dead same-named export elsewhere.
+        // (One attribution gap remains: a module importing from several
+        // files attributes all its imported symbols to each destination,
+        // since RawImport carries no resolved destination; the set is still
+        // per-file, never global.)
+        let edges = import_edges_from_cfg(cfg);
+        let by_path: BTreeMap<&Path, &ParsedModule> =
+            batch.iter().map(|m| (m.path.as_path(), m)).collect();
+        let mut imported_by_file: BTreeMap<std::path::PathBuf, BTreeSet<String>> = BTreeMap::new();
+        for edge in &edges {
+            let Some(src) = by_path.get(edge.src_file.as_path()) else {
+                continue;
+            };
+            let entry = imported_by_file.entry(edge.dst_file.clone()).or_default();
+            for imp in &src.raw_imports {
+                entry.extend(imp.imported_symbols.iter().cloned());
             }
         }
         for m in batch {
@@ -311,12 +377,18 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 continue;
             }
             for exp in &m.exports {
-                if !imported.contains(&exp.name) && exp.kind != kernel_ir::idl::module_ir::SymbolKind::Interface {
+                let used_here = imported_by_file
+                    .get(&m.path)
+                    .is_some_and(|syms| syms.contains(&exp.name));
+                if !used_here && exp.kind != kernel_ir::idl::module_ir::SymbolKind::Interface {
                     diags.push(raw_emit(
                         &def.kebab,
                         "DEAD_EXPORT",
                         def.exit,
-                        format!("export `{}` is never imported by any module in the batch", exp.name),
+                        format!(
+                            "export `{}` is never imported by any module in the batch",
+                            exp.name
+                        ),
                         "remove the export or wire a consumer",
                         kernel_ir::idl::telemetry::Severity::Warning,
                         &m.path,
@@ -622,12 +694,20 @@ pub fn compute_contract_diff(
     let live_map: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> =
         live.into_iter().collect();
     let mut diffs = Vec::new();
-    let old_hash_bytes = blake3_of(blobs.iter().flat_map(|(_, b)| b.iter().copied()));
+    // Semantic compare, P3 shape: the ABI hash and the per-file diff run
+    // over whitespace/comment-normalized bytes, so a whitespace- or
+    // comment-only edit in a P4 contract does not fire
+    // BREAKING_CONTRACT_DRIFT. A full AST-symbol compare against
+    // `ExportedSymbol.normalized_sig_hash` / `transitive_type_hash` stays
+    // P4: this function receives only raw git blobs, no ParsedModule
+    // inputs, and this crate carries no tree-sitter dependency to parse
+    // them with (docs/workorder/4wave.workorder.md §1.3 defers it).
+    let old_hash_bytes = blake3_of(blobs.iter().flat_map(|(_, b)| normalize_contract_bytes(b)));
     let new_hash_bytes = blake3_of(
         live_files
             .iter()
             .filter_map(|p| live_map.get(p))
-            .flat_map(|b| b.iter().copied()),
+            .flat_map(|b| normalize_contract_bytes(b)),
     );
     report.old_abi_hash = hex_encode(&old_hash_bytes);
     report.new_abi_hash = hex_encode(&new_hash_bytes);
@@ -667,8 +747,13 @@ pub fn compute_contract_diff(
     for (path, blob) in &blobs {
         let live = live_map.get(path);
         match live {
-            Some(current) if current != blob => diffs.push(diff_entry(path, blob, current)),
-            Some(_) => {}
+            Some(current) => {
+                let old_norm = normalize_contract_bytes(blob);
+                let new_norm = normalize_contract_bytes(current);
+                if old_norm != new_norm {
+                    diffs.push(diff_entry(path, &old_norm, &new_norm));
+                }
+            }
             None => diffs.push(removed_entry(path, blob)),
         }
     }
@@ -756,7 +841,7 @@ fn diff_entry(path: &std::path::Path, old: &[u8], new: &[u8]) -> kernel_ir::idl:
             if new_len > old_len { new_len - old_len } else { old_len - new_len }
         }),
         diff_lines,
-        note: "semantic AST diff (byte-level evidence at P3)".into(),
+        note: "whitespace/comment-normalized compare (full AST symbol diff stays P4)".into(),
     }
 }
 fn removed_entry(path: &std::path::Path, old: &[u8]) -> kernel_ir::idl::reports::ContractDiffEntry {
@@ -787,5 +872,113 @@ fn blake3_of(bytes: impl Iterator<Item = u8>) -> [u8; 32] {
     let digest = blake3::hash(&collected);
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_bytes());
+    out
+}
+
+/// Whitespace/comment-normalized view of a contract source blob: `//` line
+/// comments and `/* */` block comments (nesting-aware, Rust-style) are
+/// stripped, string/char/template literals are copied verbatim, and every
+/// other whitespace run collapses to a single space. Whitespace-only and
+/// comment-only edits therefore normalize to identical bytes. `#` comments
+/// are deliberately NOT stripped: in Rust `#` starts attributes (`#[...]`).
+fn normalize_contract_bytes(bytes: &[u8]) -> Vec<u8> {
+    #[derive(PartialEq)]
+    enum State {
+        Normal,
+        LineComment,
+        BlockComment,
+        Str,
+        Char,
+        Template,
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut state = State::Normal;
+    let mut block_depth = 0usize;
+    let mut i = 0usize;
+    let mut pending_space = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match state {
+            State::LineComment => {
+                if b == b'\n' {
+                    state = State::Normal;
+                    pending_space = true;
+                }
+                i += 1;
+            }
+            State::BlockComment => {
+                if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    block_depth += 1;
+                    i += 2;
+                } else if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    block_depth -= 1;
+                    i += 2;
+                    if block_depth == 0 {
+                        state = State::Normal;
+                        pending_space = true;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            State::Str | State::Char | State::Template => {
+                if state == State::Str && b == b'\\' && i + 1 < bytes.len() {
+                    out.push(b);
+                    out.push(bytes[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                if state == State::Char && b == b'\\' && i + 1 < bytes.len() {
+                    out.push(b);
+                    out.push(bytes[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                out.push(b);
+                i += 1;
+                let close = match state {
+                    State::Str => b == b'"',
+                    State::Char => b == b'\'',
+                    State::Template => b == b'`',
+                    _ => false,
+                };
+                if close {
+                    state = State::Normal;
+                }
+            }
+            State::Normal => {
+                if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                    state = State::LineComment;
+                    i += 2;
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    state = State::BlockComment;
+                    block_depth = 1;
+                    i += 2;
+                } else if b == b'"' {
+                    state = State::Str;
+                    out.push(b);
+                    i += 1;
+                } else if b == b'\'' {
+                    state = State::Char;
+                    out.push(b);
+                    i += 1;
+                } else if b == b'`' {
+                    state = State::Template;
+                    out.push(b);
+                    i += 1;
+                } else if b.is_ascii_whitespace() {
+                    pending_space = true;
+                    i += 1;
+                } else {
+                    if pending_space && !out.is_empty() {
+                        out.push(b' ');
+                    }
+                    pending_space = false;
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+    }
     out
 }

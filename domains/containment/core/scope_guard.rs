@@ -1,23 +1,43 @@
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: scope guard helpers; split by guard family at P4, until: P4, approved_by: p3-boot-slice)
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use globset::GlobBuilder;
 use kernel_ir::idl::lifecycle::{ApprovalEscalationTrigger, PhaseId, PhaseSpec, WriteAccess};
+use kernel_ir::idl::module_ir::hex_encode;
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, PipelineLayer, Severity, UnitScopeSpec};
-use kernel_ir::idl::workspace::{DomainId, UnitKind, UnitState};
+use kernel_ir::idl::workspace::{ContractId, ContractState, DomainId, UnitKind, UnitState};
 
-const MACRO_UNIT_ROOTS: [&str; 9] = [
-    "contracts", "apps", "domains", "plugins", "crates", "packages", "platform", "infra", "frontend",
-];
+/// Repo-map locations whose only legal mutation is the kernel's own
+/// `write_repo_map_atomic` write, recognized by the BLAKE3 stamp at
+/// `.lasagna/cache/repo_map.blake3` (see `repo_map_digest_matches`). The two
+/// entries are the two values of `kernel_ir::repo_map_rel_for_branch`.
+pub const REPO_MAP_PATHS: [&str; 2] = ["REPO_MAP.md", ".lasagna/cache/REPO_MAP.md"];
 
+/// Kernel-produced repo-map digest check: the working-tree bytes of a repo
+/// map match the stamp only when the map was written by the kernel in the
+/// active execution; any hand edit changes the digest and fails closed.
+pub fn repo_map_digest_matches(work_bytes: &[u8], stamp_hex: &str) -> bool {
+    let digest = blake3::hash(work_bytes);
+    hex_encode(digest.as_bytes()) == stamp_hex.trim()
+}
 
-const KERNEL_SYNC_EXEMPT: &str = "REPO_MAP.md";
+const KERNEL_SYNC_EXEMPT: &str = "AGENTS.md";
 /// Kernel-synced control files whose only legal mutation is the fenced
 /// harness write (L0 `fence_update_only` tolerates exactly that shape and
 /// hard-fails anything else). L6 must not re-deny their unowned dirty state.
-fn is_kernel_sync_exempt(rel_path: &Path) -> bool {
-    rel_path == Path::new(KERNEL_SYNC_EXEMPT) || rel_path == Path::new("AGENTS.md")
+/// A repo map is exempt only when its path is in `exempt_repo_maps` — the
+/// flow layer admits a path there iff its working-tree BLAKE3 digest matches
+/// the `.lasagna/cache/repo_map.blake3` stamp; a hand-edited map is never
+/// exempt and trips `REPO_MAP_TAMPER` (Exit 6) instead.
+fn is_kernel_sync_exempt(rel_path: &Path, exempt_repo_maps: &[PathBuf]) -> bool {
+    rel_path == Path::new(KERNEL_SYNC_EXEMPT)
+        || exempt_repo_maps.iter().any(|exempt| rel_path == exempt)
+}
+
+fn is_repo_map_path(rel_path: &Path) -> bool {
+    REPO_MAP_PATHS.iter().any(|candidate| rel_path == Path::new(candidate))
 }
 
 const ALLOWED_TEMPLATE_VARS: [&str; 6] =
@@ -31,6 +51,12 @@ pub struct ScopeEvalResult {
 
 
 pub fn normalize_lexical(path: &Path) -> PathBuf {
+    // Windows separators normalize to `/` first so a `C:\repo\...` or
+    // `domains\foo\...` path compares equal to its `/` form on every host.
+    // A `\` inside a Unix filename is not a separator there, but repo paths
+    // never contain one; the kernel always emits `/`-separated rel paths.
+    let slashy = path.to_string_lossy().replace('\\', "/");
+    let path = Path::new(&slashy);
     let mut normalized = PathBuf::new();
     let is_absolute = path.is_absolute();
     for component in path.components() {
@@ -96,7 +122,7 @@ fn contains_glob_meta(pattern: &str) -> bool {
     pattern.contains('*') || pattern.contains('?') || pattern.contains('[') || pattern.contains('{')
 }
 
-fn matches_hard_lock(rel_path: &Path, lock: &str) -> bool {
+pub(crate) fn matches_hard_lock(rel_path: &Path, lock: &str) -> bool {
     let lock = lock.trim();
     if let Some(prefix) = lock.strip_suffix("/**") {
         let prefix = normalize_lexical(Path::new(prefix));
@@ -113,7 +139,30 @@ fn matches_hard_lock(rel_path: &Path, lock: &str) -> bool {
 }
 
 
-fn resolve_rule_alternatives(target: &str, unit_root: Option<&Path>) -> Vec<String> {
+/// Top-level repo segments that own units, derived from the snapshot's unit
+/// roots (e.g. `domains`, `contracts`, `apps`). A write-rule target starting
+/// with one of these is repo-rooted; anything else is unit-relative. The
+/// list comes from live unit metadata — never a hardcoded macro-root table.
+pub(crate) fn macro_roots_for_units(units: &[UnitScopeSpec]) -> Vec<String> {
+    let mut roots: Vec<String> = units
+        .iter()
+        .filter_map(|unit| {
+            normalize_lexical(&unit.root_dir)
+                .components()
+                .next()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        })
+        .collect();
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn resolve_rule_alternatives(
+    target: &str,
+    unit_root: Option<&Path>,
+    macro_roots: &[String],
+) -> Vec<String> {
     target
         .split('|')
         .filter_map(|alternative| {
@@ -143,7 +192,7 @@ fn resolve_rule_alternatives(target: &str, unit_root: Option<&Path>) -> Vec<Stri
                 || pattern.starts_with("**")
                 || pattern.starts_with(".git")
                 || pattern.starts_with(".lasagna")
-                || MACRO_UNIT_ROOTS.iter().any(|root| {
+                || macro_roots.iter().any(|root| {
                     pattern == *root || pattern.starts_with(&format!("{root}/"))
                 });
             let resolved = if rooted {
@@ -161,9 +210,13 @@ fn resolve_rule_alternatives(target: &str, unit_root: Option<&Path>) -> Vec<Stri
         .collect()
 }
 
-fn unit_write_access(unit: &UnitScopeSpec, rel_path: &Path) -> Option<WriteAccess> {
+fn unit_write_access(
+    unit: &UnitScopeSpec,
+    rel_path: &Path,
+    macro_roots: &[String],
+) -> Option<WriteAccess> {
     for rule in &unit.phase.write_rules {
-        let matches = resolve_rule_alternatives(&rule.target, Some(&unit.root_dir))
+        let matches = resolve_rule_alternatives(&rule.target, Some(&unit.root_dir), macro_roots)
             .iter()
             .any(|pattern| matches_glob_pattern(pattern, rel_path));
         if matches {
@@ -173,9 +226,13 @@ fn unit_write_access(unit: &UnitScopeSpec, rel_path: &Path) -> Option<WriteAcces
     None
 }
 
-fn phase_write_access(phase: &PhaseSpec, rel_path: &Path) -> Option<WriteAccess> {
+fn phase_write_access(
+    phase: &PhaseSpec,
+    rel_path: &Path,
+    macro_roots: &[String],
+) -> Option<WriteAccess> {
     for rule in &phase.write_rules {
-        let matches = resolve_rule_alternatives(&rule.target, None)
+        let matches = resolve_rule_alternatives(&rule.target, None, macro_roots)
             .iter()
             .any(|pattern| matches_glob_pattern(pattern, rel_path));
         if matches {
@@ -187,6 +244,15 @@ fn phase_write_access(phase: &PhaseSpec, rel_path: &Path) -> Option<WriteAccess>
 
 
 pub(crate) fn scope_allowed_roots(scope: &ExecutionScope, units: &[UnitScopeSpec]) -> Vec<PathBuf> {
+    let macro_roots = macro_roots_for_units(units);
+    scope_allowed_roots_with_roots(scope, units, &macro_roots)
+}
+
+fn scope_allowed_roots_with_roots(
+    scope: &ExecutionScope,
+    units: &[UnitScopeSpec],
+    macro_roots: &[String],
+) -> Vec<PathBuf> {
     let target = match scope {
         ExecutionScope::Global => return Vec::new(),
         ExecutionScope::Wave { target } => {
@@ -209,37 +275,26 @@ pub(crate) fn scope_allowed_roots(scope: &ExecutionScope, units: &[UnitScopeSpec
             .map(|unit| normalize_lexical(&unit.root_dir))
             .collect();
         for unit in scoped {
-            roots.extend(writable_rule_roots(unit));
+            roots.extend(writable_rule_roots(unit, macro_roots));
         }
         return roots;
     }
     // No static category table: derive the candidate roots from the actual
     // workspace topology (the top segments of the mapped unit roots), so a
     // scope naming an unmapped unit still resolves against real roots.
-    let mut top_segments: Vec<String> = units
+    macro_roots
         .iter()
-        .filter_map(|unit| {
-            normalize_lexical(&unit.root_dir)
-                .components()
-                .next()
-                .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        })
-        .collect();
-    top_segments.sort();
-    top_segments.dedup();
-    top_segments
-        .into_iter()
         .map(|segment| PathBuf::from(segment).join(target))
         .collect()
 }
 
-fn writable_rule_roots(unit: &UnitScopeSpec) -> Vec<PathBuf> {
+fn writable_rule_roots(unit: &UnitScopeSpec, macro_roots: &[String]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for rule in &unit.phase.write_rules {
         if !matches!(rule.access, WriteAccess::Writable | WriteAccess::AdditiveContractOnly) {
             continue;
         }
-        for pattern in resolve_rule_alternatives(&rule.target, Some(&unit.root_dir)) {
+        for pattern in resolve_rule_alternatives(&rule.target, Some(&unit.root_dir), macro_roots) {
             let root = pattern
                 .trim_end_matches("/**")
                 .trim_end_matches("/*")
@@ -256,11 +311,15 @@ fn writable_rule_roots(unit: &UnitScopeSpec) -> Vec<PathBuf> {
     roots
 }
 
-pub(crate) fn out_of_scope(rel_path: &Path, allowed_roots: &[PathBuf]) -> bool {
+pub(crate) fn out_of_scope(
+    rel_path: &Path,
+    allowed_roots: &[PathBuf],
+    exempt_repo_maps: &[PathBuf],
+) -> bool {
     if allowed_roots.is_empty() {
         return false;
     }
-    if is_kernel_sync_exempt(rel_path) {
+    if is_kernel_sync_exempt(rel_path, exempt_repo_maps) {
         return false;
     }
     !allowed_roots.iter().any(|root| path_starts_with_os(rel_path, root))
@@ -372,21 +431,27 @@ pub fn evaluate_scope_and_write_rules(
     scope: &ExecutionScope,
     phase: &PhaseSpec,
     legacy_paths: &[PathBuf],
+    exempt_repo_maps: &[PathBuf],
 ) -> ScopeEvalResult {
     let mut result = ScopeEvalResult::default();
     let allowed_roots = scope_allowed_roots(scope, &[]);
     let phase_id = phase.id.clone();
     for path in dirty {
         let rel_path = normalize_lexical(path);
+        if is_repo_map_path(&rel_path) && !is_kernel_sync_exempt(&rel_path, exempt_repo_maps) {
+            result.diagnostics.push(repo_map_tamper_diagnostic(&rel_path, None));
+            result.violating_paths.push(rel_path.clone());
+            continue;
+        }
         if is_newly_added(&rel_path, added) && is_legacy_expansion(&rel_path, legacy_paths) {
             result.diagnostics.push(legacy_diagnostic(&rel_path, None));
             result.violating_paths.push(rel_path.clone());
         }
-        if out_of_scope(&rel_path, &allowed_roots) {
+        if out_of_scope(&rel_path, &allowed_roots, exempt_repo_maps) {
             result.diagnostics.push(scope_diagnostic(&rel_path, scope, None));
             result.violating_paths.push(rel_path.clone());
         }
-        match phase_write_access(phase, &rel_path) {
+        match phase_write_access(phase, &rel_path, &[]) {
             Some(WriteAccess::Writable | WriteAccess::AdditiveContractOnly) => {}
             Some(access) => {
                 result.diagnostics.push(boundary_diagnostic(
@@ -417,24 +482,31 @@ pub fn evaluate_scope_and_write_rules_units(
     scope: &ExecutionScope,
     units: &[UnitScopeSpec],
     legacy_paths: &[PathBuf],
+    exempt_repo_maps: &[PathBuf],
 ) -> ScopeEvalResult {
     let mut result = ScopeEvalResult::default();
+    let macro_roots = macro_roots_for_units(units);
     let allowed_roots = scope_allowed_roots(scope, units);
     for path in dirty {
         let rel_path = normalize_lexical(path);
         let owning_unit = units
             .iter()
             .find(|unit| path_starts_with_os(&rel_path, &normalize_lexical(&unit.root_dir)));
+        if is_repo_map_path(&rel_path) && !is_kernel_sync_exempt(&rel_path, exempt_repo_maps) {
+            result.diagnostics.push(repo_map_tamper_diagnostic(&rel_path, owning_unit));
+            result.violating_paths.push(rel_path.clone());
+            continue;
+        }
         if is_newly_added(&rel_path, added) && is_legacy_expansion(&rel_path, legacy_paths) {
             result.diagnostics.push(legacy_diagnostic(&rel_path, owning_unit));
             result.violating_paths.push(rel_path.clone());
         }
-        if out_of_scope(&rel_path, &allowed_roots) {
+        if out_of_scope(&rel_path, &allowed_roots, exempt_repo_maps) {
             result.diagnostics.push(scope_diagnostic(&rel_path, scope, owning_unit));
             result.violating_paths.push(rel_path.clone());
         }
         if let Some(unit) = owning_unit {
-            match unit_write_access(unit, &rel_path) {
+            match unit_write_access(unit, &rel_path, &macro_roots) {
                 Some(WriteAccess::Writable | WriteAccess::AdditiveContractOnly) => {}
                 Some(access) => {
                     result.diagnostics.push(boundary_diagnostic(
@@ -455,11 +527,11 @@ pub fn evaluate_scope_and_write_rules_units(
                     result.violating_paths.push(rel_path.clone());
                 }
             }
-        } else if !is_kernel_sync_exempt(&rel_path) {
+        } else if !is_kernel_sync_exempt(&rel_path, exempt_repo_maps) {
             let mut granted = false;
             let mut denied: Option<(&UnitScopeSpec, Option<WriteAccess>)> = None;
             for unit in units {
-                match phase_write_access(&unit.phase, &rel_path) {
+                match phase_write_access(&unit.phase, &rel_path, &macro_roots) {
                     Some(WriteAccess::Writable | WriteAccess::AdditiveContractOnly) => {
                         granted = true;
                     }
@@ -483,6 +555,26 @@ pub fn evaluate_scope_and_write_rules_units(
         }
     }
     result
+}
+
+fn repo_map_tamper_diagnostic(rel_path: &Path, unit: Option<&UnitScopeSpec>) -> Diagnostic {
+    diagnostic(
+        "REPO_MAP_TAMPER",
+        PipelineLayer::L6,
+        6,
+        rel_path.to_path_buf(),
+        format!(
+            "hand-edited `{}`: working-tree BLAKE3 digest does not match \
+             `.lasagna/cache/repo_map.blake3` (only a kernel `write_repo_map_atomic` \
+             write is legal)",
+            rel_path.display()
+        ),
+        "restore with `git checkout -- REPO_MAP.md` or re-run the transition that \
+         owns the repo map so the kernel rewrites it"
+            .to_string(),
+        unit,
+        unit.map(|unit| unit.phase.id.clone()),
+    )
 }
 
 fn legacy_diagnostic(rel_path: &Path, unit: Option<&UnitScopeSpec>) -> Diagnostic {
@@ -634,105 +726,127 @@ pub fn build_sign_payload(
 
 
 
+/// Signed wave payload: one signature covers every signed unit in the wave,
+/// so a wave promotion cannot smuggle an unsigned unit behind the first
+/// signed unit's signature. Units arrive in snapshot order (deterministic);
+/// the payload lists each unit's transition explicitly.
+pub fn build_wave_sign_payload(
+    units: &[(&str, &PhaseId, &PhaseId)],
+    head_sha: &str,
+) -> Vec<u8> {
+    let mut payload = String::new();
+    payload.push_str("lasagna-transition-wave-v1\n");
+    for (unit_id, from_phase, to_phase) in units {
+        payload.push_str("unit: ");
+        payload.push_str(unit_id);
+        payload.push('\n');
+        payload.push_str("from-phase: ");
+        payload.push_str(&from_phase.0);
+        payload.push('\n');
+        payload.push_str("to-phase: ");
+        payload.push_str(&to_phase.0);
+        payload.push('\n');
+    }
+    payload.push_str("head-sha: ");
+    payload.push_str(head_sha);
+    payload.push('\n');
+    payload.into_bytes()
+}
+
+/// Escalation inputs, built by the flow layer from snapshot unit metadata —
+/// never from hardcoded topology names. The core only compares paths against
+/// these caller-supplied roots.
+#[derive(Debug, Clone, Default)]
+pub struct EscalationInputs {
+    /// Root dirs of `Contract`-kind units plus the demoted unit's resolved
+    /// contract dir: any dirty path under one is a contract change.
+    pub contract_roots: Vec<PathBuf>,
+    /// Schema-bearing dirs: `Idl`-layer dirs of every unit plus `Infra`-kind
+    /// unit roots. Any dirty path under one is a schema change.
+    pub schema_dirs: Vec<PathBuf>,
+    /// Exact unit manifest files (from each unit's snapshot `root_files`).
+    /// A dirty manifest is a schema change.
+    pub manifest_paths: Vec<PathBuf>,
+    /// Public-API dirs of the transitioning unit, derived from its snapshot
+    /// `Ports`-layer files. A dirty path under one is a public-API change.
+    pub public_api_dirs: Vec<PathBuf>,
+}
+
 pub fn has_signed_escalation(
     triggers: &[ApprovalEscalationTrigger],
     dirty: &[PathBuf],
     unit_root: &Path,
+    inputs: &EscalationInputs,
 ) -> bool {
     let unit_root = normalize_lexical(unit_root);
+    let under_any = |rel_path: &Path, roots: &[PathBuf]| {
+        roots.iter().any(|root| {
+            path_starts_with_os(rel_path, &normalize_lexical(root))
+        })
+    };
     triggers.iter().any(|trigger| {
         dirty.iter().any(|path| {
             let rel_path = normalize_lexical(path);
             let in_unit = path_starts_with_os(&rel_path, &unit_root);
             match trigger {
                 ApprovalEscalationTrigger::ContractsChanged => {
-                    has_path_component(&rel_path, "contracts")
+                    under_any(&rel_path, &inputs.contract_roots)
                 }
                 ApprovalEscalationTrigger::SchemaChanged => {
-                    has_path_component(&rel_path, "idl")
-                        || file_name_contains(&rel_path, "schema")
-                        || has_extension(&rel_path, "sql")
-                        || under_infra_root(&rel_path)
-                        || file_name_eq(&rel_path, "manifest.yaml")
+                    under_any(&rel_path, &inputs.schema_dirs)
+                        || inputs.manifest_paths.iter().any(|manifest| {
+                            normalize_lexical(manifest) == rel_path
+                        })
                 }
                 ApprovalEscalationTrigger::PublicApiChanged => {
-                    in_unit && (is_unit_layer(&rel_path, &unit_root, "ports")
-                        || is_unit_layer(&rel_path, &unit_root, "contracts"))
+                    in_unit && under_any(&rel_path, &inputs.public_api_dirs)
                 }
             }
         })
     })
 }
 
-fn has_path_component(path: &Path, component: &str) -> bool {
-    path.components().any(|candidate| {
-        candidate
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(component)
-    })
-}
-
-fn file_name_contains(path: &Path, needle: &str) -> bool {
-    path.file_name()
-        .map(|name| name.to_string_lossy().to_lowercase().contains(needle))
-        .unwrap_or(false)
-}
-
-fn has_extension(path: &Path, ext: &str) -> bool {
-    path.extension()
-        .map(|candidate| candidate.to_string_lossy().eq_ignore_ascii_case(ext))
-        .unwrap_or(false)
-}
-
-fn under_infra_root(path: &Path) -> bool {
-    path.components()
-        .next()
-        .map(|component| {
-            component
-                .as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case("infra")
-        })
-        .unwrap_or(false)
-}
-
-fn file_name_eq(path: &Path, name: &str) -> bool {
-    path.file_name()
-        .map(|candidate| candidate.to_string_lossy().eq_ignore_ascii_case(name))
-        .unwrap_or(false)
-}
 
 
 
-fn is_unit_layer(rel_path: &Path, unit_root: &Path, layer: &str) -> bool {
-    let relative = rel_path.as_os_str();
-    let root_bytes = unit_root.as_os_str();
-    let prefix: &str = &root_bytes.to_string_lossy();
-    if let Some(stripped) = relative.to_string_lossy().strip_prefix(prefix) {
-        let stripped = stripped.trim_start_matches('/');
-        return Path::new(stripped)
-            .components()
-            .next()
-            .map(|component| component.as_os_str().to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .eq_ignore_ascii_case(layer);
-    }
-    let first_segment = Path::new(relative)
-        .components()
-        .next()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .unwrap_or_default();
-    first_segment.eq_ignore_ascii_case(layer)
-}
-
-
-
-
-pub fn resolve_unit_contract_dir(unit: &UnitState) -> Option<PathBuf> {
+/// Resolves the contract dir owned by `unit` purely from snapshot metadata:
+/// the `ContractState` owned by the unit names the contract id, whose last
+/// `.`-segment is the contract unit's manifest id; the contract unit's
+/// `root_dir` is the dir. Falls back to a `Contract`-kind unit whose root
+/// dir is named after the unit (same convention, metadata-only). Returns
+/// `None` when no contract unit exists — the caller's `checkout_restore`
+/// then has nothing to restore, exactly as the old always-`Some` path did
+/// when the anchor tree had no such dir.
+pub fn resolve_unit_contract_dir(
+    unit: &UnitState,
+    contracts: &BTreeMap<ContractId, ContractState>,
+    units: &[UnitState],
+) -> Option<PathBuf> {
     if matches!(unit.manifest.kind, Some(UnitKind::Contract)) {
         return None;
     }
-    let repo_root = unit.root_dir.ancestors().nth(2)?;
-    Some(repo_root.join("contracts").join(unit.manifest.id.0.clone()))
+    if let Some(owned) = contracts
+        .values()
+        .find(|contract| contract.owner_domain.0 == unit.manifest.id.0)
+    {
+        if let Some(short) = owned.id.0.rsplit('.').next() {
+            if let Some(dir) = units.iter().find(|candidate| {
+                matches!(candidate.manifest.kind, Some(UnitKind::Contract))
+                    && candidate.manifest.id.0 == short
+            }) {
+                return Some(dir.root_dir.clone());
+            }
+        }
+    }
+    units
+        .iter()
+        .find(|candidate| {
+            matches!(candidate.manifest.kind, Some(UnitKind::Contract))
+                && candidate
+                    .root_dir
+                    .file_name()
+                    .map(|name| name.to_string_lossy() == unit.manifest.id.0)
+                    .unwrap_or(false)
+        })
+        .map(|candidate| candidate.root_dir.clone())
 }

@@ -7,13 +7,16 @@ use kernel_ir::idl::audit::{
 };
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, PhaseId};
 use kernel_ir::idl::module_ir::DomainGraph;
-use kernel_ir::idl::workspace::{UnitId, UnitKind, UnitState, WorkspaceSnapshot};
+use kernel_ir::idl::workspace::{LayerKind, UnitId, UnitKind, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
     DemoteMode, DemoteOpts, DemotionPlan, LifecyclePlugin, PromoteOpts, RepoMapSummary,
     RepoMapUnitEntry, SyncPlugin, TransitionEvent, TransitionPlan,
 };
 use crate::core::quarantine::required_demote_approval;
-use crate::core::scope_guard::{build_sign_payload, has_signed_escalation, resolve_unit_contract_dir, normalize_lexical, path_starts_with_os};
+use crate::core::scope_guard::{
+    build_sign_payload, build_wave_sign_payload, has_signed_escalation, resolve_unit_contract_dir,
+    EscalationInputs, normalize_lexical, path_starts_with_os,
+};
 use crate::flow::guard_scope::{ContainmentError, ContainmentPorts};
 use crate::ports::git_containment::WorktreePort;
 #[derive(Debug, Clone)]
@@ -22,12 +25,90 @@ pub struct PromoteOutcome {
     pub signer: Option<String>,
 }
 fn phase_rank(snap: &WorkspaceSnapshot, id: &PhaseId) -> Option<u32> {
-    snap.lifecycle_schema.phases.iter().find(|p| &p.id == id).map(|p| p.rank)
+    snap.lifecycle_schema.rank_of(id)
 }
 fn phase_approval(snap: &WorkspaceSnapshot, id: &PhaseId) -> ApprovalPolicy {
     snap.lifecycle_schema.phases.iter().find(|p| &p.id == id)
         .map(|p| p.approval)
         .unwrap_or(ApprovalPolicy::Signed)
+}
+/// Layer dirs of a unit, derived from its snapshot `layers` file lists: the
+/// dir is `root_dir` + the first path segment of any file in that layer.
+/// No layer name is hardcoded — the names come from the snapshot metadata.
+fn layer_dirs(unit: &UnitState, kind: LayerKind) -> Vec<PathBuf> {
+    let Some(files) = unit.layers.get(&kind) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for file in files {
+        let Ok(rel) = file.strip_prefix(&unit.root_dir) else {
+            continue;
+        };
+        if let Some(first) = rel.components().next() {
+            let dir = unit.root_dir.join(first.as_os_str());
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
+}
+
+/// Idl-layer dirs plus Infra-kind unit roots, deduplicated, in unit order.
+fn collect_schema_dirs(units: &[UnitState]) -> Vec<PathBuf> {
+    let mut schema_dirs: Vec<PathBuf> = Vec::new();
+    for candidate in units {
+        push_layer_dirs(&mut schema_dirs, candidate, LayerKind::Idl);
+        push_infra_root(&mut schema_dirs, candidate);
+    }
+    schema_dirs
+}
+
+fn push_layer_dirs(dirs: &mut Vec<PathBuf>, candidate: &UnitState, kind: LayerKind) {
+    for dir in layer_dirs(candidate, kind) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+}
+
+fn push_infra_root(dirs: &mut Vec<PathBuf>, candidate: &UnitState) {
+    if matches!(candidate.manifest.kind, Some(UnitKind::Infra))
+        && !dirs.contains(&candidate.root_dir)
+    {
+        dirs.push(candidate.root_dir.clone());
+    }
+}
+
+/// Escalation inputs for `has_signed_escalation`, built from snapshot unit
+/// metadata. `manifest.yaml` is the repo's manifest filename convention and
+/// lives here (flow), where `rollback_manifests` already uses it — core
+/// receives only the resolved manifest paths.
+fn escalation_inputs(unit: &UnitState, snap: &WorkspaceSnapshot, units: &[UnitState]) -> EscalationInputs {
+    let mut contract_roots: Vec<PathBuf> = units
+        .iter()
+        .filter(|candidate| matches!(candidate.manifest.kind, Some(UnitKind::Contract)))
+        .map(|candidate| candidate.root_dir.clone())
+        .collect();
+    if let Some(dir) = resolve_unit_contract_dir(unit, &snap.contracts, units) {
+        if !contract_roots.contains(&dir) {
+            contract_roots.push(dir);
+        }
+    }
+    let schema_dirs = collect_schema_dirs(units);
+    let manifest_paths: Vec<PathBuf> = units
+        .iter()
+        .flat_map(|candidate| candidate.root_files.iter().cloned())
+        .filter(|file| {
+            file.file_name().map(|name| name == "manifest.yaml").unwrap_or(false)
+        })
+        .collect();
+    EscalationInputs {
+        contract_roots,
+        schema_dirs,
+        manifest_paths,
+        public_api_dirs: layer_dirs(unit, LayerKind::Ports),
+    }
 }
 fn phase_escalates_signed(
     root: &Path,
@@ -43,7 +124,13 @@ fn phase_escalates_signed(
         return Ok(false);
     }
     let dirty = ports.worktree.dirty_state(root)?.dirty;
-    Ok(has_signed_escalation(&spec.escalate_signed_if, &dirty, &unit.root_dir))
+    let units: Vec<UnitState> = snap.units.values().cloned().collect();
+    Ok(has_signed_escalation(
+        &spec.escalate_signed_if,
+        &dirty,
+        &unit.root_dir,
+        &escalation_inputs(unit, snap, &units),
+    ))
 }
 fn verify_sig_or_deny(
     root: &Path,
@@ -152,6 +239,75 @@ fn rollback_manifests(
     Ok(ports.signer.write_manifests_batch(&rollback)?)
 }
 #[allow(clippy::too_many_arguments)]
+fn verify_wave_sig_or_deny(
+    root: &Path,
+    sign_requested: bool,
+    sig_path: Option<&Path>,
+    signed: &[&TransitionPlan],
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+) -> Result<String, String> {
+    if !sign_requested && sig_path.is_none() {
+        return Err("missing --sign or --sig".into());
+    }
+    let head_sha = ports.worktree.head_sha(root).map_err(|e| format!("{e:?}"))?;
+    let units: Vec<(&str, &PhaseId, &PhaseId)> = signed
+        .iter()
+        .map(|plan| (plan.unit.0.as_str(), &plan.from_phase, &plan.to_phase))
+        .collect();
+    let payload = build_wave_sign_payload(&units, &head_sha);
+    let signers = root.join(&snap.config.telemetry.allowed_signers);
+    ports
+        .signer
+        .verify_signature(&signers, sig_path, &payload)
+        .map_err(|e| format!("{e:?}"))
+}
+/// Plans whose signature requirement comes from a per-unit escalation
+/// re-check (not from the plan itself).
+fn collect_escalated<'a>(
+    root: &Path,
+    target: &PhaseId,
+    planned: &'a [(&'a UnitState, TransitionPlan)],
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+) -> Result<Vec<&'a TransitionPlan>, ContainmentError> {
+    let mut escalated: Vec<&TransitionPlan> = Vec::new();
+    for (unit, plan) in planned {
+        if !plan.requires_signature
+            && phase_escalates_signed(root, unit, target, snap, ports)?
+        {
+            escalated.push(plan);
+        }
+    }
+    Ok(escalated)
+}
+
+fn plan_is_wave_signed(plan: &TransitionPlan, escalated: &[&TransitionPlan]) -> bool {
+    plan.requires_signature || escalated.iter().any(|e| e.unit == plan.unit)
+}
+
+fn wave_signer_for(
+    root: &Path,
+    dry_run: bool,
+    sign_requested: bool,
+    sig_path: Option<&Path>,
+    signed: &[&TransitionPlan],
+    snap: &WorkspaceSnapshot,
+    ports: &ContainmentPorts<'_>,
+) -> Result<Option<String>, ContainmentError> {
+    // One combined wave payload covers every signed unit: a single-unit
+    // signature must never authorize the rest of the wave.
+    if !dry_run && !signed.is_empty() {
+        let signer = verify_wave_sig_or_deny(root, sign_requested, sig_path, signed, snap, ports)
+            .map_err(|reason| ContainmentError::PromoteSignatureDenied {
+                plan: Box::new(signed[0].clone()),
+                reason,
+            })?;
+        return Ok(Some(signer));
+    }
+    Ok(None)
+}
+#[allow(clippy::too_many_arguments)]
 pub fn execute_promote_wave(
     root: &Path,
     lock_path: &Path,
@@ -170,41 +326,25 @@ pub fn execute_promote_wave(
     // Wave escalation gap: a wave promotion must re-check the per-unit
     // SchemaChanged/PublicApi escalation exactly like the single-unit promote
     // path does, otherwise a dirty tree slips through with an unsigned wave.
-    let mut escalated: Vec<&TransitionPlan> = Vec::new();
-    for (unit, plan) in &planned {
-        if !plan.requires_signature
-            && phase_escalates_signed(root, unit, target, snap, ports)?
-        {
-            escalated.push(plan);
-        }
-    }
-    let first_sig = planned
+    let escalated = collect_escalated(root, target, &planned, snap, ports)?;
+    let signed: Vec<&TransitionPlan> = planned
         .iter()
-        .find(|(_, p)| p.requires_signature || escalated.iter().any(|e| e.unit == p.unit))
-        .map(|(_, p)| p);
-    let wave_signer = match (!opts.dry_run, first_sig) {
-        (true, Some(sig_plan)) => Some(
-            verify_sig_or_deny(
-                root,
-                sign_requested,
-                sig_path,
-                &sig_plan.unit.0,
-                &sig_plan.from_phase,
-                &sig_plan.to_phase,
-                snap,
-                ports,
-            )
-            .map_err(|reason| ContainmentError::PromoteSignatureDenied { plan: Box::new(sig_plan.clone()), reason })?,
-        ),
-        _ => None,
-    };
+        .filter(|(_, plan)| plan_is_wave_signed(plan, &escalated))
+        .map(|(_, plan)| plan)
+        .collect();
+    let wave_signer = wave_signer_for(
+        root,
+        opts.dry_run,
+        sign_requested,
+        sig_path,
+        &signed,
+        snap,
+        ports,
+    )?;
     let outcomes = planned
         .iter()
         .map(|(_, plan)| PromoteOutcome {
-            signer: (plan.requires_signature
-                || escalated.iter().any(|e| e.unit == plan.unit))
-            .then(|| wave_signer.clone())
-            .flatten(),
+            signer: plan_is_wave_signed(plan, &escalated).then_some(wave_signer.clone()).flatten(),
             plan: plan.clone(),
         })
         .collect();
@@ -444,6 +584,59 @@ fn sync_repo_harnesses(
         &snap.config.containment.sync.fence_end,
     )?)
 }
+/// Cascade restore covers every dependent unit in the snapshot that pins
+/// the demoted unit's contract — App/Frontend as before, plus Domain,
+/// Plugin, Platform, and any other kind carrying the pin.
+fn cascade_restore(
+    root: &Path,
+    sha: &str,
+    unit: &UnitState,
+    snap: &WorkspaceSnapshot,
+    worktree: &dyn WorktreePort,
+) -> Result<(), ContainmentError> {
+    let owned_contract = format!("contracts.{}", unit.manifest.id.0);
+    for dependent in snap.units.values() {
+        if dependent.root_dir == unit.root_dir {
+            continue;
+        }
+        let pins_demoted = dependent
+            .manifest
+            .depends_on
+            .iter()
+            .any(|pin| pin.contract_id.0 == owned_contract);
+        if pins_demoted {
+            worktree.checkout_restore(root, sha, &dependent.root_dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// Quarantine any files the restore left dirty under the unit root.
+fn quarantine_restore_leftovers(
+    root: &Path,
+    unit: &UnitState,
+    snap: &WorkspaceSnapshot,
+    worktree: &dyn WorktreePort,
+) -> Result<(), ContainmentError> {
+    let unit_root = normalize_lexical(&unit.root_dir);
+    let leftovers: Vec<PathBuf> = worktree
+        .dirty_files(root)?
+        .into_iter()
+        .filter(|p| path_starts_with_os(&normalize_lexical(p), &unit_root))
+        .collect();
+    if !leftovers.is_empty() {
+        let quarantine_dir = root.join(&snap.config.containment.sweep.quarantine_dir);
+        worktree.move_to_quarantine(
+            root,
+            &leftovers,
+            &quarantine_dir,
+            &snap.legacy_paths,
+            &snap.config.containment.sweep.auto_purge_patterns,
+            &snap.config.containment.hard_control_locks,
+        )?;
+    }
+    Ok(())
+}
 fn execute_restore_checkout(
     root: &Path,
     unit: &UnitState,
@@ -460,39 +653,12 @@ fn execute_restore_checkout(
     };
     let hash = worktree.hash_diff(root, sha)?;
     worktree.checkout_restore(root, sha, &unit.root_dir)?;
-    if let Some(contract_dir) = resolve_unit_contract_dir(unit) {
+    let units: Vec<UnitState> = snap.units.values().cloned().collect();
+    if let Some(contract_dir) = resolve_unit_contract_dir(unit, &snap.contracts, &units) {
         worktree.checkout_restore(root, sha, &contract_dir)?;
     }
-    let owned_contract = format!("contracts.{}", unit.manifest.id.0);
-    for app in snap.units.values() {
-        let is_app = app
-            .manifest
-            .kind
-            .is_some_and(|kind| matches!(kind, UnitKind::App | UnitKind::Frontend));
-        if !is_app {
-            continue;
-        }
-        let mounts_demoted = app
-            .manifest
-            .depends_on
-            .iter()
-            .any(|pin| pin.contract_id.0 == owned_contract);
-        if mounts_demoted {
-            worktree.checkout_restore(root, sha, &app.root_dir)?;
-        }
-    }
-
-    let unit_root = normalize_lexical(&unit.root_dir);
-    let leftovers: Vec<PathBuf> = worktree
-        .dirty_files(root)?
-        .into_iter()
-        .filter(|p| path_starts_with_os(&normalize_lexical(p), &unit_root))
-        .collect();
-    if !leftovers.is_empty() {
-        let quarantine_dir = root.join(&snap.config.containment.sweep.quarantine_dir);
-        worktree.move_to_quarantine(root, &leftovers, &quarantine_dir, &snap.legacy_paths)?;
-    }
-
+    cascade_restore(root, sha, unit, snap, worktree)?;
+    quarantine_restore_leftovers(root, unit, snap, worktree)?;
     Ok(Some(hash))
 }
 #[allow(clippy::too_many_arguments)]

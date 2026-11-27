@@ -91,9 +91,14 @@ pub struct SemanticEvalInput<'a> {
     pub graph: &'a DomainGraph,
     pub compiler_diagnostics: &'a [Diagnostic],
     pub target_phase: PhaseId,
+    /// The workspace lifecycle schema: the only rank authority for
+    /// `target_phase` — delegates never parse the phase id.
+    pub lifecycle_schema: &'a LifecycleSchema,
     pub published_contracts: &'a BTreeSet<ContractId>,
     pub package_manifests: &'a [(String, String)],
 }
+
+use super::workspace_index::WorkspaceIndex;
 
 pub trait LanguagePlugin: Send + Sync {
     /// Canonical language id (matches `LanguageGrammar::language_id`).
@@ -118,7 +123,16 @@ pub trait LanguagePlugin: Send + Sync {
         super::lang_text::imported_symbols_of(specifier)
     }
     fn grammar(&self) -> LanguageGrammar;
-    fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge>;
+    /// Resolve imports against the pipeline's pre-indexed workspace
+    /// metadata: `index` (unit/contract/external dirs, built once per
+    /// check from the snapshot) plus the already-read manifest texts.
+    /// The plugin performs no filesystem walk of its own.
+    fn resolve_imports(
+        &self,
+        index: &WorkspaceIndex,
+        manifests: &[(PathBuf, String)],
+        modules: &[ParsedModule],
+    ) -> Vec<ImportEdge>;
     fn package_manifest_names(&self) -> &'static [&'static str] {
         &["Cargo.toml"]
     }

@@ -20,6 +20,6 @@ impl CommandPlugin for CmdScaffolderPlugin {
         scope: Option<ExecutionScope>,
         report_sink: Option<&dyn ReportSink>,
     ) -> ExitCode {
-        flow::run_scaffold(args, snapshot, scope, report_sink, &adapters::fs_scaffolder::FsScaffolderAdapter)
+        flow::run_scaffold(args, snapshot, scope, report_sink, &adapters::fs_scaffolder::FsScaffolderAdapter::default())
     }
 }

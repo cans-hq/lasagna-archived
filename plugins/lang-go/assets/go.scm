@@ -25,32 +25,32 @@
 ; @lasagna-query flow_math
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "+") @flow_math))
+  body: (block (expression_statement (binary_expression left: (_) "+" right: (_)) @flow_math)))
 ; arithmetic bound into assignments, returns and nested if/loop block tails
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (assignment_statement right: (binary_expression) @flow_math)))
+  body: (block (assignment_statement right: (expression_list (binary_expression) @flow_math))))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (return_statement (binary_expression) @flow_math)))
+  body: (block (return_statement (expression_list (binary_expression) @flow_math))))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (if_statement body: (block (binary_expression) @flow_math))))
+  body: (block (if_statement consequence: (block (expression_statement (binary_expression) @flow_math)))))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (for_statement body: (block (binary_expression) @flow_math))))
+  body: (block (for_statement body: (block (expression_statement (binary_expression) @flow_math)))))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "-") @flow_math))
+  body: (block (expression_statement (binary_expression left: (_) "-" right: (_)) @flow_math)))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "*") @flow_math))
+  body: (block (expression_statement (binary_expression left: (_) "*" right: (_)) @flow_math)))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "/") @flow_math))
+  body: (block (expression_statement (binary_expression left: (_) "/" right: (_)) @flow_math)))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "%") @flow_math))
+  body: (block (expression_statement (binary_expression left: (_) "%" right: (_)) @flow_math)))
 
 ; @lasagna-query loop_io
 ; any method call (selector call on a chained receiver such as `s.ports.Submit`
@@ -58,9 +58,8 @@
 (for_statement body: (block
   [(expression_statement (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io)
    (expression_statement (call_expression function: (selector_expression operand: (identifier) @loop_recv (field_identifier)) @loop_io))
-   (assignment_statement right: (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io)
-   (return_statement (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io)
-   (call_expression function: (selector_expression operand: (selector_expression) @loop_recv)) @loop_io]))
+   (assignment_statement right: (expression_list (call_expression function: (selector_expression operand: (selector_expression) @loop_recv))) @loop_io)
+   (return_statement (expression_list (call_expression function: (selector_expression operand: (selector_expression) @loop_recv))) @loop_io)]))
 
 
 ; @lasagna-query primitives
@@ -68,12 +67,24 @@
 (field_declaration name: (field_identifier) @field type: (qualified_type) @type) @primitives
 ; untyped escape hatches: `any`, `interface{}` literals and `type X = any`.
 ((type_identifier) @type (#eq? @type "any")) @primitives
-(type_alias_declaration) @primitives
 (interface_type) @primitives
 
 ; @lasagna-query slop
-(return_statement (identifier) @slop_nil (#eq? @slop_nil "nil")) @slop
-(return_statement (int_literal)) @slop
+; Only a whole-body literal return is slop: `func f() bool { return false }`.
+; An early `return nil;`, `return 0;` or `return "";` arm inside a larger
+; body is ordinary control flow and stays legal (matches rust.scm). The
+; anchors require the return to be the sole statement of the body, and
+; the sole value of the return.
+(function_declaration
+  name: (identifier) @fn
+  parameters: (parameter_list) @params
+  body: (block
+    . (return_statement (expression_list . [(interpreted_string_literal) (raw_string_literal) (int_literal) (float_literal) (rune_literal) (true) (false) (nil)] @tail_lit .) .) .)) @slop
+(method_declaration
+  name: (field_identifier) @fn
+  parameters: (parameter_list) @params
+  body: (block
+    . (return_statement (expression_list . [(interpreted_string_literal) (raw_string_literal) (int_literal) (float_literal) (rune_literal) (true) (false) (nil)] @tail_lit .) .) .)) @slop
 (function_declaration name: (identifier) @fn parameters: (parameter_list) @params body: (block (expression_statement (call_expression arguments: (argument_list) @args) @call))) @slop
 
 
@@ -82,3 +93,13 @@
 (method_declaration name: (field_identifier) @stems)
 (type_declaration (type_spec name: (type_identifier) @stems))
 (field_declaration name: (field_identifier) @stems)
+
+; @lasagna-query erasure
+; Discarded results and swallowed error branches: `_ = f()` and empty
+; `if err != nil {}` bodies erase the error channel.
+(assignment_statement
+  left: (expression_list (identifier) @erased_name (#eq? @erased_name "_"))
+  right: (expression_list (call_expression) @erased_call)) @erasure
+(if_statement
+  condition: (_) @erased_cond (#match? @erased_cond "err")
+  consequence: (block) @erased_block (#eq? @erased_block "{}")) @erasure

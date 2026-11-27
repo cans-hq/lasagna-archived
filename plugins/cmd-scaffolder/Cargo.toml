@@ -13,3 +13,4 @@ serde_json.workspace = true
 serde_yml.workspace = true
 blake3.workspace = true
 minijinja.workspace = true
+libc = "0.2"

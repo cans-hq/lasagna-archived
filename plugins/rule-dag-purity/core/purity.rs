@@ -66,8 +66,9 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
                 diags.extend(pure_signatures(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
             "rule-dag-purity/no-premature-tests" | "rule-dag-purity/no-premature-domain-tests" => {
-                diags.extend(premature_tests(module, def, unit.as_ref(), phase.as_deref()));
-                diags.extend(premature_test_asts(module, def, unit.as_ref(), phase.as_deref()));
+                let rank = unit.as_ref().and_then(|u| u.phase_rank());
+                diags.extend(premature_tests(module, def, unit.as_ref(), phase.as_deref(), rank));
+                diags.extend(premature_test_asts(module, def, unit.as_ref(), phase.as_deref(), rank));
             }
             "rule-dag-purity/no-premature-caching" => {
                 diags.extend(premature_caching(module, def, unit.as_ref(), phase.as_deref()));
@@ -76,7 +77,7 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
                 diags.extend(in_memory_ports(module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/enforce-namespace-ownership" => {
-                diags.extend(namespace_ownership(module, def, unit.as_ref(), phase.as_deref()));
+                diags.extend(namespace_ownership(&ctx, module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-unbounded-queries" => {
                 diags.extend(unbounded_queries(module, def, unit.as_ref(), phase.as_deref()));
@@ -335,11 +336,15 @@ fn silent_slop(
         if h.metadata.contains_key("tail_lit") {
             // A tail literal behind branches/loops/returns is a fallback arm
             // of real logic, not whole-body slop. The body metadata (not the
-            // first-line payload) carries the whole-body text.
+            // first-line payload) carries the whole-body text. Anchored
+            // whole-body patterns (go/typescript/python) carry no body
+            // metadata: the query itself proved the single-statement body,
+            // so the literal text is the whole body.
             let body_text = h
                 .metadata
                 .get("slop_body")
                 .or_else(|| h.metadata.get("body"))
+                .or_else(|| h.metadata.get("tail_lit"))
                 .map(String::as_str)
                 .unwrap_or(trimmed);
             let has_control_flow = ["if ", "if(", "match ", "while ", "loop ", "return ", "else"]
@@ -506,6 +511,7 @@ fn premature_tests(
     def: &'static super::context::RuleDef,
     unit: Option<&super::context::UnitInfo>,
     phase: Option<&str>,
+    rank: Option<u8>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let path_str = m.path.to_string_lossy();
@@ -518,12 +524,9 @@ fn premature_tests(
     }
     let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
     let fires = match def.kebab.as_str() {
-        "rule-dag-purity/no-premature-tests" => {
-            phase.is_none_or(|p| super::context::phase_rank_of(p).is_none_or(|r| r <= 2))
-        }
+        "rule-dag-purity/no-premature-tests" => rank.is_none_or(|r| r <= 2),
         "rule-dag-purity/no-premature-domain-tests" => {
-            (kind == "domain" || kind == "plugin")
-                && phase.and_then(|p| super::context::phase_rank_of(p)).is_some_and(|r| r <= 3)
+            (kind == "domain" || kind == "plugin") && rank.is_some_and(|r| r <= 3)
         }
         _ => false,
     };
@@ -587,28 +590,27 @@ fn cognitive_complexity(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let per_fn = _ctx.param_u32(active, "max", 8);
-    let mut per_function: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
-    for h in qid_hits(m, &["flow_math"]) {
-        let owner = h
-            .metadata
-            .get("flow_fn")
-            .cloned()
-            .unwrap_or_else(|| "<module>".to_string());
-        *per_function.entry(owner).or_insert(0) += 1;
-    }
-    for (owner, count) in per_function {
-        if owner == "<module>" {
+    // Real control-flow branching + nesting depth, read off the AST-captured
+    // function body (`exports` @body is the full body text). Arithmetic
+    // operators (flow_math) are not complexity: `a + b * c` is one
+    // expression, while an `if` inside a `for` inside an `if` is three
+    // decisions at three depths.
+    for h in qid_hits(m, &["exports"]) {
+        let Some(body) = h.metadata.get("body") else { continue };
+        let owner = h.symbol.clone().unwrap_or_default();
+        if owner.is_empty() {
             continue;
         }
-        if count > per_fn {
+        let (score, branches, max_depth) = score_body_complexity(body, &m.path);
+        if score > per_fn {
             diags.push(emit_with_code(
                 def,
                 "COGNITIVE_COMPLEXITY_EXCEEDED".into(),
-                format!("fn `{owner}` performs {count} arithmetic operations (max {per_fn})"),
-                "move business math into core/ and pass results through flow/",
+                format!("fn `{owner}` has cognitive complexity {score} ({branches} branches, max nesting depth {max_depth}) (max {per_fn})"),
+                "flatten the nesting (early returns, guard clauses) or extract a helper",
                 kernel_ir::idl::telemetry::Severity::Error,
                 &m.path,
-                qid_hits(m, &["flow_math"]).first().map(|h| h.span),
+                Some(h.span),
                 m.domain.as_ref(),
                 unit.map(|u| u.id.as_str()),
                 phase,
@@ -620,6 +622,139 @@ fn cognitive_complexity(
     diags
 }
 
+/// Score a function body: each branch keyword adds 1 plus its brace-nesting
+/// depth above the function body, each boolean/ternary operator adds 1.
+/// Strings and comments are stripped first so keywords inside them do not
+/// count. Python has no braces, so its nesting bonus is always 0; its
+/// branches still count.
+fn score_body_complexity(body: &str, path: &std::path::Path) -> (u32, u32, u32) {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let branch_words: &[&str] = match ext {
+        "ts" | "tsx" | "js" | "jsx" => &["if", "for", "while", "switch", "catch"],
+        "go" => &["if", "for", "switch", "select"],
+        "py" => &["if", "elif", "for", "while", "except", "match"],
+        _ => &["if", "match", "for", "while", "loop"],
+    };
+    let word_ops: &[&str] = match ext {
+        "py" => &["and", "or"],
+        _ => &[],
+    };
+    let tokens = tokenize_body(body, ext == "py");
+    let mut depth: i32 = 0;
+    let mut score: u32 = 0;
+    let mut branches: u32 = 0;
+    let mut max_depth: u32 = 0;
+    for token in tokens {
+        match token.as_str() {
+            "{" => depth += 1,
+            "}" => depth = (depth - 1).max(0),
+            "&&" | "||" => score += 1,
+            word => {
+                if branch_words.contains(&word) {
+                    branches += 1;
+                    let nesting = (depth - 1).max(0) as u32;
+                    max_depth = max_depth.max(nesting);
+                    score += 1 + nesting;
+                } else if word_ops.contains(&word) {
+                    score += 1;
+                }
+            }
+        }
+    }
+    (score, branches, max_depth)
+}
+
+/// Lex a function body into identifiers, braces, `&&`/`||` and `?`,
+/// skipping line/block comments and string/char/template literals.
+fn tokenize_body(body: &str, hash_comments: bool) -> Vec<String> {
+    let bytes = body.as_bytes();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut depth = 1usize;
+            while i + 1 < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if hash_comments && b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let quote = b;
+            let triple = bytes.get(i + 1) == Some(&quote) && bytes.get(i + 2) == Some(&quote);
+            i += if triple { 3 } else { 1 };
+            while i < bytes.len() {
+                if triple {
+                    if bytes[i] == quote
+                        && bytes.get(i + 1) == Some(&quote)
+                        && bytes.get(i + 2) == Some(&quote)
+                    {
+                        i += 3;
+                        break;
+                    }
+                    i += 1;
+                } else if quote != b'`' && bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == quote || bytes[i] == b'\n' && quote != b'`' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b == b'{' || b == b'}' {
+            tokens.push((b as char).to_string());
+            i += 1;
+            continue;
+        }
+        if (b == b'&' && bytes.get(i + 1) == Some(&b'&'))
+            || (b == b'|' && bytes.get(i + 1) == Some(&b'|'))
+        {
+            tokens.push(if b == b'&' { "&&".to_string() } else { "||".to_string() });
+            i += 2;
+            continue;
+        }
+        if b == b'?' && bytes.get(i + 1) != Some(&b'.') && bytes.get(i + 1) != Some(&b'?') {
+            tokens.push("?".to_string());
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            tokens.push(body[start..i].to_string());
+            continue;
+        }
+        i += 1;
+    }
+    tokens
+}
+
 fn error_erasure(
     _ctx: &RuleCtx<'_>,
     m: &ParsedModule,
@@ -629,12 +764,34 @@ fn error_erasure(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for h in qid_hits(m, &["slop", "flow_math", "purity", "erasure"]) {
-        let text = hit_text(h);
-        // `let _ = …` and `let _name = fallible()` both erase the Result:
-        // the underscore binding (exact or leading-underscore name) discards
-        // the error channel of an obvious fallible call. The `erasure`
-        // grammar query captures the whole enclosing let binding, so the
-        // binding shape is always visible to these detectors.
+        // Full capture text from metadata, not the 80-char first-line
+        // payload: parse_file truncates symbol/payload to the first line
+        // (fs_workspace::symbol_text), while metadata values carry the
+        // whole captured node, so a fallible call past column 80 (e.g. an
+        // `erased_call` on a long line) stays visible here. The enclosing
+        // node's first line rides along too: the Rust erasure query
+        // captures every `let x = call()`, so the `let _ =` binding shape
+        // is only visible in that head text, not in `erased_call`.
+        let mut full = String::new();
+        for value in h.metadata.values() {
+            if !full.is_empty() {
+                full.push(' ');
+            }
+            full.push_str(value);
+        }
+        let head = hit_text(h);
+        let text = if full.is_empty() {
+            head.to_string()
+        } else {
+            format!("{full} {head}")
+        };
+        let text = text.as_str();
+        // An `erasure`-query hit IS the erasure shape in Go/TS/Python
+        // (`_ = f()`, empty `catch {}`, `except: pass`) — but NOT in Rust,
+        // where the query captures every `let x = call()` and only the
+        // underscore-binding arms below decide erasure.
+        let is_rust = m.path.extension().and_then(|e| e.to_str()) == Some("rs");
+        let query_erasure = h.query_id == "erasure" && !is_rust;
         let fallible = text.contains("read_to_string")
             || text.contains("read_to_end")
             || text.contains("write_all")
@@ -643,8 +800,17 @@ fn error_erasure(
             || text.contains(".remove_file(")
             || text.contains(".create(")
             || text.contains(".open(")
-            || text.contains(".try_wait(");
-        let erased_underscore = text.contains("let _ =") && fallible;
+            || text.contains(".try_wait(")
+            || text.contains("fetch(")
+            || text.contains("readFile")
+            || text.contains("writeFile")
+            || text.contains("ReadAll(")
+            || text.contains("http.Get(")
+            || text.contains("os.Open")
+            || text.contains("os.Create")
+            || text.contains("requests.get(")
+            || text.contains("urlopen(");
+        let erased_underscore = (text.contains("let _ =") || text.contains("_ =")) && fallible;
         let erased_named = text.contains("let _")
             && text.contains(" = ")
             && fallible
@@ -653,7 +819,7 @@ fn error_erasure(
                 .and_then(|(_, rest)| rest.split_once(" ="))
                 .map(|(name, _)| name.trim_start_matches("mut ").trim().starts_with('_'))
                 .unwrap_or(false);
-        if text.contains(".ok()") || erased_underscore || erased_named {
+        if query_erasure || text.contains(".ok()") || erased_underscore || erased_named {
             diags.push(emit_with_code(
                 def,
                 "ERROR_ERASURE".into(),
@@ -846,9 +1012,27 @@ fn export_aliasing(
     // `pub use a::b as c` re-exports arrive via the imports query (rust.scm
     // captures use_declaration under imports); aliasing hides the canonical
     // name from ABI pin audits (SCN-CMP-FNEVASION-EXPORT_ALIASING family).
+    // TypeScript `export { a as b }` / `export * as ns from` hides it the
+    // same way, and a Python `from x import y as z` inside `__init__.py`
+    // re-exports under an alias. Go has no export-alias syntax.
+    let is_py_barrel = m
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "__init__.py");
     for h in qid_hits(m, &["exports", "imports"]) {
-        let text = hit_text(h);
-        let aliased = text.trim_start().starts_with("pub use") && text.contains(" as ");
+        let decl_text = h.metadata.get("decl").map(String::as_str).unwrap_or("");
+        let text = if decl_text.is_empty() { hit_text(h) } else { decl_text };
+        // Only the statement head (up to the first `;` or `{`) counts: a
+        // TS `export function` body may contain `x as Y` casts that are
+        // not export aliases.
+        let head = text.split([';', '{']).next().unwrap_or(text);
+        let trimmed = head.trim_start();
+        let aliased = (trimmed.starts_with("pub use") && head.contains(" as "))
+            || (trimmed.starts_with("export ") && head.contains(" as "))
+            || (is_py_barrel
+                && (trimmed.starts_with("from ") || trimmed.starts_with("import "))
+                && head.contains(" as "));
         if aliased {
             diags.push(emit_with_code(
                 def,
@@ -1230,13 +1414,13 @@ fn premature_test_asts(
     def: &'static super::context::RuleDef,
     unit: Option<&super::context::UnitInfo>,
     phase: Option<&str>,
+    rank: Option<u8>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     if m.captures.get("tests").is_none_or(Vec::is_empty) {
         return diags;
     }
     let kind = unit.map(|u| u.kind.as_str()).unwrap_or("domain");
-    let rank = phase.and_then(super::context::phase_rank_of);
     let fires = match def.kebab.as_str() {
         "rule-dag-purity/no-premature-tests" => rank.is_none_or(|r| r <= 2),
         "rule-dag-purity/no-premature-domain-tests" => {
@@ -1350,7 +1534,7 @@ fn in_memory_ports(
     diags
 }
 
-fn sql_verb_table(text: &str) -> Option<(String, Vec<String>)> {
+fn sql_verb_table(text: &str) -> Option<(String, Vec<String>, Vec<String>)> {
     use sqlparser::ast::{visit_relations, Statement};
     use sqlparser::dialect::GenericDialect;
     use sqlparser::parser::Parser;
@@ -1410,7 +1594,70 @@ fn sql_verb_table(text: &str) -> Option<(String, Vec<String>)> {
         let visitor = &mut visit;
         let _traversed = visit_relations(statement, visitor);
     }
-    Some((verb.to_string(), tables))
+    // Alias masking: a table hidden behind a CTE alias (or any construct
+    // the relation walk does not visit) must not escape the ownership
+    // check. A raw FROM/JOIN scan finds those tables; anything it finds
+    // that the walk missed is a masked table.
+    let masked: Vec<String> = raw_from_tables(text)
+        .into_iter()
+        .filter(|t| !tables.contains(t))
+        .collect();
+    Some((verb.to_string(), tables, masked))
+}
+
+/// Tables named after FROM/JOIN in the raw SQL text, excluding CTE aliases
+/// (`WITH x AS (...)` — the alias is not a table). Used to catch tables
+/// the sqlparser relation walk misses behind an alias.
+fn raw_from_tables(sql: &str) -> Vec<String> {
+    // Words plus `(` / `)` tokens (needed to spot `WITH x AS (` aliases).
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for c in sql.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '"' {
+            current.push(c);
+        } else {
+            if !current.is_empty() {
+                words.push(current.clone());
+                current.clear();
+            }
+            if c == '(' || c == ')' {
+                words.push(c.to_string());
+            }
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    let mut cte_aliases: Vec<String> = Vec::new();
+    for window in words.windows(3) {
+        if window[1].eq_ignore_ascii_case("as") && window[2] == "(" {
+            cte_aliases.push(window[0].to_ascii_lowercase());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < words.len() {
+        if words[i].eq_ignore_ascii_case("from") || words[i].eq_ignore_ascii_case("join") {
+            if let Some(next) = words.get(i + 1) {
+                if next != "(" && !next.eq_ignore_ascii_case("select") {
+                    let table = next
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(next.as_str())
+                        .trim_matches('"')
+                        .to_ascii_lowercase();
+                    if !table.is_empty()
+                        && !cte_aliases.iter().any(|cte| cte == &table)
+                        && !out.contains(&table)
+                    {
+                        out.push(table);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 fn sql_statements(m: &ParsedModule) -> Vec<(String, Option<kernel_ir::idl::module_ir::LineColSpan>)> {
@@ -1430,6 +1677,7 @@ fn sql_statements(m: &ParsedModule) -> Vec<(String, Option<kernel_ir::idl::modul
 }
 
 fn namespace_ownership(
+    ctx: &RuleCtx<'_>,
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
     unit: Option<&super::context::UnitInfo>,
@@ -1437,11 +1685,8 @@ fn namespace_ownership(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for (sql, span) in sql_statements(m) {
-        let Some((verb, tables)) = sql_verb_table(&sql) else { continue };
-        if tables.is_empty() {
-            continue;
-        }
-        for table in &tables {
+        let Some((verb, tables, masked)) = sql_verb_table(&sql) else { continue };
+        let check_table = |table: &str, masked: bool| -> Option<Diagnostic> {
             let owned = unit
                 .map(|u| u.owns_tables.iter().any(|t| t.to_ascii_lowercase() == *table))
                 .unwrap_or(false);
@@ -1452,15 +1697,21 @@ fn namespace_ownership(
             let violation = match verb.as_str() {
                 "insert" | "update" | "delete" | "drop" | "alter" => !owned,
                 "select" => !readable,
-                _ => continue,
+                _ => false,
             };
             if !violation {
-                continue;
+                return None;
             }
-            diags.push(emit_with_code(
+            let code = if masked { "NO_SQL_ALIAS_MASKING" } else { "CROSS_DOMAIN_TABLE_ACCESS" };
+            let detail = if masked {
+                format!("{verb} on table `{table}` hidden behind an alias, not declared in owns_tables/reads_tables")
+            } else {
+                format!("{verb} on table `{table}` not declared in owns_tables/reads_tables")
+            };
+            Some(emit_with_code(
                 def,
-                "CROSS_DOMAIN_TABLE_ACCESS".into(),
-                format!("{} on table `{}` not declared in owns_tables/reads_tables", verb, table),
+                code.into(),
+                detail,
                 "declare the table in manifest.owns_tables (mutations) or reads_tables (reads), or move the sink to the owning unit",
                 kernel_ir::idl::telemetry::Severity::Error,
                 &m.path,
@@ -1470,10 +1721,268 @@ fn namespace_ownership(
                 phase,
                 None,
                 None,
-            ));
+            ))
+        };
+        if tables.is_empty() && masked.is_empty() {
+            continue;
+        }
+        for table in &tables {
+            if let Some(d) = check_table(table, false) {
+                diags.push(d);
+            }
+        }
+        for table in &masked {
+            if let Some(d) = check_table(table, true) {
+                diags.push(d);
+            }
+        }
+    }
+    diags.extend(namespace_claims(ctx, m, def, unit, phase));
+    diags
+}
+
+/// Manifest ownership beyond tables: cache prefixes, events, routes and
+/// env vars observed in call captures must be declared in the owning
+/// unit's manifest, per the `namespaces.locks` gates. Observed names come
+/// from the full (untruncated) capture metadata, not the 80-char payload.
+fn namespace_claims(
+    ctx: &RuleCtx<'_>,
+    m: &ParsedModule,
+    def: &'static super::context::RuleDef,
+    unit: Option<&super::context::UnitInfo>,
+    phase: Option<&str>,
+) -> Vec<Diagnostic> {
+    let Some(unit) = unit else { return Vec::new() };
+    let check_events = ctx.namespaces_lock("events");
+    let check_routes = ctx.namespaces_lock("routes");
+    let check_env = ctx.namespaces_lock("env");
+    let check_cache = ctx.namespaces_lock("cache_prefix");
+    if !check_events && !check_routes && !check_env && !check_cache {
+        return Vec::new();
+    }
+    let mut diags = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
+    for hits in m.captures.values() {
+        for hit in hits {
+            texts.extend(hit.metadata.values().cloned());
+            if let Some(symbol) = &hit.symbol {
+                texts.push(symbol.clone());
+            }
+            if let Some(payload) = &hit.payload {
+                texts.push(payload.clone());
+            }
+        }
+    }
+    let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    let mut report = |kind: &str, name: &str, declared: &str| -> Option<Diagnostic> {
+        if !seen.insert((kind.to_string(), name.to_string())) {
+            return None;
+        }
+        Some(emit_with_code(
+            def,
+            "CROSS_DOMAIN_NAMESPACE_ACCESS".into(),
+            format!("{kind} `{name}` used but not declared in manifest.{declared}"),
+            "declare the namespace in the manifest or move the sink to the owning unit",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            None,
+            m.domain.as_ref(),
+            Some(unit.id.as_str()),
+            phase,
+            None,
+            None,
+        ))
+    };
+    for text in &texts {
+        if check_events {
+            for name in emitted_events(text) {
+                if !owns_match(&unit.owns_events, &name) {
+                    if let Some(d) = report("event", &name, "owns_events") {
+                        diags.push(d);
+                    }
+                }
+            }
+            for name in subscribed_events(text) {
+                if !owns_match(&unit.owns_events, &name) && !owns_match(&unit.subscribes_events, &name) {
+                    if let Some(d) = report("event", &name, "subscribes_events") {
+                        diags.push(d);
+                    }
+                }
+            }
+        }
+        if check_routes {
+            for name in observed_routes(text) {
+                if !owns_match(&unit.owns_routes, &name) {
+                    if let Some(d) = report("route", &name, "owns_routes") {
+                        diags.push(d);
+                    }
+                }
+            }
+        }
+        if check_env {
+            for name in observed_env(text) {
+                if !owns_match(&unit.owns_env, &name) {
+                    if let Some(d) = report("env var", &name, "owns_env") {
+                        diags.push(d);
+                    }
+                }
+            }
+        }
+        if check_cache {
+            for prefix in observed_cache_prefixes(text) {
+                if !owns_match(&unit.owns_cache_prefixes, &prefix) {
+                    if let Some(d) = report("cache prefix", &prefix, "owns_cache_prefixes") {
+                        diags.push(d);
+                    }
+                }
+            }
         }
     }
     diags
+}
+
+/// A manifest ownership pattern matches a name exactly, or by trailing-`*`
+/// prefix (`payment.*`, `/v1/payments/*`, `PAYMENT_*`).
+fn owns_match(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|p| {
+        if let Some(prefix) = p.strip_suffix('*') {
+            name.starts_with(prefix)
+        } else {
+            p == name
+        }
+    })
+}
+
+/// First quoted string in `text` (single, double or backtick quotes).
+fn first_quoted(text: &str) -> Option<String> {
+    first_quoted_from(text, 0)
+}
+
+/// First quoted string at or after byte `from` in `text`.
+fn first_quoted_from(text: &str, from: usize) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = from.min(bytes.len());
+    while i < bytes.len() {
+        let q = bytes[i];
+        if q == b'"' || q == b'\'' || q == b'`' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != q {
+                if bytes[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            if let Some(name) = text.get(start..j.min(text.len())) {
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
+            }
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn emitted_events(text: &str) -> Vec<String> {
+    const VERBS: [&str; 6] = [".emit(", ".publish(", ".dispatch(", ".broadcast(", "send_event(", "emit_event("];
+    if !VERBS.iter().any(|v| text.contains(v)) {
+        return Vec::new();
+    }
+    first_quoted(text).into_iter().collect()
+}
+
+fn subscribed_events(text: &str) -> Vec<String> {
+    const VERBS: [&str; 4] = [".subscribe(", "subscribe(", ".on(", "add_listener("];
+    if !VERBS.iter().any(|v| text.contains(v)) {
+        return Vec::new();
+    }
+    first_quoted(text).into_iter().collect()
+}
+
+fn observed_routes(text: &str) -> Vec<String> {
+    const VERBS: [&str; 8] = [".route(", ".get(", ".post(", ".put(", ".patch(", ".delete(", ".handle(", "route("];
+    if !VERBS.iter().any(|v| text.contains(v)) {
+        return Vec::new();
+    }
+    match first_quoted(text) {
+        Some(name) if name.starts_with('/') => vec![name],
+        _ => Vec::new(),
+    }
+}
+
+fn observed_env(text: &str) -> Vec<String> {
+    if text.contains("process.env.") {
+        if let Some(after) = text.split("process.env.").nth(1) {
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            if !after[..end].is_empty() {
+                return vec![after[..end].to_string()];
+            }
+        }
+    }
+    // The env var name is the first quoted string in the env-access
+    // call's own argument list, not the first quoted string anywhere in
+    // the capture: a capture spanning `std::env::vars_os()` plus an
+    // unrelated `format!` string used to report the format string as an
+    // env var. Bare enumeration (`vars()` / `vars_os()`) names no var,
+    // so it observes nothing.
+    let at = ["env::var", "getenv", "os.environ", "os.getenv"]
+        .iter()
+        .filter_map(|m| text.find(m).map(|i| (i, m.len())))
+        .min_by_key(|(i, _)| *i);
+    let Some((i, len)) = at else {
+        return Vec::new();
+    };
+    let rest = &text[i + len..];
+    let end = rest.find([';', '\n']).unwrap_or(rest.len());
+    first_quoted_from(&rest[..end], 0).into_iter().collect()
+}
+
+fn observed_cache_prefixes(text: &str) -> Vec<String> {
+    let lowered = text.to_ascii_lowercase();
+    if !lowered.contains("cache") && !lowered.contains("redis") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let q = bytes[i];
+        if q == b'"' || q == b'\'' || q == b'`' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != q {
+                j += 1;
+            }
+            let literal = &text[start..j.min(text.len())];
+            if let Some(colon) = literal.find(':') {
+                let prefix = &literal[..colon + 1];
+                let head_ok = !prefix.is_empty()
+                    && prefix[..prefix.len() - 1]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                let tail_ok = literal[colon + 1..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c != ' ' && c != '/');
+                if head_ok
+                    && tail_ok
+                    && !literal.contains("://")
+                    && !out.contains(&prefix.to_string())
+                {
+                    out.push(prefix.to_string());
+                }
+            }
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 fn unbounded_queries(
@@ -1484,7 +1993,9 @@ fn unbounded_queries(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for (sql, span) in sql_statements(m) {
-        let Some((verb, _)) = sql_verb_table(&sql) else { continue };
+        let Some((verb, _, _)) = sql_verb_table(&sql) else {
+            continue;
+        };
         if verb != "select" {
             continue;
         }
@@ -1519,31 +2030,73 @@ fn expand_contract_ddl(
     let mut has_create = false;
     let mut drop_span: Option<kernel_ir::idl::module_ir::LineColSpan> = None;
     for (sql, span) in sql_statements(m) {
-        let lowered = sql.to_ascii_lowercase();
-        if lowered.starts_with("create table") || lowered.starts_with("create index") || lowered.starts_with("create unique") {
+        let lowered = sql.trim_start().to_ascii_lowercase();
+        if lowered.starts_with("create table")
+            || lowered.starts_with("create index")
+            || lowered.starts_with("create unique")
+        {
             has_create = true;
         }
-        if lowered.starts_with("drop table") || lowered.starts_with("drop column") || lowered.starts_with("drop index") {
+        if lowered.starts_with("drop table")
+            || lowered.starts_with("drop column")
+            || lowered.starts_with("drop index")
+        {
             drop_span = drop_span.or(span);
         }
     }
-    if !has_create || drop_span.is_none() {
+    // A standalone destructive DROP is a violation on its own: expand and
+    // contract are separate migrations with a release between them, so a
+    // DROP that never had a paired CREATE in the same file is not safe by
+    // virtue of being alone — it is a contract-phase drop with no expand.
+    let Some(drop_span) = drop_span else {
         return Vec::new();
-    }
+    };
+    let detail = if has_create {
+        format!("CREATE and DROP in the same migration {}", m.path.display())
+    } else {
+        format!(
+            "standalone DROP in migration {} (no paired CREATE)",
+            m.path.display()
+        )
+    };
     vec![emit_with_code(
         def,
         "EXPAND_AND_CONTRACT_DDL".into(),
-        format!("CREATE and DROP in the same migration {}", m.path.display()),
+        detail,
         "split into expand (create + dual-write) and contract (drop) migrations with a release between them",
         kernel_ir::idl::telemetry::Severity::Error,
         &m.path,
-        drop_span,
+        Some(drop_span),
         m.domain.as_ref(),
         unit.map(|u| u.id.as_str()),
         phase,
         None,
         None,
     )]
+}
+
+/// String-literal contents with quotes removed, so a call-site check
+/// cannot match its own pattern names inside a string (`"http.Get("` in
+/// a rule implementation is not an HTTP call). Escape-aware; triple-quoted
+/// Python strings are not handled — call text rarely spans them.
+fn strip_string_literals(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' || c == '\'' || c == '`' {
+            let iter = chars.by_ref();
+            while let Some(inner) = iter.next() {
+                if inner == '\\' {
+                    let _ = iter.next();
+                } else if inner == c {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn bounded_io(
@@ -1555,6 +2108,11 @@ fn bounded_io(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["purity"]) {
         let text = call_text(h);
+        // Match against code with string literals stripped: the pattern
+        // names themselves (`"http.Get("`, `".read()"`) occur as literals
+        // in rule implementations and test fixtures.
+        let code = strip_string_literals(&text);
+        let text = code.as_str();
         // The bound must be visible AT the read site: a detached
         // `let mut limited = stream.take(N); limited.read_to_end(..)`
         // hides the bound from the call expression (SCN-CMP-FNEVASION-UNBOUNDED_IO-RS),
@@ -1572,8 +2130,20 @@ fn bounded_io(
             Some("read_to_end on a detached reader (bound assigned earlier)")
         } else if text.contains(".recv()") && !text.contains("self.recv()") {
             Some("bare channel recv() without timeout")
-        } else if text.contains(".accept()") {
+        } else if text.contains(".accept()") || text.contains(".Accept()") {
             Some("accept() without a bound")
+        } else if text.contains("io.ReadAll(") && !text.contains("LimitReader") {
+            Some("io.ReadAll without an io.LimitReader bound")
+        } else if text.contains("http.Get(") {
+            Some("http.Get on the default client (no timeout/context)")
+        } else if text.contains("fetch(") && !text.contains("signal") {
+            Some("fetch without an AbortSignal")
+        } else if (text.contains("requests.get(") || text.contains("urlopen("))
+            && !text.contains("timeout")
+        {
+            Some("HTTP GET without a timeout")
+        } else if text.contains(".read()") {
+            Some("read() without a size bound")
         } else {
             None
         };
@@ -1602,29 +2172,30 @@ fn idempotent_mutations(
     unit: Option<&super::context::UnitInfo>,
     phase: Option<&str>,
 ) -> Vec<Diagnostic> {
-    const MUTATING: [&str; 14] = [
-        "post_", "create_", "insert_", "update_", "upsert_", "delete_", "remove_",
-        "charge_", "pay_", "refund_", "transfer_", "submit_", "enqueue_", "dispatch_",
-    ];
     const TOKENS: [&str; 8] = [
         "idempoten", "version", "dedup", "request_id", "client_token", "row_version",
         "if_match", "sequence",
     ];
     let mut diags = Vec::new();
     for h in m.captures.get("exports").into_iter().flatten() {
-        let Some(decl) = h.metadata.get("decl") else { continue };
-        let Some(fn_at) = decl.find("fn ") else { continue };
-        let after_fn = &decl[fn_at + 3..];
-        let name_end = after_fn
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(after_fn.len());
-        let name = &after_fn[..name_end];
-        if !MUTATING.iter().any(|v| name.starts_with(v)) {
+        let Some(decl) = h.metadata.get("decl") else {
+            continue;
+        };
+        let Some((name, name_end)) = mutation_entry_name(decl) else {
+            continue;
+        };
+        if !is_mutating_name(&name) {
             continue;
         }
-        let Some(open) = decl[fn_at..].find('(') else { continue };
-        let close = decl[fn_at + open..].find(')').map(|c| fn_at + open + c).unwrap_or(decl.len());
-        let params = &decl[fn_at + open + 1..close];
+        let Some(open) = decl[name_end..].find('(') else {
+            continue;
+        };
+        let params_start = name_end + open + 1;
+        let close = decl[params_start..]
+            .find(')')
+            .map(|c| params_start + c)
+            .unwrap_or(decl.len());
+        let params = &decl[params_start..close];
         if TOKENS.iter().any(|t| params.contains(t)) {
             continue;
         }
@@ -1644,6 +2215,68 @@ fn idempotent_mutations(
         ));
     }
     diags
+}
+
+/// Extract a mutating entrypoint name from an `exports` @decl capture in
+/// any language: Rust `pub fn create_x(`, TS `function createX(` /
+/// `createX(` (method shorthand), Go `func (r *S) CreateX(` /
+/// `func CreateX(`, Python `def create_x(` / `async def create_x(`.
+/// Returns the name and its end offset in `decl`.
+fn mutation_entry_name(decl: &str) -> Option<(String, usize)> {
+    let mut rest = decl.trim_start();
+    for prefix in ["export default ", "export ", "default ", "pub ", "async "] {
+        while let Some(stripped) = rest.strip_prefix(prefix) {
+            rest = stripped.trim_start();
+        }
+    }
+    let base = decl.len() - rest.len();
+    let name_start = if let Some(after) = rest.strip_prefix("function ") {
+        base + (rest.len() - after.len())
+    } else if let Some(after) = rest.strip_prefix("func ") {
+        let mut at = base + (rest.len() - after.len());
+        let tail = &decl[at..];
+        if let Some(after_paren) = tail.strip_prefix('(') {
+            if let Some(close) = after_paren.find(')') {
+                let after_close = &after_paren[close + 1..];
+                let skipped = after_close.len() - after_close.trim_start().len();
+                at += 1 + close + 1 + skipped;
+            }
+        }
+        at
+    } else if let Some(after) = rest.strip_prefix("def ") {
+        base + (rest.len() - after.len())
+    } else if let Some(after) = rest.strip_prefix("fn ") {
+        base + (rest.len() - after.len())
+    } else {
+        base
+    };
+    let tail = &decl[name_start..];
+    let name_end = tail
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(tail.len());
+    let name = &tail[..name_end];
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_string(), name_start + name_end))
+}
+
+/// A mutating entrypoint name in snake_case (`create_charge`) or
+/// camelCase (`createCharge`): the verb must be followed by `_`, an
+/// uppercase letter, or the end of the name, so `creator` does not match.
+fn is_mutating_name(name: &str) -> bool {
+    const VERBS: [&str; 14] = [
+        "post", "create", "insert", "update", "upsert", "delete", "remove", "charge", "pay",
+        "refund", "transfer", "submit", "enqueue", "dispatch",
+    ];
+    VERBS.iter().any(|verb| match name.strip_prefix(verb) {
+        Some(rest) => {
+            rest.is_empty()
+                || rest.starts_with('_')
+                || rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        }
+        None => false,
+    })
 }
 
 fn high_cardinality_labels(

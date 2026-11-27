@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 pub trait ScaffoldIoPort: Send + Sync {
-    /// Acquire the 2PC OS lock (`.lasagna/.lock`, create-new semantics).
+    /// Acquire the 2PC OS lock (`.lasagna/.lock`, kernel `flock` /
+    /// `LockFileEx` on the open file description; the kernel releases it
+    /// if this process dies).
     fn acquire_lock(&self, root: &Path) -> Result<(), String>;
     /// Stage writes under `.lasagna/tmp/init/` (validated), back up existing
     /// targets, then atomically rename them into place; roll back and purge

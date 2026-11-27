@@ -5,12 +5,13 @@ mod ports;
 mod core;
 mod adapters;
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::{ContractState, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, LanguagePlugin, SemanticEvalInput};
+use plugin_abi::idl::workspace_index::WorkspaceIndex;
 
 pub struct LangPythonPlugin;
 
@@ -26,8 +27,13 @@ impl LanguagePlugin for LangPythonPlugin {
         Some(tree_sitter_python::LANGUAGE.into())
     }
     fn grammar(&self) -> LanguageGrammar { flow::grammar() }
-    fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge> {
-        flow::resolve_imports(root, modules, &adapters::fs_pyproject::FsPyprojectAdapter)
+    fn resolve_imports(
+        &self,
+        index: &WorkspaceIndex,
+        manifests: &[(PathBuf, String)],
+        modules: &[ParsedModule],
+    ) -> Vec<ImportEdge> {
+        flow::resolve_imports(index, manifests, modules)
     }
     fn compiler_cmd(&self, unit: &UnitState) -> Option<CompilerSpec> {
         flow::compiler_cmd(unit, &adapters::fs_pyproject::FsPyprojectAdapter)

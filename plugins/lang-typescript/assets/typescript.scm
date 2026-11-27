@@ -9,12 +9,18 @@
 (enum_declaration name: (identifier) @exports) @decl
 (export_statement (lexical_declaration (variable_declarator name: (identifier) @exports))) @decl
 (export_statement (export_clause) @exports) @decl
+(method_signature name: (property_identifier) @exports) @decl
+(function_signature name: (identifier) @exports) @decl
+(export_statement value: (identifier) @exports) @decl
+(export_statement declaration: (class_declaration name: (type_identifier) @exports)) @decl
+(export_statement (export_clause (export_specifier name: (identifier) @exports))) @decl
+(export_statement (export_clause (export_specifier alias: (identifier) @exports))) @decl
 
 ; @lasagna-query imports
 (import_statement) @imports
 
 ; @lasagna-query stubs
-(throw_statement value: (new_expression constructor: (identifier) @stub_id (#eq? @stub_id "NotImplementedError"))) @stubs
+(throw_statement (new_expression constructor: (identifier) @stub_id (#eq? @stub_id "NotImplementedError"))) @stubs
 
 ; @lasagna-query sql_tables
 ((string) @sql_tables (#match? @sql_tables "(?i)^[ \t]*(select|insert|update|delete|create|drop|alter)[ \t\n]")) @sql_stmt
@@ -39,7 +45,7 @@
 ; @lasagna-query flow_math
 (function_declaration
   name: (identifier) @flow_fn
-  body: (statement_block (binary_expression operator: "+") @flow_math))
+  body: (statement_block (expression_statement (binary_expression left: (_) "+" right: (_)) @flow_math)))
 ; arithmetic inside lexical declarations, returns and nested block tails
 (function_declaration
   name: (identifier) @flow_fn
@@ -49,22 +55,22 @@
   body: (statement_block (return_statement (binary_expression) @flow_math)))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (statement_block (if_statement consequence: (statement_block (binary_expression) @flow_math))))
+  body: (statement_block (if_statement consequence: (statement_block (expression_statement (binary_expression) @flow_math)))))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (statement_block (for_statement body: (statement_block (binary_expression) @flow_math))))
+  body: (statement_block (for_statement body: (statement_block (expression_statement (binary_expression) @flow_math)))))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (statement_block (binary_expression operator: "-") @flow_math))
+  body: (statement_block (expression_statement (binary_expression left: (_) "-" right: (_)) @flow_math)))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (statement_block (binary_expression operator: "*") @flow_math))
+  body: (statement_block (expression_statement (binary_expression left: (_) "*" right: (_)) @flow_math)))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (statement_block (binary_expression operator: "/") @flow_math))
+  body: (statement_block (expression_statement (binary_expression left: (_) "/" right: (_)) @flow_math)))
 (function_declaration
   name: (identifier) @flow_fn
-  body: (statement_block (binary_expression operator: "%") @flow_math))
+  body: (statement_block (expression_statement (binary_expression left: (_) "%" right: (_)) @flow_math)))
 
 ; @lasagna-query loop_io
 ; any member call inside a loop body — not just the hardcoded `ports`
@@ -94,7 +100,20 @@
 (type_alias_declaration) @primitives
 
 ; @lasagna-query slop
-(return_statement value: [(true) (false) (number) (string) (template_string)]) @slop
+; Only a whole-body literal return is slop: `function f() { return false; }`.
+; An early `return <literal>;` arm inside a larger body is ordinary control
+; flow and stays legal (matches rust.scm). The anchors require the return
+; to be the sole statement of the body.
+(function_declaration
+  name: (identifier) @fn
+  parameters: (formal_parameters) @params
+  body: (statement_block
+    . (return_statement . [(true) (false) (number) (string) (template_string) (null)] @tail_lit .) .)) @slop
+(method_definition
+  name: (property_identifier) @fn
+  parameters: (formal_parameters) @params
+  body: (statement_block
+    . (return_statement . [(true) (false) (number) (string) (template_string) (null)] @tail_lit .) .)) @slop
 (catch_clause body: (statement_block) @slop (#eq? @slop "{}"))
 (function_declaration name: (identifier) @fn parameters: (formal_parameters) @params body: (statement_block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
 
@@ -104,6 +123,13 @@
 (class_declaration name: (type_identifier) @stems)
 (interface_declaration name: (type_identifier) @stems)
 (method_definition name: (property_identifier) @stems)
-(const_declaration (variable_declarator name: (identifier) @stems))
+(lexical_declaration (variable_declarator name: (identifier) @stems))
 (public_field_definition name: (property_identifier) @stems)
 (type_alias_declaration name: (type_identifier) @stems)
+
+; @lasagna-query erasure
+; Swallowed errors: empty `catch {}` and `.catch(() => {})` handlers.
+(catch_clause body: (statement_block) @erased_block (#eq? @erased_block "{}")) @erasure
+(call_expression
+  function: (member_expression property: (property_identifier) @erased_prop (#eq? @erased_prop "catch"))
+  arguments: (arguments (arrow_function body: (statement_block) @erased_block (#eq? @erased_block "{}")))) @erasure

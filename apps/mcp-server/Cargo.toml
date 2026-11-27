@@ -24,6 +24,7 @@ plugin-rule-topology = { path = "../../plugins/rule-topology" }
 plugin-rule-dag-purity = { path = "../../plugins/rule-dag-purity" }
 plugin-ctx-bpe = { path = "../../plugins/ctx-bpe" }
 plugin-cmd-scaffolder = { path = "../../plugins/cmd-scaffolder" }
+plugin-sync-harnesses = { path = "../../plugins/sync-harnesses" }
 blake3.workspace = true
 serde_json.workspace = true
 serde_yml.workspace = true

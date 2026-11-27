@@ -4,25 +4,36 @@ use serde::{Deserialize, Serialize};
 pub struct PhaseId(pub String);
 
 impl PhaseId {
-    pub fn rank(&self) -> Option<u8> {
-        let digits = self.0.strip_prefix('P')?;
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse::<u8>().ok()
-    }
-
-    pub fn rank_or_zero(&self) -> u8 {
-        self.rank().unwrap_or(0)
+    /// Rank of this phase inside a `LifecycleSchema`: the schema is the
+    /// only rank authority — phase ids carry no ordering by spelling.
+    pub fn rank_in(&self, schema: &LifecycleSchema) -> Option<u32> {
+        schema.rank_of(self)
     }
 }
 
-pub fn phase_rank_of(phase: &str) -> Option<u8> {
-    let digits = phase.strip_prefix('P')?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<u8>().ok()
+/// Rank of a phase id inside a serialized `LifecycleSchema` value
+/// (`cfg.lifecycle_schema.phases`: `[{id, rank, ...}]`, as produced by
+/// `global_rule_config`). Rule plugins that only see the JSON config
+/// look the rank up here instead of parsing the phase id.
+pub fn schema_phase_rank(cfg: &serde_json::Value, id: &str) -> Option<u8> {
+    let phases = cfg
+        .get("lifecycle_schema")
+        .and_then(|s| s.get("phases"))
+        .or_else(|| {
+            cfg.get("snapshot")
+                .and_then(|s| s.get("lifecycle_schema"))
+                .and_then(|s| s.get("phases"))
+        })?;
+    phases.as_array()?.iter().find_map(|phase| {
+        if phase.get("id").and_then(serde_json::Value::as_str) == Some(id) {
+            phase
+                .get("rank")
+                .and_then(serde_json::Value::as_u64)
+                .map(|rank| rank as u8)
+        } else {
+            None
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -63,6 +74,14 @@ impl Default for LifecycleSchema {
             initial_phase: PhaseId(String::new()),
             phases: Vec::new(),
         }
+    }
+}
+
+impl LifecycleSchema {
+    /// Rank of a phase by id, from this schema's own `PhaseSpec` list.
+    /// `None` when the phase is not in the schema.
+    pub fn rank_of(&self, id: &PhaseId) -> Option<u32> {
+        self.phases.iter().find(|spec| &spec.id == id).map(|spec| spec.rank)
     }
 }
 

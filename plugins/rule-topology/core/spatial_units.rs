@@ -141,7 +141,7 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
         let phase_rank = manifest
             .and_then(|m| m.get("phase"))
             .and_then(Value::as_str)
-            .and_then(kernel_ir::idl::lifecycle::phase_rank_of)
+            .and_then(|phase| kernel_ir::idl::lifecycle::schema_phase_rank(cfg, phase))
             .map(u32::from)
             .unwrap_or(0);
         let mut layers = BTreeMap::new();
@@ -169,7 +169,14 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let phantom_claims = ["owns_tables", "owns_events", "owns_routes", "owns_env"]
+        let phantom_claims = [
+            "owns_tables",
+            "owns_events",
+            "owns_routes",
+            "owns_env",
+            "owns_cache_prefixes",
+            "subscribes_events",
+        ]
             .iter()
             .flat_map(|field| {
                 manifest

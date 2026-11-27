@@ -36,7 +36,7 @@ pub fn build_report(
         Some(committed) if committed == fresh_gen_blake3 => true,
         Some(_) => {
             violations.push(CodegenViolationRow {
-                file: idl_path.with_file_name("gen").join("drift"),
+                file: registry::gen_dir_of(idl_path).join("drift"),
                 line: 1,
                 col: 1,
                 rule_id: "CODEGEN_PARITY_MISMATCH".into(),

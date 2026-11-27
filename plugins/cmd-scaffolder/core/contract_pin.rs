@@ -5,11 +5,20 @@ use plugin_abi::idl::hooks::PluginErr;
 
 /// Predicted ABI pin for a freshly extracted contract: the workspace
 /// assembler hashes the contract's layer-dir content followed by the
-/// qualified contract id (ARCH §4.1 contract pin); a manifest-only P1
-/// skeleton carries empty layer content.
-pub fn extracted_contract_abi(out_id: &str) -> String {
+/// qualified contract id (ARCH §4.1 contract pin). `layer_files` carries
+/// the contract's layer content as `(relative path, bytes)` pairs; a
+/// manifest-only P1 skeleton passes an empty slice, and the hash then
+/// degrades exactly to the qualified-id hash.
+pub fn extracted_contract_abi(out_id: &str, layer_files: &[(&str, &[u8])]) -> String {
     let qualified = format!("contracts.{out_id}");
+    let mut files: Vec<(&str, &[u8])> = layer_files.to_vec();
+    files.sort_by(|a, b| a.0.cmp(b.0));
     let mut hasher = blake3::Hasher::new();
+    for (path, bytes) in files {
+        hasher.update(path.as_bytes());
+        hasher.update(&bytes.len().to_le_bytes());
+        hasher.update(bytes);
+    }
     hasher.update(qualified.as_bytes());
     hasher.finalize().to_hex().to_string()
 }
@@ -53,15 +62,20 @@ pub fn contract_pin_targets(
     Ok((new_hash, targets))
 }
 
-/// Pure text splice: replace the `pinned_abi_hash` paired with
-/// `contract_id: contracts.<id>` in a consumer manifest (both block and
-/// inline-flow manifest styles), preserving file format.
+/// YAML-aware splice: replace the `pinned_abi_hash` paired with
+/// `contract_id: contracts.<id>` in a consumer manifest, preserving file
+/// format. The `contract_id` scalar may be bare or quoted (single/double)
+/// and the pair may sit in a block mapping or an inline flow mapping
+/// (`- { contract_id: ..., pinned_abi_hash: "..." }`). The document is
+/// parsed with `serde_yml` before and after the edit so a splice that
+/// would break YAML is refused instead of committed.
 pub fn splice_pinned_hash(text: &str, contract_id: &str, new_hash: &str) -> Result<String, PluginErr> {
+    parse_yaml(text)?;
     let mut out: Vec<String> = Vec::new();
     let mut lines = text.lines().peekable();
     let mut spliced = false;
     while let Some(line) = lines.next() {
-        if !line.contains(&format!("contract_id: {contract_id}")) {
+        if contract_id_on_line(line).as_deref() != Some(contract_id) {
             out.push(line.to_string());
             continue;
         }
@@ -75,6 +89,7 @@ pub fn splice_pinned_hash(text: &str, contract_id: &str, new_hash: &str) -> Resu
             .is_some_and(|next| next.trim_start().starts_with("pinned_abi_hash:"));
         if next_is_pin {
             let next = lines.next().unwrap_or_default();
+            out.push(line.to_string());
             out.push(splice_hash_on_line(next, new_hash));
             spliced = true;
             continue;
@@ -91,29 +106,81 @@ pub fn splice_pinned_hash(text: &str, contract_id: &str, new_hash: &str) -> Resu
     if text.ends_with('\n') {
         result.push('\n');
     }
+    parse_yaml(&result)?;
     Ok(result)
 }
 
-/// Replace the hash literal on a `pinned_abi_hash: "<old>"` line while
-/// preserving the leading indent and any trailing tail (inline `}` form).
+fn parse_yaml(text: &str) -> Result<(), PluginErr> {
+    serde_yml::from_str::<serde_yml::Value>(text).map_err(|err| PluginErr {
+        code: "SCAFFOLD_PIN_FAULT".into(),
+        message: format!("manifest is not valid YAML: {err}"),
+    })?;
+    Ok(())
+}
+
+/// The `contract_id` scalar on a line, unquoted: `contract_id:
+/// "contracts.x"` and `{ contract_id: contracts.x, ... }` both yield
+/// `contracts.x`. Returns `None` when the line carries no `contract_id:`
+/// key.
+fn contract_id_on_line(line: &str) -> Option<String> {
+    let key = line.find("contract_id:")?;
+    let rest = line[key + "contract_id:".len()..].trim_start();
+    scalar_value(rest)
+}
+
+/// A YAML scalar at the start of `rest`: quoted (single/double) or bare
+/// (terminated by `,`, `}`, or whitespace).
+fn scalar_value(rest: &str) -> Option<String> {
+    let rest = rest.trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+    let first = rest.chars().next()?;
+    if first == '"' || first == '\'' {
+        let end = rest[1..].find(first)?;
+        return Some(rest[1..1 + end].to_string());
+    }
+    let end = rest
+        .find(|c: char| c == ',' || c == '}' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let value = &rest[..end];
+    if value.is_empty() {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+/// Replace the hash literal on a `pinned_abi_hash:` line while preserving
+/// the leading indent and any trailing tail (inline `}` form). Handles
+/// quoted and bare old values; a missing value gets a quoted one appended.
 fn splice_hash_on_line(line: &str, new_hash: &str) -> String {
     let Some(start) = line.find("pinned_abi_hash:") else { return line.to_string() };
     let head = &line[..start];
-    let rest = &line[start..];
-    let Some(q1) = rest.find('"') else {
+    let rest = &line[start + "pinned_abi_hash:".len()..];
+    let value_start = rest.len() - rest.trim_start().len();
+    let value_rest = &rest[value_start..];
+    if value_rest.is_empty() {
         return format!("{head}pinned_abi_hash: \"{new_hash}\"");
-    };
-    let Some(q2) = rest[q1 + 1..].find('"') else {
-        return format!("{head}pinned_abi_hash: \"{new_hash}\"");
-    };
-    let tail = &rest[q1 + 1 + q2 + 1..];
+    }
+    let first = value_rest.chars().next().unwrap_or('"');
+    if first == '"' || first == '\'' {
+        let Some(close) = value_rest[1..].find(first) else {
+            return format!("{head}pinned_abi_hash: \"{new_hash}\"");
+        };
+        let tail = &value_rest[1 + close + 1..];
+        return format!("{head}pinned_abi_hash: \"{new_hash}\"{tail}");
+    }
+    let end = value_rest
+        .find(|c: char| c == ',' || c == '}' || c.is_whitespace())
+        .unwrap_or(value_rest.len());
+    let tail = &value_rest[end..];
     format!("{head}pinned_abi_hash: \"{new_hash}\"{tail}")
 }
 
 /// Pure text splice: append a `depends_on` entry binding the owner to a
 /// newly extracted contract (block form when expanding `[]`).
 pub fn splice_new_contract_dep(text: &str, contract_id: &str, hash: &str) -> Result<String, PluginErr> {
-    if text.contains(&format!("contract_id: {contract_id}")) {
+    if text.lines().any(|line| contract_id_on_line(line).as_deref() == Some(contract_id)) {
         return splice_pinned_hash(text, contract_id, hash);
     }
     let entry = format!("  - {{ contract_id: {contract_id}, pinned_abi_hash: \"{hash}\" }}");

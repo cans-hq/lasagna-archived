@@ -17,8 +17,12 @@ use flow::guard_scope::{
 };
 use core::scope_guard::{SYNC_FENCE_BEGIN, SYNC_FENCE_END};
 
-fn fence_markers(root: &Path) -> (String, String) {
-    let defaults = (SYNC_FENCE_BEGIN.to_string(), SYNC_FENCE_END.to_string());
+fn sync_config(root: &Path) -> (String, String, Vec<PathBuf>) {
+    let defaults = (
+        SYNC_FENCE_BEGIN.to_string(),
+        SYNC_FENCE_END.to_string(),
+        vec![PathBuf::from("AGENTS.md")],
+    );
     // The lasagna.yaml fence read goes through the WorktreePort so no direct
     // std::fs happens outside adapters (WO-1.2.1).
     let worktree = GixWorktreeAdapter;
@@ -29,7 +33,11 @@ fn fence_markers(root: &Path) -> (String, String) {
         return defaults;
     };
     match serde_yml::from_str::<ResolvedGlobalConfig>(&raw) {
-        Ok(cfg) => (cfg.containment.sync.fence_begin, cfg.containment.sync.fence_end),
+        Ok(cfg) => (
+            cfg.containment.sync.fence_begin,
+            cfg.containment.sync.fence_end,
+            cfg.containment.sync.targets.into_iter().map(|target| target.file).collect(),
+        ),
         Err(_) => defaults,
     }
 }
@@ -39,13 +47,9 @@ pub struct ContainmentScopeHook;
 
 impl ScopeVerifyHook for ContainmentScopeHook {
     fn verify_l0_hard_locks(&self, root: &Path, hard_locks: &[String]) -> Result<Vec<Diagnostic>, PluginErr> {
-        let (fence_begin, fence_end) = if hard_locks.iter().any(|lock| lock == "AGENTS.md") {
-            fence_markers(root)
-        } else {
-            (SYNC_FENCE_BEGIN.to_string(), SYNC_FENCE_END.to_string())
-        };
+        let (fence_begin, fence_end, sync_targets) = sync_config(root);
         let ports = ContainmentPorts::new(&GixWorktreeAdapter, &SshSignerAdapter);
-        verify_l0_hard_locks(root, hard_locks, &fence_begin, &fence_end, &ports)
+        verify_l0_hard_locks(root, hard_locks, &sync_targets, &fence_begin, &fence_end, &ports)
             .map_err(|e| PluginErr { code: "CONTAINMENT_FAULT".into(), message: format!("{e:?}") })
     }
 

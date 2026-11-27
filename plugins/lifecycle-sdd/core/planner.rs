@@ -14,9 +14,6 @@ use plugin_abi::idl::hooks::{
     PromoteBlocked, PromoteOpts, TransitionEvent, TransitionPlan,
 };
 const EXIT_LIFECYCLE: u8 = 2;
-fn phase_rank(id: &PhaseId) -> u32 {
-    u32::from(id.rank_or_zero())
-}
 fn phase_spec<'a>(snap: &'a WorkspaceSnapshot, id: &PhaseId) -> Option<&'a PhaseSpec> {
     snap.lifecycle_schema.phases.iter().find(|spec| &spec.id == id)
 }
@@ -140,9 +137,10 @@ fn pin_blockers(unit: &UnitState, snap: &WorkspaceSnapshot, floor: Option<&Phase
                 "re-pin the contract epoch after an additive change",
             ));
         }
-        let contract_rank = phase_rank(&contract.phase);
+        let contract_rank =
+            phase_spec(snap, &contract.phase).map(|spec| spec.rank).unwrap_or(0);
         if let Some(min_phase) = &pin.min_phase {
-            if contract_rank < phase_rank(min_phase) {
+            if contract_rank < phase_spec(snap, min_phase).map(|spec| spec.rank).unwrap_or(0) {
                 blockers.push(lifecycle_diag(
                     "lifecycle-sdd/pin-min-phase",
                     Severity::Error,
@@ -157,7 +155,7 @@ fn pin_blockers(unit: &UnitState, snap: &WorkspaceSnapshot, floor: Option<&Phase
             }
         }
         if let Some(floor) = floor {
-            if contract_rank < phase_rank(floor) {
+            if contract_rank < phase_spec(snap, floor).map(|spec| spec.rank).unwrap_or(0) {
                 blockers.push(lifecycle_diag(
                     "lifecycle-sdd/quarantine-floor",
                     Severity::Error,
@@ -217,7 +215,9 @@ fn implements_blockers(
         ));
     }
     if let Some(floor) = &spec.quarantine.min_upstream_phase {
-        if phase_rank(&contract.phase) < phase_rank(floor) {
+        if phase_spec(snap, &contract.phase).map(|spec| spec.rank).unwrap_or(0)
+            < phase_spec(snap, floor).map(|spec| spec.rank).unwrap_or(0)
+        {
             blockers.push(lifecycle_diag(
                 "lifecycle-sdd/implements-floor",
                 Severity::Error,
@@ -303,7 +303,7 @@ pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic
             ));
         }
         for pragma in &module.pragmas {
-            if phase_rank(&pragma.until) <= rank {
+            if phase_spec(snap, &pragma.until).map(|spec| spec.rank).unwrap_or(0) <= rank {
                 diags.push(lifecycle_diag(
                     "lifecycle-sdd/expired-pragma",
                     Severity::Warning,
@@ -389,7 +389,7 @@ pub fn plan_promote_unit(
             format!("target phase {} is not defined by the lifecycle schema", target.0),
             "promote to a phase declared by the lifecycle preset",
         ));
-        let plan = blocked_plan(unit, target, gates);
+        let plan = blocked_plan(unit, target, gates, snap);
         return Err(PromoteBlocked { plan, blockers, exit_code: EXIT_LIFECYCLE });
     };
     let requires_full_completion = snap.config.lifecycle.promote_requires_full_completion;
@@ -498,15 +498,66 @@ pub fn plan_promote_unit(
         Err(PromoteBlocked { plan, blockers, exit_code: EXIT_LIFECYCLE })
     }
 }
+/// Canonical gate rules per target rank: the full direct rule set for the
+/// phase as configured in `lasagna.yaml` `lifecycle.phase_overrides` (which
+/// is identical to the `sdd-5` preset in `core/schema.rs`). The planner
+/// checks these against the target `PhaseSpec.rules`, which carries only the
+/// phase's direct rules (lower-phase inheritance is applied by the pipeline
+/// via `effective_phase_spec`, not in the schema), so this list must stay
+/// exactly the direct set — no inherited rules, no omissions.
 fn canonical_target_rules(rank: u32) -> Vec<&'static str> {
     match rank {
-        1 => vec!["rule-dag-purity/no-function-bodies"],
-        2 => vec!["rule-dag-purity/zero-stubs", "rule-dag-purity/stub-only-impl"],
-        3 => vec!["rule-dag-purity/pure-only"],
+        1 => vec![
+            "rule-dag-purity/no-function-bodies",
+            "rule-dag-purity/no-branching-or-defaults",
+            "rule-dag-purity/no-untyped-escape-hatches",
+            "rule-dag-purity/no-premature-tests",
+        ],
+        2 => vec![
+            "rule-dag-purity/zero-stubs",
+            "rule-dag-purity/max-cognitive-complexity",
+            "rule-dag-purity/no-error-erasure",
+            "rule-dag-purity/no-io-in-loops",
+            "rule-dag-purity/stub-only-impl",
+            "rule-dag-purity/stubs-with-sentinels",
+            "rule-dag-purity/max-stubs-per-file",
+            "rule-dag-purity/no-silent-slop",
+            "rule-dag-purity/no-premature-tests",
+        ],
+        3 => vec![
+            "rule-dag-purity/zero-stubs",
+            "rule-dag-purity/pure-only",
+            "rule-dag-purity/require-pure-value-signatures",
+            "rule-dag-purity/no-premature-caching",
+            "rule-dag-purity/no-silent-resilience",
+            "rule-dag-purity/no-lossy-primitives",
+            "rule-dag-purity/require-valid-port-boundaries",
+            "rule-dag-purity/enforce-namespace-ownership",
+            "rule-dag-purity/require-bounded-io",
+            "rule-dag-purity/no-io-in-loops",
+            "rule-dag-purity/no-unbounded-queries",
+            "rule-dag-purity/require-idempotent-mutations",
+            "rule-dag-purity/no-high-cardinality-labels",
+            "rule-dag-purity/no-debug-noise",
+            "rule-dag-purity/no-insecure-dev-shortcuts",
+            "rule-dag-purity/no-shared-mutable-test-state",
+            "rule-dag-purity/require-behavioral-contract-pass",
+            "rule-dag-purity/no-premature-domain-tests",
+            "rule-topology/freeze-baseline",
+        ],
         4 => vec![
-            "rule-dag-purity/zero-dead-exports",
+            "rule-dag-purity/zero-stubs",
             "rule-dag-purity/require-reachability-bfs",
+            "rule-dag-purity/require-pinned-dependencies",
+            "rule-dag-purity/enforce-expand-and-contract-ddl",
             "rule-topology/rule-of-three-clones",
+            "rule-dag-purity/zero-dead-exports",
+            "rule-dag-purity/zero-unused-deps",
+            "rule-topology/zero-baselined-debt",
+            "rule-topology/max-pragmas-per-unit",
+            "rule-topology/zero-phantom-ownership",
+            "rule-dag-purity/no-stale-feature-flags",
+            "rule-topology/strict-single-file-dir",
         ],
         _ => Vec::new(),
     }
@@ -652,7 +703,9 @@ fn app_mount_gates(
                 let Some(floor) = floor else {
                     continue;
                 };
-                if phase_rank(&contract.phase) < phase_rank(floor) {
+                if phase_spec(snap, &contract.phase).map(|spec| spec.rank).unwrap_or(0)
+                    < phase_spec(snap, floor).map(|spec| spec.rank).unwrap_or(0)
+                {
                     diags.push(lifecycle_diag(
                         "lifecycle-sdd/app-mount-floor",
                         Severity::Error,
@@ -740,7 +793,7 @@ pub fn evaluate_target_phase_entry(input: &LifecycleEvalInput<'_>, target: &Phas
             ));
         }
         for pragma in &module.pragmas {
-            if phase_rank(&pragma.until) <= rank {
+            if phase_spec(snap, &pragma.until).map(|spec| spec.rank).unwrap_or(0) <= rank {
                 diags.push(lifecycle_diag(
                     "lifecycle-sdd/expired-pragma-target",
                     Severity::Error,
@@ -763,10 +816,11 @@ fn blocked_plan(
     unit: &UnitState,
     target: &PhaseId,
     gates: Vec<GateCheckItem>,
+    snap: &WorkspaceSnapshot,
 ) -> TransitionPlan {
     let fallback = kernel_ir::idl::lifecycle::PhaseSpec {
         id: target.clone(),
-        rank: phase_rank(target),
+        rank: phase_spec(snap, target).map(|spec| spec.rank).unwrap_or(0),
         allowed_next: Vec::new(),
         approval: ApprovalPolicy::Signed,
         escalate_signed_if: Vec::new(),
@@ -1006,7 +1060,9 @@ pub fn build_manifest_updates(
     let stamped = |mut manifest: DomainManifest| {
         let from_phase = manifest.phase.clone();
         manifest.phase = target.clone();
-        if phase_rank(target) < phase_rank(&from_phase) {
+        if phase_spec(snap, target).map(|spec| spec.rank).unwrap_or(0)
+            < phase_spec(snap, &from_phase).map(|spec| spec.rank).unwrap_or(0)
+        {
             manifest.phase_anchors.insert(from_phase, anchor_sha.to_string());
             manifest
                 .phase_anchors

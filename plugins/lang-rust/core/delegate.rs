@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::module_ir::{LineColSpan, ParsedModule};
-use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
+use kernel_ir::idl::module_ir::ParsedModule;
+use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
+use plugin_abi::idl::workspace_index::semantic_diag;
 
 const EXIT_LANG: u8 = 5;
 
@@ -16,10 +17,6 @@ fn base_env() -> BTreeMap<String, String> {
 
 fn is_rust(unit: &UnitState) -> bool {
     unit.manifest.language == "rust"
-}
-
-fn phase_rank(id: &PhaseId) -> u32 {
-    u32::from(id.rank_or_zero())
 }
 
 pub fn cargo_check_spec(unit: &UnitState, package_name: &str) -> Option<CompilerSpec> {
@@ -114,51 +111,6 @@ fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
         || module.path.strip_prefix(&unit.root_dir).is_ok()
 }
 
-fn semantic_diag(
-    rule_id: &str,
-    severity: Severity,
-    unit: &UnitState,
-    phase: &PhaseId,
-    file: &PathBuf,
-    span: Option<LineColSpan>,
-    message: String,
-    hint: &str,
-) -> Diagnostic {
-    Diagnostic {
-        rule_id: rule_id.to_string(),
-        severity,
-        domain: Some(unit.manifest.id.clone()),
-        file: file.clone(),
-        span,
-        message,
-        agent_fix_hint: hint.to_string(),
-        exit_code: EXIT_LANG,
-        pipeline_layer: PipelineLayer::L4,
-        unit: Some(unit.manifest.id.0.clone()),
-        phase: Some(phase.clone()),
-        symbol: None,
-        snippet: None,
-        actions: Vec::new(),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn semantic_diag_exit(
-    rule_id: &str,
-    severity: Severity,
-    exit: u8,
-    unit: &UnitState,
-    phase: &PhaseId,
-    file: &PathBuf,
-    span: Option<LineColSpan>,
-    message: String,
-    hint: &str,
-) -> Diagnostic {
-    let mut diag = semantic_diag(rule_id, severity, unit, phase, file, span, message, hint);
-    diag.exit_code = exit;
-    diag
-}
-
 fn unused_dependency_gate(
     input: &SemanticEvalInput<'_>,
     unit: &UnitState,
@@ -217,7 +169,7 @@ fn unused_dependency_gate(
         if input.compiler_diagnostics.iter().any(|d| d.message.contains(&dep)) {
             continue;
         }
-        diags.push(semantic_diag_exit(
+        diags.push(semantic_diag(
             "rule-dag-purity/zero-unused-deps",
             Severity::Error,
             3,
@@ -269,14 +221,17 @@ fn unpinned_dependency_gate(
                     },
                     cargo_toml::Dependency::Inherited(_) => continue,
                 };
+                // A bare SemVer requirement ("1.5.5") is an implicit caret
+                // range (^1.5.5), not an exact pin: only an explicit `=`
+                // prefix pins the exact version.
                 let floating = version.is_empty()
                     || version == "*"
                     || version == "latest"
-                    || (!version.starts_with('=') && (version.contains('^') || version.contains('~')));
+                    || !version.starts_with('=');
                 if !floating {
                     continue;
                 }
-                diags.push(semantic_diag_exit(
+                diags.push(semantic_diag(
                     "rule-dag-purity/require-pinned-dependencies",
                     Severity::Error,
                     1,
@@ -338,7 +293,7 @@ fn stale_feature_flag_gate(
         .iter()
         .filter(|f| f.as_str() != "default" && !used.contains(*f))
         .map(|feature| {
-            semantic_diag_exit(
+            semantic_diag(
                 "rule-dag-purity/no-stale-feature-flags",
                 Severity::Error,
                 3,
@@ -381,7 +336,7 @@ fn import_root(specifier: &str) -> &str {
 pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;
     let phase = &input.target_phase;
-    let rank = phase_rank(phase);
+    let rank = input.lifecycle_schema.rank_of(phase).unwrap_or(0);
     let mut diags: Vec<Diagnostic> = Vec::new();
 
     for module in input.modules {
@@ -398,6 +353,7 @@ pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
                     diags.push(semantic_diag(
                         "lang-rust/port-boundary-bypass",
                         port_boundary_severity(rank),
+                        EXIT_LANG,
                         unit,
                         phase,
                         &module.path,
@@ -419,6 +375,7 @@ pub fn eval_rust_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
                 diags.push(semantic_diag(
                     "lang-rust/require-behavioral-contract-pass",
                     Severity::Warning,
+                    EXIT_LANG,
                     unit,
                     phase,
                     &unit.root_dir.join("manifest.yaml"),

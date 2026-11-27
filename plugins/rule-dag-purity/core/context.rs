@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use kernel_ir::idl::lifecycle::schema_phase_rank;
 use kernel_ir::idl::module_ir::{AstCaptureHit, InlinePragma, LineColSpan, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
@@ -73,8 +74,6 @@ fn rule_name_form(def: &RuleDef) -> String {
         .collect()
 }
 
-
-pub(crate) use kernel_ir::idl::lifecycle::phase_rank_of;
 
 pub(crate) fn layer_str(layer: LayerKind) -> &'static str {
     match layer {
@@ -161,13 +160,18 @@ pub(crate) struct UnitInfo {
     pub kind: String,
     pub root: String,
     pub phase: Option<String>,
+    /// Rank of `phase` from the workspace lifecycle schema, resolved once
+    /// at construction — phase ids carry no ordering by spelling.
+    pub rank: Option<u8>,
     pub allowed_layers: Vec<String>,
     pub layers: BTreeMap<String, usize>,
     pub owns_tables: Vec<String>,
     pub reads_tables: Vec<String>,
     pub owns_events: Vec<String>,
+    pub subscribes_events: Vec<String>,
     pub owns_routes: Vec<String>,
     pub owns_env: Vec<String>,
+    pub owns_cache_prefixes: Vec<String>,
     pub entrypoint: Option<String>,
     pub rules: Vec<RawRule>,
     /// PhaseSpec.lexical_bans for the owning unit: (target glob, banned tokens).
@@ -176,7 +180,7 @@ pub(crate) struct UnitInfo {
 
 impl UnitInfo {
     pub(crate) fn phase_rank(&self) -> Option<u8> {
-        self.phase.as_deref().and_then(phase_rank_of)
+        self.rank
     }
 }
 
@@ -286,7 +290,7 @@ impl<'a> RuleCtx<'a> {
         let units_v = cfg.get("units").or_else(|| cfg.get("snapshot").and_then(|s| s.get("units")));
         if let Some(map) = units_v.and_then(Value::as_object) {
             for (key, uv) in map {
-                if let Some(unit) = parse_unit_value(key, uv) {
+                if let Some(unit) = parse_unit_value(key, uv, cfg) {
                     out.insert(unit.id.clone(), unit);
                 }
             }
@@ -310,7 +314,7 @@ impl<'a> RuleCtx<'a> {
         if let Some(map) = cfg.get("phase_rules").and_then(Value::as_object) {
             let mut phases: Vec<(u8, Vec<RawRule>)> = Vec::new();
             for (phase, rv) in map {
-                if let Some(rank) = phase_rank_of(phase) {
+                if let Some(rank) = schema_phase_rank(cfg, phase) {
                     phases.push((rank, rules_from_value(rv)));
                 }
             }
@@ -323,7 +327,7 @@ impl<'a> RuleCtx<'a> {
         let overrides = cfg_section(cfg, "lifecycle").and_then(|l| l.get("phase_overrides"));
         if let Some(map) = overrides.and_then(Value::as_object) {
             for (phase, delta) in map {
-                if let Some(rank) = phase_rank_of(phase) {
+                if let Some(rank) = schema_phase_rank(cfg, phase) {
                     let rules = match delta.get("rules") {
                         Some(rv) => rules_from_value(rv),
                         None => Vec::new(),
@@ -339,7 +343,7 @@ impl<'a> RuleCtx<'a> {
                 .and_then(|s| s.get("phases"));
             if let Some(list) = schema.and_then(Value::as_array) {
                 for phase in list {
-                    let rank = phase.get("id").and_then(Value::as_str).and_then(phase_rank_of);
+                    let rank = phase.get("rank").and_then(Value::as_u64).map(|rank| rank as u8);
                     if let Some(rank) = rank {
                         let rules = match phase.get("rules") {
                             Some(rv) => rules_from_value(rv),
@@ -358,12 +362,13 @@ impl<'a> RuleCtx<'a> {
     }
 
     pub(crate) fn unit_of(&self, path: &Path) -> Option<UnitInfo> {
-        let path_str = match path.to_str() {
-            Some(s) => s,
-            None => return None,
-        };
+        // Windows paths arrive with `\` separators; the unit roots in cfg
+        // use `/`, so normalize before any prefix comparison.
+        let path_str = normalize_slashes(path.to_string_lossy().as_ref());
+        let path_str = path_str.as_str();
         for unit in self.units.values() {
-            if unit.root.is_empty() {
+            let root = normalize_slashes(&unit.root);
+            if root.is_empty() {
                 if let Some(seg) = path_str.split('/').nth(1) {
                     if seg == unit.id {
                         return Some(unit.clone());
@@ -371,7 +376,7 @@ impl<'a> RuleCtx<'a> {
                 }
                 continue;
             }
-            if path_str == unit.root || path_str.starts_with(&format!("{}/", unit.root)) {
+            if path_str == root || path_str.starts_with(&format!("{}/", root)) {
                 return Some(unit.clone());
             }
         }
@@ -391,18 +396,23 @@ impl<'a> RuleCtx<'a> {
                 continue;
             }
             let owner = cv.get("owner_domain").and_then(Value::as_str).unwrap_or(leaf).to_string();
+            let phase = cv.get("phase").and_then(Value::as_str).map(str::to_string);
+            let rank = phase.as_deref().and_then(|id| schema_phase_rank(self.raw, id));
             return Some(UnitInfo {
                 id: owner,
                 kind: "contract".to_string(),
                 root,
-                phase: cv.get("phase").and_then(Value::as_str).map(str::to_string),
+                phase,
+                rank,
                 allowed_layers: Vec::new(),
                 layers: BTreeMap::new(),
                 owns_tables: Vec::new(),
                 reads_tables: Vec::new(),
                 owns_events: Vec::new(),
+                subscribes_events: Vec::new(),
                 owns_routes: Vec::new(),
                 owns_env: Vec::new(),
+                owns_cache_prefixes: Vec::new(),
                 entrypoint: None,
                 rules: Vec::new(),
                 lexical_bans: Vec::new(),
@@ -412,11 +422,21 @@ impl<'a> RuleCtx<'a> {
     }
 
     pub(crate) fn phase_fallback_rank(&self) -> Option<u8> {
-        self.phase_fallback.as_deref().and_then(phase_rank_of)
+        self.phase_fallback.as_deref().and_then(|id| schema_phase_rank(self.raw, id))
     }
 
     pub(crate) fn topology(&self) -> Option<&'a Value> {
         self.topology
+    }
+
+    /// A `namespaces.locks.<key>` gate (e.g. `events`, `routes`, `env`,
+    /// `cache_prefix`): on unless the config explicitly disables it.
+    pub(crate) fn namespaces_lock(&self, key: &str) -> bool {
+        self.namespaces
+            .and_then(|n| n.get("locks"))
+            .and_then(|l| l.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
     }
 
 
@@ -556,7 +576,7 @@ impl<'a> RuleCtx<'a> {
             if p.reason.trim().is_empty() {
                 return false;
             }
-            let until = phase_rank_of(p.until.0.as_str());
+            let until = schema_phase_rank(self.raw, &p.until.0);
             match (cur, until) {
                 (Some(c), Some(u)) => c < u && u <= c.saturating_add(self.pragma_horizon()),
                 (Some(_), None) => false,
@@ -603,7 +623,7 @@ impl<'a> RuleCtx<'a> {
         if self.non_suppressible_target(def) {
             return Some(format!("pragma targets non-suppressible rule `{}`", def.code));
         }
-        let until = phase_rank_of(p.until.0.as_str());
+        let until = schema_phase_rank(self.raw, &p.until.0);
         match (cur, until) {
             (Some(c), Some(u)) if c >= u => Some(format!(
                 "pragma for `{}` expired: current phase rank {} >= until rank {}",
@@ -672,7 +692,14 @@ fn rule_id_matches(rule_id: &str, def: &RuleDef) -> bool {
         || rule_id.eq_ignore_ascii_case(&def.code)
 }
 
-fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
+/// On Windows a unit root in cfg (`contracts/kernel-ir`) and a module
+/// path from the OS (`contracts\kernel-ir\...`) use different separators;
+/// compare on the `/` form everywhere.
+fn normalize_slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+fn parse_unit_value(key: &str, uv: &Value, cfg: &Value) -> Option<UnitInfo> {
     let manifest = uv.get("manifest");
     let id = match manifest.and_then(|m| m.get("id")).and_then(Value::as_str) {
         Some(s) => s.to_string(),
@@ -683,13 +710,14 @@ fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
         None => "domain".to_string(),
     };
     let root = match uv.get("root_dir").and_then(Value::as_str) {
-        Some(s) => s.to_string(),
+        Some(s) => normalize_slashes(s),
         None => String::new(),
     };
     let phase = manifest
         .and_then(|m| m.get("phase"))
         .and_then(Value::as_str)
         .map(str::to_string);
+    let rank = phase.as_deref().and_then(|id| schema_phase_rank(cfg, id));
     let mut layers = BTreeMap::new();
     if let Some(map) = uv.get("layers").and_then(Value::as_object) {
         for (layer, files) in map {
@@ -728,13 +756,16 @@ fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
         kind,
         root,
         phase,
+        rank,
         allowed_layers: str_list(manifest.and_then(|m| m.get("allowed_layers"))),
         layers,
         owns_tables: str_list(manifest.and_then(|m| m.get("owns_tables"))),
         reads_tables: str_list(manifest.and_then(|m| m.get("reads_tables"))),
         owns_events: str_list(manifest.and_then(|m| m.get("owns_events"))),
+        subscribes_events: str_list(manifest.and_then(|m| m.get("subscribes_events"))),
         owns_routes: str_list(manifest.and_then(|m| m.get("owns_routes"))),
         owns_env: str_list(manifest.and_then(|m| m.get("owns_env"))),
+        owns_cache_prefixes: str_list(manifest.and_then(|m| m.get("owns_cache_prefixes"))),
         entrypoint: manifest
             .and_then(|m| m.get("reachability"))
             .and_then(|r| r.get("entrypoint"))
@@ -746,6 +777,7 @@ fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
 }
 
 pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
+    let path_str = normalize_slashes(path_str);
     let mut segs = path_str.split('/');
     let first = segs.next()?;
     let second = segs.next()?;
@@ -766,13 +798,16 @@ pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
         kind: kind.to_string(),
         root: format!("{}/{}", first, second),
         phase: None,
+        rank: None,
         allowed_layers: Vec::new(),
         layers: BTreeMap::new(),
         owns_tables: Vec::new(),
         reads_tables: Vec::new(),
         owns_events: Vec::new(),
+        subscribes_events: Vec::new(),
         owns_routes: Vec::new(),
         owns_env: Vec::new(),
+        owns_cache_prefixes: Vec::new(),
         entrypoint: None,
         rules: Vec::new(),
         lexical_bans: Vec::new(),
@@ -781,9 +816,10 @@ pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
 
 pub(crate) fn target_applies(active: &ActiveRule, path: &Path, unit: Option<&UnitInfo>) -> bool {
     let path_str = match path.to_str() {
-        Some(s) => s,
+        Some(s) => normalize_slashes(s),
         None => return false,
     };
+    let path_str = path_str.as_str();
     let (root, id) = match unit {
         Some(u) => (u.root.clone(), u.id.clone()),
         None => match synthesize_unit(path_str) {

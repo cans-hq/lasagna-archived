@@ -2,9 +2,16 @@
 mod wiring;
 #[path = "mcp-server.workers.rs"]
 mod workers;
+#[path = "mcp-server.promote.rs"]
+mod promote;
 
-use std::io::{BufRead, Write};
-use std::net::TcpListener;
+use std::collections::HashMap;
+use std::io::{BufRead, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc, Arc, Mutex,
+};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -82,6 +89,143 @@ fn run_stdio(root: &PathBuf) -> i32 {
     0
 }
 
+/// Live SSE sessions: session id -> channel feeding that connection's
+/// `text/event-stream` frames. A `POST /message` hands its JSON-RPC result
+/// to the matching session; dropping the sender ends the stream.
+type SessionRegistry = Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>;
+
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn next_session_id() -> String {
+    let n = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{n:x}-{nanos:x}")
+}
+
+/// Minimal HTTP/1.1 request read: request line + headers + `Content-Length`
+/// body. Returns `(method, target, body)`.
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+    let mut reader = std::io::BufReader::new(stream.try_clone().ok()?);
+    let mut head: Vec<u8> = Vec::new();
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).ok()?;
+        if n == 0 {
+            return None;
+        }
+        head.extend_from_slice(line.as_bytes());
+        if line == "\r\n" {
+            break;
+        }
+        if head.len() > 65_536 {
+            return None;
+        }
+    }
+    let head_text = String::from_utf8_lossy(&head);
+    let mut lines = head_text.lines();
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("").to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader.read_exact(&mut body).ok()?;
+    }
+    Some((method, target, body))
+}
+
+/// `GET /sse`: real HTTP `text/event-stream` framing. The first frame is
+/// the MCP `endpoint` event naming this session's `POST /message` URL;
+/// every later JSON-RPC result arrives as a `data:` frame on this stream.
+fn handle_sse_stream(mut stream: TcpStream, registry: &SessionRegistry) {
+    let session = next_session_id();
+    let (tx, rx) = mpsc::channel::<String>();
+    if registry.lock().map(|mut reg| reg.insert(session.clone(), tx)).is_err() {
+        return;
+    }
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n";
+    let endpoint = format!("event: endpoint\ndata: /message?session_id={session}\n\n");
+    if stream.write_all(head.as_bytes()).is_err()
+        || stream.write_all(endpoint.as_bytes()).is_err()
+        || stream.flush().is_err()
+    {
+        if let Ok(mut reg) = registry.lock() {
+            reg.remove(&session);
+        }
+        return;
+    }
+    while let Ok(payload) = rx.recv() {
+        let frame = format!("data: {payload}\n\n");
+        if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+            break;
+        }
+    }
+    if let Ok(mut reg) = registry.lock() {
+        reg.remove(&session);
+    }
+}
+
+/// `POST /message?session_id=…`: run the JSON-RPC request and deliver the
+/// result as an SSE `data:` frame on the matching `GET /sse` stream. The
+/// HTTP response itself is `202 Accepted` (the result travels on the
+/// stream, per the MCP SSE transport).
+fn handle_message(
+    root: &PathBuf,
+    mut stream: TcpStream,
+    target: &str,
+    body: &[u8],
+    registry: &SessionRegistry,
+) {
+    let session = target
+        .split("session_id=")
+        .nth(1)
+        .unwrap_or("")
+        .split('&')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let Some(tx) = registry
+        .lock()
+        .ok()
+        .and_then(|reg| reg.get(&session).cloned())
+    else {
+        let _ = stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{\"error\":\"unknown session\"}",
+        );
+        let _ = stream.flush();
+        return;
+    };
+    let raw = String::from_utf8_lossy(body).into_owned();
+    let sender = tx.clone();
+    let mut respond = move |payload: String| {
+        let _ = sender.send(payload);
+    };
+    let keep_open = handle_request(root, raw.trim(), &mut respond);
+    drop(respond);
+    drop(tx);
+    let _ = stream.write_all(
+        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n",
+    );
+    let _ = stream.flush();
+    if !keep_open {
+        // `exit`: drop the session sender so the SSE stream ends.
+        if let Ok(mut reg) = registry.lock() {
+            reg.remove(&session);
+        }
+    }
+}
+
 fn run_sse(root: &PathBuf, addr: &str) -> i32 {
     let listener = match TcpListener::bind(addr) {
         Ok(listener) => listener,
@@ -90,30 +234,27 @@ fn run_sse(root: &PathBuf, addr: &str) -> i32 {
             return 7;
         }
     };
-    eprintln!("lasagna-mcp: JSON-RPC listening on http://{addr}/ (single-connection, newline-delimited)");
-    for stream in listener.incoming().flatten() {
-        let mut reader = std::io::BufReader::new(match stream.try_clone() {
-            Ok(stream) => stream,
-            Err(_) => continue,
+    eprintln!("lasagna-mcp: MCP JSON-RPC over HTTP/SSE on http://{addr}/sse (GET /sse for events, POST /message for requests)");
+    let registry: SessionRegistry = Arc::new(Mutex::new(HashMap::new()));
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        let root = root.clone();
+        let registry = Arc::clone(&registry);
+        std::thread::spawn(move || {
+            let Some((method, target, body)) = read_http_request(&mut stream) else {
+                return;
+            };
+            if method == "GET" && target == "/sse" {
+                handle_sse_stream(stream, &registry);
+            } else if method == "POST" && target.starts_with("/message") {
+                handle_message(&root, stream, &target, &body, &registry);
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{\"error\":\"unknown endpoint\"}",
+                );
+                let _ = stream.flush();
+            }
         });
-        let mut writer = stream;
-        let mut respond = |body: String| {
-            let _ = writeln!(writer, "{body}");
-            let _ = writer.flush();
-        };
-        loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            if line.trim().is_empty() {
-                continue;
-            }
-            if !handle_request(root, line.trim(), &mut respond) {
-                return 0;
-            }
-        }
     }
     0
 }

@@ -168,7 +168,11 @@ pub fn unit_root_rules(cfg: &ResolvedGlobalConfig) -> BTreeMap<String, UnitRootR
     roots
 }
 
-fn synthesized_manifest(name: &str, kind: Option<kernel_ir::idl::workspace::UnitKind>) -> DomainManifest {
+fn synthesized_manifest(
+    name: &str,
+    kind: Option<kernel_ir::idl::workspace::UnitKind>,
+    initial_phase: &PhaseId,
+) -> DomainManifest {
     let unit_kind = kind;
     DomainManifest {
         id: DomainId(name.to_string()),
@@ -183,7 +187,7 @@ fn synthesized_manifest(name: &str, kind: Option<kernel_ir::idl::workspace::Unit
         reachability: ReachabilitySpec { discovery: DiscoveryMode::Static, entrypoint: None },
         allowed_layers: None,
         layout: None,
-        phase: PhaseId("P0".into()),
+        phase: initial_phase.clone(),
         published_anchor: None,
         token_budget: None,
         layer_caps: None,
@@ -201,7 +205,11 @@ fn synthesized_manifest(name: &str, kind: Option<kernel_ir::idl::workspace::Unit
     }
 }
 
-fn read_unit_manifest(unit_dir: &Path, rule: &UnitRootRule) -> Result<DomainManifest, String> {
+fn read_unit_manifest(
+    unit_dir: &Path,
+    rule: &UnitRootRule,
+    initial_phase: &PhaseId,
+) -> Result<DomainManifest, String> {
     if unit_dir.join("manifest.yaml").is_file() {
         let path = unit_dir.join("manifest.yaml");
         let raw = fs::read_to_string(&path)
@@ -215,7 +223,7 @@ fn read_unit_manifest(unit_dir: &Path, rule: &UnitRootRule) -> Result<DomainMani
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        return Ok(synthesized_manifest(&name, rule.kind));
+        return Ok(synthesized_manifest(&name, rule.kind, initial_phase));
     }
     Err(format!(
         "missing manifest.yaml in {} (unit_root rule requires from_manifest)",
@@ -365,6 +373,16 @@ impl SnapshotAssemblerPort for FsSnapshotAssembler {
     }
 }
 
+/// `P<n>` spelling to rank, for the placeholder initial phase only.
+/// See the NOTE at the `initial_phase` computation in `assemble_snapshot`.
+fn phase_rank_of(phase: &PhaseId) -> Option<u8> {
+    let digits = phase.0.strip_prefix('P')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u8>().ok()
+}
+
 fn assemble_snapshot(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
@@ -374,6 +392,26 @@ fn assemble_snapshot(
     let mut units: BTreeMap<UnitId, UnitState> = BTreeMap::new();
     let mut contracts: BTreeMap<ContractId, ContractState> = BTreeMap::new();
     let mut owned_contract_roots: BTreeSet<String> = BTreeSet::new();
+    // The lifecycle ladder's first phase comes from config: the lowest-rank
+    // phase named in `lifecycle.phase_overrides`. The assembled schema is a
+    // placeholder until LifecycleSddPlugin.describe replaces it, but the
+    // value must already be the configured initial phase — it feeds the
+    // malformed-pragma fallback horizon (file_stage) and manifest-less
+    // units synthesized below. Only a config with no phases at all falls
+    // back to the preset's conventional first phase.
+    // NOTE: no LifecycleSchema exists yet at assembly time (the placeholder
+    // below is built with empty phases), and the config carries no rank
+    // data, so the lowest override key is picked by parsing its `P<n>`
+    // spelling here — the single remaining `P<n>` parse in the tree, kept
+    // local to this file instead of in `kernel-ir`. `LifecycleSddPlugin`
+    // replaces the placeholder with the real schema at describe time.
+    let initial_phase = cfg
+        .lifecycle
+        .phase_overrides
+        .keys()
+        .min_by_key(|phase| phase_rank_of(phase).unwrap_or(u8::MAX))
+        .cloned()
+        .unwrap_or_else(|| PhaseId("P0".into()));
     let macro_roots = unit_root_rules(cfg);
     for (macro_root, rule) in &macro_roots {
         let base = root.join(macro_root);
@@ -387,7 +425,7 @@ fn assemble_snapshot(
             .collect();
         dirs.sort();
         for unit_dir in dirs {
-            let manifest = read_unit_manifest(&unit_dir, rule)?;
+            let manifest = read_unit_manifest(&unit_dir, rule, &initial_phase)?;
             let root_dir = PathBuf::from(format!("{}/{}", macro_root, unit_dir.file_name().and_then(|n| n.to_str()).unwrap_or_default()));
             let mut layers: BTreeMap<LayerKind, Vec<PathBuf>> = BTreeMap::new();
             let mut root_files = Vec::new();
@@ -412,7 +450,7 @@ fn assemble_snapshot(
                 let agent_abs = unit_dir.join("AGENT.md");
                 let bytes = fs::metadata(&agent_abs).map(|m| m.len()).unwrap_or(0);
                 let has_negative = fs::read_to_string(&agent_abs)
-                    .map(|body| body.contains("## Negative Invariants"))
+                    .map(|body| body.contains(&cfg.containment.negative_invariants.anchor))
                     .unwrap_or(false);
                 if bytes > 0 {
                     Some(ControlFiles {
@@ -549,7 +587,7 @@ fn assemble_snapshot(
         legacy_paths: cfg.topology.legacy_paths.iter().map(PathBuf::from).collect(),
         lifecycle_schema: kernel_ir::idl::lifecycle::LifecycleSchema {
             plugin_id: cfg.lifecycle.plugin.clone(),
-            initial_phase: PhaseId("P0".into()),
+            initial_phase: initial_phase.clone(),
             phases: Vec::new(),
         },
         resolver_configs_hash: hash_bytes(&resolver_refs),
@@ -567,7 +605,9 @@ fn assemble_snapshot(
 /// (WO-3.3.2; ARCH §9.2 house pattern with Windows lock retry skipped —
 /// the cache is not a control plane file).
 fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String> {
-    let path = root.join(".lasagna/cache/snapshot.json");
+    let path = root
+        .join(&snap.config.platform.cache_dir)
+        .join("snapshot.json");
     let bytes = serde_json::to_vec(snap).map_err(|err| format!("snapshot serialize: {err}"))?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("mkdir {}: {err}", parent.display()))?;

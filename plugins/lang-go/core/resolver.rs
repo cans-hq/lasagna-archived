@@ -5,28 +5,7 @@ use super::gomod_parse::{import_paths_of, parse_gomod, parse_gowork, GoModInfo};
 
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
-
-#[derive(Debug, Clone, Default)]
-pub struct WorkspaceIndex {
-    pub unit_ids: BTreeMap<PathBuf, String>,
-    pub contract_ids: BTreeMap<PathBuf, String>,
-    pub external_roots: BTreeMap<String, PathBuf>,
-}
-
-impl WorkspaceIndex {
-    pub fn is_external_dir(&self, dir: &Path) -> bool {
-        self.external_roots
-            .values()
-            .any(|root| dir.strip_prefix(root).is_ok())
-    }
-
-    pub fn domain_of(&self, dir: &Path) -> Option<String> {
-        if let Some(contract_id) = self.contract_ids.get(dir) {
-            return Some(contract_id.clone());
-        }
-        self.unit_ids.get(dir).cloned()
-    }
-}
+use plugin_abi::idl::workspace_index::{layer_for_file, WorkspaceIndex};
 
 #[derive(Debug, Clone)]
 struct GoModuleEntry {
@@ -65,63 +44,32 @@ fn is_relative_target(target: &str) -> bool {
     target.starts_with("./") || target.starts_with("../")
 }
 
-fn layer_of_segment(segment: &str) -> Option<LayerKind> {
-    let layer = match segment {
-        "flow" => LayerKind::Flow,
-        "core" => LayerKind::Core,
-        "ports" => LayerKind::Ports,
-        "adapters" => LayerKind::Adapters,
-        "assets" => LayerKind::Assets,
-        "tests" => LayerKind::Tests,
-        "idl" => LayerKind::Idl,
-        "gen" => LayerKind::Gen,
-        "routes" => LayerKind::Routes,
-        "workers" => LayerKind::Workers,
-        "wiring" => LayerKind::Wiring,
-        "components" => LayerKind::Components,
-        "hooks" => LayerKind::Hooks,
-        "manifests" => LayerKind::Manifests,
-        "charts" => LayerKind::Charts,
-        _ => return None,
-    };
-    Some(layer)
-}
-
-fn layer_for_file(unit_dir: &Path, file: &Path) -> Option<LayerKind> {
-    if let Ok(rel) = file.strip_prefix(unit_dir) {
-        if let Some(first) = rel.components().next() {
-            if let Some(seg) = first.as_os_str().to_str() {
-                if let Some(layer) = layer_of_segment(seg) {
-                    return Some(layer);
-                }
-            }
-        }
-    }
-    let name = file.file_name().and_then(|n| n.to_str())?;
-    let mut parts = name.split('.');
-    let _unit = parts.next()?;
-    let layer_seg = parts.next()?;
-    layer_of_segment(layer_seg)
-}
-
-fn module_go_file(dir: &Path, rest: &str, modules: &[ParsedModule]) -> Option<PathBuf> {
+fn module_go_files(dir: &Path, rest: &str, modules: &[ParsedModule]) -> Vec<PathBuf> {
     let rest = rest.trim_matches('/');
     if !rest.is_empty() {
         let file_form = dir.join(format!("{rest}.go"));
         if modules.iter().any(|m| m.path == file_form) {
-            return Some(file_form);
+            return vec![file_form];
         }
     }
     let pkg_dir = if rest.is_empty() { dir.to_path_buf() } else { dir.join(rest) };
-    let first_in_pkg = modules
+    // An import names a package, not a file: importing it must reach every
+    // .go file in the package directory. Resolving to only the `.min()` file
+    // left the rest unreachable and fired false RESIDUAL_ZOMBIE_FILE on
+    // multi-file packages.
+    let mut in_pkg: Vec<PathBuf> = modules
         .iter()
         .filter(|m| m.path.parent() == Some(pkg_dir.as_path()))
         .map(|m| m.path.clone())
-        .min();
-    if let Some(dst) = first_in_pkg {
-        return Some(dst);
+        .collect();
+    in_pkg.sort();
+    if !in_pkg.is_empty() {
+        return in_pkg;
     }
-    (!rest.is_empty()).then(|| dir.join(format!("{rest}.go")))
+    if !rest.is_empty() {
+        return vec![dir.join(format!("{rest}.go"))];
+    }
+    Vec::new()
 }
 
 fn entry_for_dir<'a>(
@@ -178,16 +126,22 @@ fn resolve_by_name(
     modules: &[ParsedModule],
     src_entry: Option<&GoModuleEntry>,
     path: &str,
-) -> Option<Resolved> {
-    let (entry, rest) = longest_module(by_name, path)?;
-    let dst = module_go_file(&entry.dir, &rest, modules)?;
+) -> Vec<Resolved> {
+    let Some((entry, rest)) = longest_module(by_name, path) else {
+        return Vec::new();
+    };
     let domain = if src_entry.is_some_and(|src| src.dir == entry.dir) {
         None
     } else {
         entry.domain.clone()
     };
-    let layer = layer_for_file(&entry.dir, &dst);
-    Some((dst, domain.map(DomainId), layer))
+    module_go_files(&entry.dir, &rest, modules)
+        .into_iter()
+        .map(|dst| {
+            let layer = layer_for_file(&entry.dir, &dst);
+            (dst, domain.clone().map(DomainId), layer)
+        })
+        .collect()
 }
 
 fn resolve_absolute(
@@ -197,11 +151,10 @@ fn resolve_absolute(
     modules: &[ParsedModule],
     src_entry: Option<&GoModuleEntry>,
     path: &str,
-) -> Option<Resolved> {
+) -> Vec<Resolved> {
     if let Some((rep, rest)) = longest_replace(replaces, path) {
         if is_relative_target(&rep.to) {
             let target_dir = normalize(&join_rel(&rep.base_dir, &rep.to));
-            let dst = module_go_file(&target_dir, &rest, modules)?;
             let owner = entry_for_dir(by_name, &target_dir);
             let domain = match owner {
                 Some(entry) => entry.domain.clone(),
@@ -209,8 +162,13 @@ fn resolve_absolute(
                 None => index.domain_of(&target_dir),
             };
             let unit_dir = owner.map(|entry| entry.dir.as_path()).unwrap_or(&target_dir);
-            let layer = layer_for_file(unit_dir, &dst);
-            return Some((dst, domain.map(DomainId), layer));
+            return module_go_files(&target_dir, &rest, modules)
+                .into_iter()
+                .map(|dst| {
+                    let layer = layer_for_file(unit_dir, &dst);
+                    (dst, domain.clone().map(DomainId), layer)
+                })
+                .collect();
         }
         let redirected = if rest.is_empty() {
             rep.to.clone()
@@ -308,20 +266,19 @@ pub fn resolve_gomod_imports(
                     });
                     continue;
                 }
-                let Some((dst_file, dst_domain, dst_layer)) =
+                for (dst_file, dst_domain, dst_layer) in
                     resolve_absolute(&by_name, &replaces, index, modules, src_entry, &path)
-                else {
-                    continue;
-                };
-                if dst_file == module.path {
-                    continue;
+                {
+                    if dst_file == module.path {
+                        continue;
+                    }
+                    edges.push(ImportEdge {
+                        src_file: module.path.clone(),
+                        dst_file,
+                        dst_domain,
+                        dst_layer,
+                    });
                 }
-                edges.push(ImportEdge {
-                    src_file: module.path.clone(),
-                    dst_file,
-                    dst_domain,
-                    dst_layer,
-                });
             }
         }
     }

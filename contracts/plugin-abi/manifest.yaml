@@ -17,7 +17,7 @@ owns:
   - command-plugin-abi
 depends_on:
   - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "c14a63c83fedfefd99bf91b3fc41824fed64ba4a361d2e590b1bf700ecba8cfa"
+    pinned_abi_hash: "a44a7d48977eee957c8d13c87db1f574bdb8773a7a5530e99b643c44c12f5ede"
 phase_anchors:
   P0: "3450c8da7d4124852db86bd42a0a898811323223"
   P3: "548551393abe9a1ba09bfd9157d487e560e2455e"

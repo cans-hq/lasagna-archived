@@ -4,29 +4,8 @@ use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
+use plugin_abi::idl::workspace_index::{layer_for_file, WorkspaceIndex};
 use super::tsconfig_parse::{Tsconfig, alias_base_dir, alias_resolve, import_target_of, subpath_resolve, tsconfig_of, unquote};
-
-#[derive(Debug, Clone, Default)]
-pub struct WorkspaceIndex {
-    pub unit_ids: BTreeMap<PathBuf, String>,
-    pub contract_ids: BTreeMap<PathBuf, String>,
-    pub external_roots: BTreeMap<String, PathBuf>,
-}
-
-impl WorkspaceIndex {
-    pub fn is_external_dir(&self, dir: &Path) -> bool {
-        self.external_roots
-            .values()
-            .any(|root| dir.strip_prefix(root).is_ok())
-    }
-
-    pub fn domain_of(&self, dir: &Path) -> Option<String> {
-        if let Some(contract_id) = self.contract_ids.get(dir) {
-            return Some(contract_id.clone());
-        }
-        self.unit_ids.get(dir).cloned()
-    }
-}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PackageEntry {
@@ -46,44 +25,6 @@ pub fn module_path_of(specifier: &str) -> Option<String> {
         return unquote(tail);
     }
     unquote(text)
-}
-
-fn layer_of_segment(segment: &str) -> Option<LayerKind> {
-    let layer = match segment {
-        "flow" => LayerKind::Flow,
-        "core" => LayerKind::Core,
-        "ports" => LayerKind::Ports,
-        "adapters" => LayerKind::Adapters,
-        "assets" => LayerKind::Assets,
-        "tests" => LayerKind::Tests,
-        "idl" => LayerKind::Idl,
-        "gen" => LayerKind::Gen,
-        "routes" => LayerKind::Routes,
-        "workers" => LayerKind::Workers,
-        "wiring" => LayerKind::Wiring,
-        "components" => LayerKind::Components,
-        "hooks" => LayerKind::Hooks,
-        "manifests" => LayerKind::Manifests,
-        "charts" => LayerKind::Charts,
-        _ => return None,
-    };
-    Some(layer)
-}
-
-fn layer_for_file(unit_dir: &Path, file: &Path) -> Option<LayerKind> {
-    if let Ok(rel) = file.strip_prefix(unit_dir) {
-        if let Some(first) = rel.components().next() {
-            if let Some(seg) = first.as_os_str().to_str() {
-                if let Some(layer) = layer_of_segment(seg) {
-                    return Some(layer);
-                }
-            }
-        }
-    }
-    let name = file.file_name().and_then(|n| n.to_str())?;
-    let mut parts = name.split('.');
-    let _unit = parts.next()?;
-    layer_of_segment(parts.next()?)
 }
 
 fn normalize(path: &Path) -> PathBuf {

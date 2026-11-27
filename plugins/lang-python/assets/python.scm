@@ -32,23 +32,23 @@
 ; @lasagna-query flow_math
 (function_definition
   name: (identifier) @flow_fn
-  body: (block (binary_expression) @flow_math))
+  body: (block (binary_operator) @flow_math))
 ; arithmetic inside assignments, returns and nested block tails
 (function_definition
   name: (identifier) @flow_fn
-  body: (block (assignment right: (binary_expression) @flow_math)))
+  body: (block (assignment right: (binary_operator) @flow_math)))
 (function_definition
   name: (identifier) @flow_fn
-  body: (block (return_statement (binary_expression) @flow_math)))
+  body: (block (return_statement (binary_operator) @flow_math)))
 (function_definition
   name: (identifier) @flow_fn
-  body: (block (if_statement body: (block (binary_expression) @flow_math))))
+  body: (block (if_statement consequence: (block (binary_operator) @flow_math))))
 (function_definition
   name: (identifier) @flow_fn
-  body: (block (for_statement body: (block (binary_expression) @flow_math))))
+  body: (block (for_statement body: (block (binary_operator) @flow_math))))
 (function_definition
   name: (identifier) @flow_fn
-  body: (block (while_statement body: (block (binary_expression) @flow_math))))
+  body: (block (while_statement body: (block (binary_operator) @flow_math))))
 
 ; @lasagna-query loop_io
 ; any attribute/method call inside a loop body — not just the hardcoded `ports`
@@ -68,10 +68,16 @@
 (assignment left: (identifier) right: (identifier) @type (#eq? @type "Any")) @primitives
 
 ; @lasagna-query slop
-(return_statement (string)) @slop
-(return_statement (none)) @slop
-(return_statement (integer)) @slop
-(pass_statement) @slop
+; Only a whole-body literal return is slop: `def f(): return None`.
+; An early `return None` / `return 0` / `return ""` arm is ordinary control
+; flow, and a bare `pass` body is a legitimate empty Exception/Protocol
+; class, so neither is slop (matches rust.scm). The anchors require the
+; return to be the sole statement of the body, and the sole value returned.
+(function_definition
+  name: (identifier) @fn
+  parameters: (parameters) @params
+  body: (block
+    . (return_statement . [(string) (none) (integer) (float) (true) (false)] @tail_lit .) .)) @slop
 (function_definition name: (identifier) @fn parameters: (parameters) @params body: (block (expression_statement (call arguments: (argument_list) @args) @call))) @slop
 
 
@@ -79,3 +85,8 @@
 (function_definition name: (identifier) @stems)
 (class_definition name: (identifier) @stems)
 (assignment left: (identifier) @stems)
+
+; @lasagna-query erasure
+; Swallowed errors: `except ...: pass` discards the exception without
+; handling it.
+(except_clause (block . (pass_statement) @erased_pass .)) @erasure

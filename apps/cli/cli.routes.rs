@@ -50,6 +50,8 @@ enum Commands {
         #[arg(long)]
         base: Option<String>,
         #[arg(long)]
+        affected: bool,
+        #[arg(long)]
         tokens: bool,
         #[arg(long)]
         prune_baseline: bool,
@@ -183,12 +185,12 @@ fn main() -> ExitCode {
     }
     match cli.command {
         Commands::Check {
-            no_fail_fast, strict, base, tokens, prune_baseline, reason,
+            no_fail_fast, strict, base, affected, tokens, prune_baseline, reason,
             no_sync, frozen, all, units_page,
         } => wiring::run_check_command(
             &root, scope, !no_fail_fast, strict, base, tokens, prune_baseline,
             reason, no_sync, frozen, all, units_page, format, output, allow_out,
-            page, limit,
+            page, limit, affected,
         ),
         Commands::Sweep { restore, force, reason } => wiring::run_sweep_command(
             &root, scope, restore.as_deref(), force, reason.as_deref(), format, output, allow_out,

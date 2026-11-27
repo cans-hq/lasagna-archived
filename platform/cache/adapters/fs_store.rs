@@ -77,9 +77,41 @@ fn write_record(path: &Path, bytes: &[u8]) -> Result<(), CacheError> {
             CacheError::IoFault(format!("cache mkdir {}: {err}", parent.display()))
         })?;
     }
-    std::fs::write(path, bytes).map_err(|err| {
-        CacheError::IoFault(format!("cache write {}: {err}", path.display()))
-    })
+    // Atomic durable write: stage in a `NamedTempFile` in the same directory,
+    // `sync_all` the bytes, then `persist` (atomic rename). A crash mid-write
+    // can never leave a torn record behind for the next reader.
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    const MAX_RETRIES: u32 = 6;
+    let mut attempt: u32 = 0;
+    loop {
+        let staged = (|| -> std::io::Result<()> {
+            let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+            use std::io::Write;
+            tmp.write_all(bytes)?;
+            tmp.flush()?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(path).map_err(|err| err.error)?;
+            Ok(())
+        })();
+        match staged {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                attempt += 1;
+                if attempt > MAX_RETRIES || !cfg!(windows) {
+                    return Err(CacheError::IoFault(format!(
+                        "cache write {}: {err}",
+                        path.display()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(
+                    1 << (attempt - 1).min(5),
+                ));
+            }
+        }
+    }
 }
 impl ModuleCacheStore for FsCacheStore {
     fn get_module(&self, key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError> {
@@ -132,11 +164,12 @@ impl ModuleCacheHook for FsCacheStore {
         &self,
         modules: &[(ModuleCacheKey, ParsedModule)],
     ) -> Result<(), CacheError> {
-        let dir = self.module_content_dir();
+        // Same indexing as `put_module`: the content-dir record backs
+        // `cached_modules_batch`, and the key-dir record backs `get_module`.
+        // A batch that wrote only the content dir would leave `get_module`
+        // blind to everything it stored.
         for (key, module) in modules {
-            let payload = encode_module(module)?;
-            let file_key = module_content_file_key(&module.domain, &key.0);
-            write_record(&record_path(&dir, &file_key), &payload)?;
+            self.put_module(key, module)?;
         }
         Ok(())
     }

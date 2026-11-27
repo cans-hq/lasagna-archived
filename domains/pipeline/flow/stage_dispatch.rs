@@ -28,8 +28,20 @@ fn language_index<'a>(hooks: &'a HookBundle<'a>) -> BTreeMap<String, &'a dyn Lan
     hooks.languages.iter().map(|l| (l.language_id().to_string(), *l)).collect()
 }
 
-fn resolve_all_imports(hooks: &HookBundle<'_>, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge> {
-    hooks.languages.iter().flat_map(|l| l.resolve_imports(root, modules)).collect()
+use crate::adapters::manifest_walk::workspace_index_for;
+
+fn resolve_all_imports(
+    hooks: &HookBundle<'_>,
+    root: &Path,
+    modules: &[ParsedModule],
+    snap: &WorkspaceSnapshot,
+) -> Vec<ImportEdge> {
+    let (index, manifests) = workspace_index_for(root, snap);
+    hooks
+        .languages
+        .iter()
+        .flat_map(|l| l.resolve_imports(&index, &manifests, modules))
+        .collect()
 }
 
 fn eval_rules_for_layer(
@@ -124,7 +136,7 @@ pub fn run_l3_static(
     snap: &WorkspaceSnapshot,
 ) -> Result<(Vec<Diagnostic>, DomainGraph), PipelineError> {
     let active = unit_modules_enabled_for_l3(snap, modules);
-    let edges = resolve_all_imports(hooks, root, &active);
+    let edges = resolve_all_imports(hooks, root, &active, snap);
     let graph = build_domain_graph(snap, &edges);
     let mut diags = eval_rules_for_layer(hooks, &active, &graph, snap, &edges, PipelineLayer::L3);
     diags.extend(eval_lifecycle(hooks, &active, &graph, snap));
@@ -231,7 +243,9 @@ pub fn run_l4_compiler(
         let package_manifests = read_package_manifests(root, *lang, unit);
         let input = SemanticEvalInput {
             unit, modules, graph, compiler_diagnostics: &compiler_diags,
-            target_phase: unit.manifest.phase.clone(), published_contracts: &published,
+            target_phase: unit.manifest.phase.clone(),
+            lifecycle_schema: &snap.lifecycle_schema,
+            published_contracts: &published,
             package_manifests: &package_manifests,
         };
         semantic_diags.extend(lang.evaluate_semantics(&input));

@@ -282,6 +282,78 @@ fn trivial_body(body: &str, symbol: &str) -> bool {
     })
 }
 
+/// Alpha-normalize a comment-stripped body into a structural hash plus a
+/// real node count: tokenize, map each distinct identifier to `v{n}` by
+/// first-seen order (so renames do not break clone identity), keep
+/// keywords and operators as-is, collapse every numeric literal to
+/// `<num>`. Two bodies hash equal only when their token structure matches,
+/// not when their whitespace matches.
+/// Flush one pending identifier word into the token stream, alpha-renamed
+/// by first-seen order. Takes and returns its state by value (core/ must
+/// not pass `&mut` through call expressions).
+fn flush_word(
+    current: String,
+    mut tokens: Vec<String>,
+    mut renames: std::collections::BTreeMap<String, String>,
+) -> (String, Vec<String>, std::collections::BTreeMap<String, String>) {
+    if current.is_empty() {
+        return (current, tokens, renames);
+    }
+    if current.chars().all(|c| c.is_ascii_digit()) {
+        tokens.push("<num>".to_string());
+    } else if ALPHA_KEYWORDS.contains(&current.as_str()) {
+        tokens.push(current);
+    } else {
+        let n = renames.len();
+        let alpha = renames
+            .entry(current)
+            .or_insert_with(|| format!("v{n}"))
+            .clone();
+        tokens.push(alpha);
+    }
+    (String::new(), tokens, renames)
+}
+
+const ALPHA_KEYWORDS: [&str; 70] = [
+    "fn", "let", "mut", "const", "struct", "enum", "impl", "trait", "pub", "mod", "use",
+    "if", "else", "match", "for", "while", "loop", "return", "break", "continue", "in",
+    "where", "type", "async", "await", "move", "ref", "self", "Self", "super", "crate",
+    "function", "class", "extends", "import", "export", "default", "new", "this", "switch",
+    "case", "catch", "try", "throw", "typeof", "void", "null", "undefined", "true", "false",
+    "func", "package", "go", "defer", "select", "chan", "map", "interface", "def", "pass",
+    "elif", "except", "finally", "lambda", "yield", "and", "or", "not", "is", "None",
+];
+
+fn alpha_normalize(stripped: &str) -> (u64, usize) {
+    let mut renames: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for c in stripped.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            current.push(c);
+        } else {
+            (current, tokens, renames) = flush_word(current, tokens, renames);
+            if !c.is_whitespace() {
+                tokens.push(c.to_string());
+            }
+        }
+    }
+    let (_, tokens, _) = flush_word(current, tokens, renames);
+    let count = tokens.len();
+    // FNV-1a over the normalized token stream (0x1f separates tokens):
+    // equal structure hashes equal, renames do not break identity.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for token in &tokens {
+        for b in token.as_bytes() {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0x1f;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (hash, count)
+}
+
 fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let (enabled, min_domains, min_ast_nodes) = rule_of_three_cfg(cfg);
@@ -289,16 +361,23 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
         return diags;
     }
     let unit_phase = |unit: &str| -> Option<u8> {
-        cfg.get("units")
+        section(cfg, "units")
             .and_then(Value::as_object)?
             .get(unit)
             .and_then(|u| u.get("manifest"))
             .and_then(|m| m.get("phase"))
             .and_then(Value::as_str)
-            .and_then(kernel_ir::idl::lifecycle::phase_rank_of)
+            .and_then(|phase| kernel_ir::idl::lifecycle::schema_phase_rank(cfg, phase))
     };
-    let mut bodies: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, std::path::PathBuf, String)> =
-        std::collections::BTreeMap::new();
+    let mut bodies: std::collections::BTreeMap<
+        u64,
+        (
+            std::collections::BTreeSet<String>,
+            std::path::PathBuf,
+            String,
+            String,
+        ),
+    > = std::collections::BTreeMap::new();
     for m in batch {
         let is_core = m.layer == Some(kernel_ir::idl::workspace::LayerKind::Core);
         if !is_core {
@@ -321,20 +400,21 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
         for hit in m.captures.get("exports").into_iter().flatten() {
             let Some(body) = hit.metadata.get("body") else { continue };
             let symbol = hit.symbol.clone().unwrap_or_default();
-            let normalized = strip_body_comments(body);
-            if normalized.split_whitespace().count() < min_ast_nodes {
+            let stripped = strip_body_comments(body);
+            if trivial_body(&stripped, &symbol) {
                 continue;
             }
-            if trivial_body(&normalized, &symbol) {
+            let (hash, node_count) = alpha_normalize(&stripped);
+            if node_count < min_ast_nodes {
                 continue;
             }
             let entry = bodies
-                .entry(normalized)
-                .or_insert_with(|| (std::collections::BTreeSet::new(), m.path.clone(), symbol));
+                .entry(hash)
+                .or_insert_with(|| (std::collections::BTreeSet::new(), m.path.clone(), symbol, stripped));
             entry.0.insert(unit.clone());
         }
     }
-    for (body, (units, file, symbol)) in bodies {
+    for (_hash, (units, file, symbol, body)) in bodies {
         if units.len() < min_domains {
             continue;
         }
@@ -601,7 +681,6 @@ pub fn evaluate_path_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnosti
     diags.extend(layout_rules::spatial_diagnostics(batch, cfg, &units, &roots));
     diags.extend(pragma_diagnostics(batch, cfg, &units));
     diags.extend(case_collision_diagnostics(batch));
-    diags.extend(premature_tests_diagnostics(batch, &units));
     diags.extend(agent_md_rules(cfg));
 
     diags
@@ -643,71 +722,6 @@ fn case_collision_diagnostics(batch: &[ParsedModule]) -> Vec<Diagnostic> {
             None => {
                 seen.insert(lowered, m);
             }
-        }
-    }
-    diags
-}
-
-const TEST_SHAPED_SUFFIXES: [&str; 6] = [".test.", ".tests.", ".smoke.", ".unit.", ".prop.", ".integration."];
-
-fn is_test_shaped(rel: &str) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
-    if TEST_SHAPED_SUFFIXES.iter().any(|suffix| name.contains(suffix)) || name.ends_with("_test.rs") || name.ends_with("_test.ts") {
-        return true;
-    }
-    rel.split('/').any(|segment| segment == "tests")
-}
-
-/// L1 file-path check: `PREMATURE_TESTS` / `PREMATURE_DOMAIN_TESTS` mirror the
-/// bootstrap gate inside the pipeline so test files are caught per-unit at the
-/// owner's phase, not only by the shell script.
-fn premature_tests_diagnostics(batch: &[ParsedModule], units: &[spatial_units::UnitCtx]) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    for m in batch {
-        let rel = normalize_rel(&m.path);
-        if !is_test_shaped(&rel) {
-            continue;
-        }
-        let Some(owner) = units
-            .iter()
-            .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)))
-        else {
-            continue;
-        };
-        // Bootstrap-parity semantics: P0-P2 units carry no test-shaped files
-        // at all, and domains/plugins never carry unit-internal tests/ dirs
-        // below P4 (behavioral suites live in contracts/*/tests and smoke
-        // files behind the owning phase's ci plan).
-        if owner.phase_rank < 3 {
-            diags.push(diagnostic_exit(
-                "rule-topology/no-premature-tests",
-                "PREMATURE_TESTS",
-                kernel_ir::idl::telemetry::Severity::Error,
-                2,
-                format!("unit {} at P{} carries test-shaped file {}", owner.id.0, owner.phase_rank, rel),
-                "move the suite behind the owning phase's test plan or defer the file",
-                &m.path,
-                Some(&kernel_ir::idl::workspace::DomainId(owner.id.0.clone())),
-                Some(owner.id.0.clone()),
-            ));
-            continue;
-        }
-        let is_domain_or_plugin = owner.root.starts_with("domains/") || owner.root.starts_with("plugins/");
-        if is_domain_or_plugin
-            && owner.phase_rank < 4
-            && rel.split('/').any(|segment| segment == "tests")
-        {
-            diags.push(diagnostic_exit(
-                "rule-topology/no-premature-domain-tests",
-                "PREMATURE_DOMAIN_TESTS",
-                kernel_ir::idl::telemetry::Severity::Error,
-                2,
-                format!("unit {} at P{} carries a unit-internal tests/ directory", owner.id.0, owner.phase_rank),
-                "move behavioral tests into contracts/*/tests/ or apps/cli smoke suites (PREMATURE_DOMAIN_TESTS)",
-                &m.path,
-                Some(&kernel_ir::idl::workspace::DomainId(owner.id.0.clone())),
-                Some(owner.id.0.clone()),
-            ));
         }
     }
     diags
@@ -898,6 +912,39 @@ fn barrel_policy_diagnostics(
     diags
 }
 
+/// Does `claim` occur in `text` as a token, not as a substring of a
+/// longer word? The char before the match must not be a word char, and
+/// the char after must not be a word char — unless the claim itself ends
+/// in a non-word char (`payment:`, `/v1/payments`, `pay.*`), in which case
+/// the trailing boundary is implied by the claim.
+fn claim_occurs(text: &str, claim: &str) -> bool {
+    let hay = text.to_ascii_lowercase();
+    let needle = claim.to_ascii_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = hay.as_bytes();
+    let trailing_ok = !needle
+        .chars()
+        .last()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut start = 0usize;
+    while let Some(rel) = hay[start..].find(&needle) {
+        let at = start + rel;
+        let before_ok = at == 0
+            || !bytes[at - 1].is_ascii_alphanumeric() && bytes[at - 1] != b'_';
+        let end = at + needle.len();
+        let after_ok = trailing_ok
+            || end >= bytes.len()
+            || !bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_';
+        if before_ok && after_ok {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
+}
+
 fn phantom_ownership_claims(
     batch: &[ParsedModule],
     units: &[spatial_units::UnitCtx],
@@ -926,21 +973,29 @@ fn phantom_ownership_claims(
                             || path.starts_with("contracts/"))
                 })
                 .any(|m| {
-                    let text_hits = m
-                        .captures
-                        .values()
-                        .flatten()
-                        .any(|hit| {
-                            hit.payload
-                                .as_deref()
-                                .unwrap_or_default()
-                                .to_ascii_lowercase()
-                                .contains(&claim.to_ascii_lowercase())
-                        });
+                    // Token-boundary matching over structured hit fields
+                    // (symbol, payload, full metadata values): a claim
+                    // `payments` must not match `payments_db`, and a claim
+                    // `payment:` must not match `payment:pending`'s prefix
+                    // by accident — the char after the claim must be a
+                    // non-word char, unless the claim itself ends in one.
+                    let text_hits = m.captures.values().flatten().any(|hit| {
+                        let mut fields: Vec<&str> = Vec::new();
+                        if let Some(payload) = &hit.payload {
+                            fields.push(payload.as_str());
+                        }
+                        if let Some(symbol) = &hit.symbol {
+                            fields.push(symbol.as_str());
+                        }
+                        for value in hit.metadata.values() {
+                            fields.push(value.as_str());
+                        }
+                        fields.iter().any(|field| claim_occurs(field, claim))
+                    });
                     let import_hits = m
                         .raw_imports
                         .iter()
-                        .any(|imp| imp.specifier.to_ascii_lowercase().contains(&claim.to_ascii_lowercase()));
+                        .any(|imp| claim_occurs(&imp.specifier, claim));
                     text_hits || import_hits
                 });
             if !consumed {
@@ -966,6 +1021,15 @@ fn agent_md_rules(cfg: &Value) -> Vec<Diagnostic> {
         .and_then(|c| c.get("agent_spec"))
         .and_then(Value::as_u64)
         .unwrap_or(600);
+    // The slim cap applies to app/plugin/platform units, whose AGENT.md
+    // must stay lean; any other kind uses the full agent_spec cap unless
+    // the manifest overrides it.
+    let agent_spec_slim: u64 = cfg
+        .get("token_budget")
+        .and_then(|t| t.get("caps"))
+        .and_then(|c| c.get("agent_spec_slim"))
+        .and_then(Value::as_u64)
+        .unwrap_or(300);
     let required: bool = cfg
         .get("containment")
         .and_then(|c| c.get("negative_invariants"))
@@ -1015,11 +1079,23 @@ fn agent_md_rules(cfg: &Value) -> Vec<Diagnostic> {
         }
         let bytes = control.get("agent_md_bytes").and_then(Value::as_u64).unwrap_or(0);
         let approx_tokens = bytes / 4;
-        if approx_tokens > agent_spec_cap {
+        let cap = unit
+            .get("manifest")
+            .and_then(|m| m.get("token_budget"))
+            .and_then(|t| t.get("agent_spec"))
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| {
+                if matches!(kind, "app" | "plugin" | "platform") {
+                    agent_spec_slim
+                } else {
+                    agent_spec_cap
+                }
+            });
+        if approx_tokens > cap {
             diags.push(warning_diagnostic(
                 "rule-topology/agent-md-policy",
                 "AGENT_SPEC_BUDGET",
-                format!("AGENT.md for {unit_id} is ~{approx_tokens} tokens (cap {agent_spec_cap})"),
+                format!("AGENT.md for {unit_id} is ~{approx_tokens} tokens (cap {cap})"),
                 "split the spec; keep the core under the cap",
                 Path::new(path),
                 None,

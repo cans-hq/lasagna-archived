@@ -53,9 +53,6 @@ fn quarantine(min_upstream: Option<&str>, allow_fake_fallback: bool) -> Quaranti
         allow_fake_fallback,
     }
 }
-fn rank_of(id: &PhaseId) -> u32 {
-    u32::from(id.rank_or_zero())
-}
 fn canonical_phase(id: &str, rank: u32, next: &str) -> PhaseSpec {
     let escalate_schema_changed = vec![ApprovalEscalationTrigger::SchemaChanged];
     match rank {
@@ -375,6 +372,14 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
     }
     let enforce_tightening = view.enforce_monotonic_tightening.unwrap_or(true);
     let mut schema = default_sdd_5_schema();
+    // Rank authority for `min_upstream_phase` ids while merging: the preset
+    // schema's own phases, snapshotted before the mutable `spec` borrow
+    // below so the lookup stays legal.
+    let preset_ranks: Vec<(PhaseId, u32)> =
+        schema.phases.iter().map(|spec| (spec.id.clone(), spec.rank)).collect();
+    let rank_of = |id: &PhaseId| {
+        preset_ranks.iter().find(|(phase, _)| phase == id).map(|(_, rank)| *rank).unwrap_or(0)
+    };
     if let Some(plugin) = view.plugin {
         schema.plugin_id = plugin;
     }
@@ -432,12 +437,12 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
                 .quarantine
                 .min_upstream_phase
                 .as_ref()
-                .map(rank_of)
+                .map(&rank_of)
                 .unwrap_or(0);
             let delta_floor = quarantine_spec
                 .min_upstream_phase
                 .as_ref()
-                .map(rank_of)
+                .map(&rank_of)
                 .unwrap_or(0);
             spec.quarantine.min_upstream_phase = if delta_floor >= preset_floor {
                 quarantine_spec.min_upstream_phase.clone()
@@ -468,7 +473,7 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
                 .quarantine
                 .min_upstream_phase
                 .as_ref()
-                .map(rank_of)
+                .map(&rank_of)
                 .unwrap_or(0);
             if floor_rank.is_some_and(|previous| current < previous) {
                 return Err(format!(

@@ -1,0 +1,284 @@
+//! Shared target-phase promotion verification, run identically by the CLI
+//! `promote` command and the MCP `lasagna_promote` tool (not two copies):
+//! the full L1–L5 verification runs against a snapshot where the unit
+//! already carries the target phase, then the lifecycle target-phase entry
+//! gates and the TransitionPlan gates (including its ci_plan test_globs)
+//! are evaluated. Returns the blocking diagnostics; an empty list means
+//! promotable. Infrastructure faults (check fault, module staging fault,
+//! unit missing from the snapshot) are `Err`.
+
+use std::path::Path;
+
+use kernel_ir::idl::config::ResolvedGlobalConfig;
+use kernel_ir::idl::lifecycle::PhaseId;
+use kernel_ir::idl::module_ir::{DomainGraph, DomainGraphEdge, ModuleCacheHook};
+use kernel_ir::idl::reports::CheckReport;
+use kernel_ir::idl::telemetry::{
+    CheckOptions, Diagnostic, ExecutionScope, PipelineLayer, Severity,
+};
+use kernel_ir::idl::workspace::{DomainId, UnitId, UnitState, WorkspaceSnapshot};
+use plugin_abi::idl::hooks::{
+    glob_match, HookBundle, LifecycleEvalInput, LifecyclePlugin, PromoteOpts, ScopeVerifyHook,
+    TransitionPlan,
+};
+
+use crate::adapters::fs_workspace::{FsWorkspaceReader, OsDelegateRunner, RayonTreeSitterPool};
+use crate::flow::run_check::{execute_check_full, PipelinePorts};
+use crate::flow::stage_dispatch::collect_cst_modules;
+
+/// Lifecycle-phase failure exit code (the CLI's `EXIT_LIFECYCLE`): the exit
+/// code carried by lifecycle-gate diagnostics.
+const EXIT_LIFECYCLE: u8 = 2;
+
+/// Outcome of a target-phase verification: the exit code the promotion
+/// should fail with (0 when `blockers` is empty) and the blocking
+/// diagnostics themselves.
+pub struct TargetPhaseReport {
+    pub exit_code: u8,
+    pub blockers: Vec<Diagnostic>,
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Error diagnostics of a target-phase check report, plus the exit code
+/// they carry. A passing report contributes nothing.
+fn collect_check_blockers(report: &CheckReport) -> (Vec<Diagnostic>, Option<u8>) {
+    let mut blockers: Vec<Diagnostic> = Vec::new();
+    if report.exit_code != 0 {
+        for diag in &report.diagnostics_page.items {
+            if diag.severity == Severity::Error {
+                blockers.push(diag.clone());
+            }
+        }
+    }
+    let exit_code = (!blockers.is_empty()).then_some(report.exit_code);
+    (blockers, exit_code)
+}
+
+/// Full L1–L5 target-phase check; infrastructure faults are `Err`.
+#[allow(clippy::too_many_arguments)]
+fn run_target_check(
+    root: &Path,
+    opts: &CheckOptions,
+    ports: &PipelinePorts<'_>,
+    hooks: &HookBundle<'_>,
+    scope_guard: Option<&dyn ScopeVerifyHook>,
+    cache: Option<&dyn ModuleCacheHook>,
+) -> Result<(Vec<Diagnostic>, Option<u8>), String> {
+    match execute_check_full(root, opts, ports, hooks, scope_guard, cache) {
+        Ok(report) => Ok(collect_check_blockers(&report)),
+        Err(err) => Err(format!("promote verification fault: {err:?}")),
+    }
+}
+
+/// Lifecycle target-phase entry errors for the simulated unit.
+fn collect_entry_blockers(
+    lifecycle: &dyn LifecyclePlugin,
+    input: &LifecycleEvalInput<'_>,
+    target: &PhaseId,
+) -> (Vec<Diagnostic>, Option<u8>) {
+    let mut blockers: Vec<Diagnostic> = Vec::new();
+    let mut exit_code: Option<u8> = None;
+    for diag in lifecycle.evaluate_target_phase_entry(input, target) {
+        if diag.severity == Severity::Error {
+            exit_code = exit_code.or(Some(diag.exit_code));
+            blockers.push(diag);
+        }
+    }
+    (blockers, exit_code)
+}
+
+/// Each target-phase test glob must match at least one workspace file,
+/// or the phase's test gate is vacuous.
+fn check_test_globs(
+    plan: &TransitionPlan,
+    unit: &UnitState,
+    target: &PhaseId,
+    target_snap: &WorkspaceSnapshot,
+    blockers: &mut Vec<Diagnostic>,
+    exit_code: &mut Option<u8>,
+) {
+    for glob in &plan.test_globs {
+        if !test_glob_covered(target_snap, glob) {
+            *exit_code = exit_code.or(Some(EXIT_LIFECYCLE));
+            blockers.push(uncovered_test_glob_blocker(unit, target, glob));
+        }
+    }
+}
+
+/// TransitionPlan gates (the same plan execute_promote will demand,
+/// surfaced here before anything commits): anchor/sequence/pin/stub
+/// gates, plus the target phase's ci_plan test_globs — each glob must
+/// match at least one workspace file or the phase's test gate is vacuous.
+#[allow(clippy::too_many_arguments)]
+fn collect_plan_blockers(
+    lifecycle: &dyn LifecyclePlugin,
+    unit: &UnitState,
+    target: &PhaseId,
+    graph: &DomainGraph,
+    snap: &WorkspaceSnapshot,
+    target_snap: &WorkspaceSnapshot,
+) -> (Vec<Diagnostic>, Option<u8>) {
+    let mut blockers: Vec<Diagnostic> = Vec::new();
+    let mut exit_code: Option<u8> = None;
+    match lifecycle.plan_promote(
+        unit,
+        target,
+        &PromoteOpts { wave: None, dry_run: true },
+        graph,
+        snap,
+    ) {
+        Ok(plan) => {
+            check_test_globs(&plan, unit, target, target_snap, &mut blockers, &mut exit_code);
+        }
+        Err(blocked) => {
+            exit_code = exit_code.or(Some(blocked.exit_code));
+            blockers.extend(blocked.blockers);
+        }
+    }
+    (blockers, exit_code)
+}
+
+pub fn verify_target_phase(
+    root: &Path,
+    cfg: &ResolvedGlobalConfig,
+    snap: &WorkspaceSnapshot,
+    unit: &UnitState,
+    target: &PhaseId,
+    hooks: &HookBundle<'_>,
+    scope_guard: Option<&dyn ScopeVerifyHook>,
+    cache: Option<&dyn ModuleCacheHook>,
+    lifecycle: &dyn LifecyclePlugin,
+    l0_verified: bool,
+    trace_id: [u8; 16],
+) -> Result<TargetPhaseReport, String> {
+    // Target-phase simulation: the full L1–L5 verification runs against a
+    // snapshot where this unit already carries the target phase, so the
+    // target phase's AST/topology/DAG/test rules gate the promotion — not
+    // the current phase's. A unit broken under P4 rules must not promote to
+    // P4 on the strength of passing P3.
+    let mut target_snap = snap.clone();
+    let unit_id = UnitId(unit.manifest.id.0.clone());
+    let Some(target_state) = target_snap.units.get_mut(&unit_id) else {
+        return Err(format!(
+            "unit `{}` vanished from the workspace snapshot",
+            unit.manifest.id.0
+        ));
+    };
+    target_state.manifest.phase = target.clone();
+    let target_unit = target_state.clone();
+    let reader = FsWorkspaceReader;
+    let runner =
+        OsDelegateRunner::new().with_env_scrub(cfg.containment.isolation.env_scrub.clone());
+    let cst_pool = RayonTreeSitterPool;
+    // The writer stays None so verification never persists REPO_MAP/baseline
+    // artifacts. Callers that already verified L0 once (CLI prepare) pass
+    // l0_verified so the pipeline does not re-run it.
+    let mut ports = PipelinePorts::new(
+        &reader,
+        &runner,
+        Some(&cst_pool),
+        None,
+        Some(target_snap.clone()),
+    );
+    if l0_verified {
+        ports = ports.with_l0_verified();
+    }
+    let opts = CheckOptions {
+        scope: ExecutionScope::Domain { target: unit.manifest.id.0.clone() },
+        fail_fast: true,
+        strict: false,
+        base_ref: None,
+        page: 1,
+        limit: cfg.reporting.pagination.default_page_size,
+        tokens: false,
+        all: true,
+        units_page: 1,
+        bypass_pagination: false,
+        no_sync: true,
+        frozen: false,
+        trace_id,
+        prune_baseline: false,
+        prune_reason: None,
+        hard_control_locks: cfg.containment.hard_control_locks.clone(),
+    };
+    let (mut blockers, mut exit_code) =
+        run_target_check(root, &opts, &ports, hooks, scope_guard, cache)?;
+    let (modules, _) = collect_cst_modules(&ports, hooks, &target_snap, cache, None)
+        .map_err(|err| format!("target-phase module staging fault: {err:?}"))?;
+    let graph = graph_of(&target_snap);
+    let input = LifecycleEvalInput {
+        unit: &target_unit,
+        modules: &modules,
+        graph: &graph,
+        snapshot: &target_snap,
+    };
+    let (entry_blockers, entry_exit) = collect_entry_blockers(lifecycle, &input, target);
+    blockers.extend(entry_blockers);
+    exit_code = exit_code.or(entry_exit);
+    let (plan_blockers, plan_exit) =
+        collect_plan_blockers(lifecycle, unit, target, &graph, snap, &target_snap);
+    blockers.extend(plan_blockers);
+    exit_code = exit_code.or(plan_exit);
+    let exit_code = if blockers.is_empty() {
+        0
+    } else {
+        exit_code.unwrap_or(EXIT_LIFECYCLE)
+    };
+    Ok(TargetPhaseReport { exit_code, blockers })
+}
+
+fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for unit in snap.units.values() {
+        let consumer = DomainId(unit.manifest.id.0.clone());
+        nodes.push(consumer.clone());
+        for pin in &unit.manifest.depends_on {
+            edges.push(DomainGraphEdge {
+                from: consumer.clone(),
+                to: DomainId(pin.contract_id.0.clone()),
+                via_files: Vec::new(),
+            });
+        }
+    }
+    DomainGraph { nodes, edges }
+}
+
+fn uncovered_test_glob_blocker(unit: &UnitState, target: &PhaseId, glob: &str) -> Diagnostic {
+    Diagnostic {
+        rule_id: "PROMOTE_TEST_GLOB_UNCOVERED".to_string(),
+        severity: Severity::Error,
+        domain: Some(unit.manifest.id.clone()),
+        file: unit.root_dir.join("manifest.yaml"),
+        span: None,
+        message: format!(
+            "target phase {} test glob `{glob}` matches no workspace file; the phase's test gate is vacuous",
+            target.0
+        ),
+        agent_fix_hint: "add the tests the target phase's ci_plan test_globs name, or narrow the globs"
+            .to_string(),
+        exit_code: EXIT_LIFECYCLE,
+        pipeline_layer: PipelineLayer::L5,
+        unit: Some(unit.manifest.id.0.clone()),
+        phase: Some(target.clone()),
+        symbol: None,
+        snippet: None,
+        actions: Vec::new(),
+    }
+}
+
+/// A ci_plan test glob covers the workspace when it matches a snapshot
+/// file's full relative path or its file name (`*.smoke.*` is a basename
+/// pattern; `contracts/*/tests/**` is a path pattern).
+fn test_glob_covered(snap: &WorkspaceSnapshot, glob: &str) -> bool {
+    snap.units
+        .values()
+        .flat_map(|unit| unit.layers.values().flatten().chain(unit.root_files.iter()))
+        .any(|path| {
+            let rel = path.to_string_lossy();
+            glob_match(glob, &rel)
+                || path
+                    .file_name()
+                    .is_some_and(|name| glob_match(glob, &name.to_string_lossy()))
+        })
+}

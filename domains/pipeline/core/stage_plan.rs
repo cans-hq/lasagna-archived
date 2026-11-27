@@ -2,7 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::{
-    ApprovalPolicy, CiPhasePlan, ConfiguredRule, MountPolicy, PhaseId, PhaseSpec, QuarantineSpec,
+    ApprovalPolicy, CiPhasePlan, ConfiguredRule, LifecycleSchema, MountPolicy, PhaseId, PhaseSpec,
+    QuarantineSpec,
 };
 use kernel_ir::idl::module_ir::{DomainGraph, DomainGraphEdge, ImportEdge, ParsedModule};
 use kernel_ir::idl::reports::ContractDiffReport;
@@ -144,9 +145,6 @@ pub(crate) fn layer_of_file_in_unit(unit: &UnitState, file: &Path) -> Option<Lay
         }
     }
     None
-}
-pub(crate) fn phase_rank(phase: &PhaseId) -> Option<u32> {
-    phase.rank().map(u32::from)
 }
 pub(crate) fn layer_segment(layer: LayerKind) -> &'static str {
     match layer {
@@ -481,14 +479,14 @@ pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option
     if !snap.config.lifecycle.inherit_lower_phase_rules {
         return Some(spec);
     }
-    let target_rank = phase_rank(&spec.id).unwrap_or(spec.rank);
+    let target_rank = spec.rank;
     let mut inherited_rules: Vec<ConfiguredRule> = Vec::new();
     let mut inherited_bans: Vec<(kernel_ir::idl::lifecycle::LayerGlob, Vec<String>)> = Vec::new();
     let mut lower: Vec<&kernel_ir::idl::lifecycle::PhaseSpec> = snap
         .lifecycle_schema
         .phases
         .iter()
-        .filter(|candidate| phase_rank(&candidate.id).unwrap_or(candidate.rank) < target_rank)
+        .filter(|candidate| candidate.rank < target_rank)
         .collect();
     lower.sort_by_key(|candidate| candidate.rank);
     for lower_phase in lower {
@@ -521,10 +519,10 @@ pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option
     spec.lexical_bans.append(&mut inherited_bans);
     Some(spec)
 }
-fn fallback_phase_spec(phase: &PhaseId) -> PhaseSpec {
+fn fallback_phase_spec(schema: &LifecycleSchema, phase: &PhaseId) -> PhaseSpec {
     PhaseSpec {
         id: phase.clone(),
-        rank: phase_rank(phase).unwrap_or(0),
+        rank: schema.rank_of(phase).unwrap_or(0),
         allowed_next: Vec::new(),
         approval: ApprovalPolicy::Auto,
         escalate_signed_if: Vec::new(),
@@ -555,7 +553,7 @@ pub fn unit_scope_specs(snap: &WorkspaceSnapshot) -> Vec<UnitScopeSpec> {
             unit: uid.clone(),
             root_dir: unit.root_dir.clone(),
             phase: effective_phase_spec(snap, &unit.manifest.phase)
-                .unwrap_or_else(|| fallback_phase_spec(&unit.manifest.phase)),
+                .unwrap_or_else(|| fallback_phase_spec(&snap.lifecycle_schema, &unit.manifest.phase)),
         })
         .collect()
 }

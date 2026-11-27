@@ -29,7 +29,8 @@ impl LanguagePlugin for IdentityOnlyPlugin {
     }
     fn resolve_imports(
         &self,
-        _root: &std::path::Path,
+        _index: &plugin_abi::idl::workspace_index::WorkspaceIndex,
+        _manifests: &[(std::path::PathBuf, String)],
         _modules: &[kernel_ir::idl::module_ir::ParsedModule],
     ) -> Vec<kernel_ir::idl::module_ir::ImportEdge> {
         Vec::new()

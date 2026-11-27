@@ -17,6 +17,7 @@ pub struct FakeWorktreeAdapter {
     pub quarantine: Mutex<Vec<QuarantineManifest>>,
     pub harness_writes: Mutex<Vec<(PathBuf, String)>>,
     pub repo_map: Mutex<Option<String>>,
+    pub repo_map_stamp: Mutex<Option<String>>,
 }
 
 impl WorktreePort for FakeWorktreeAdapter {
@@ -81,6 +82,8 @@ impl WorktreePort for FakeWorktreeAdapter {
         paths: &[PathBuf],
         quarantine_dir: &Path,
         legacy_paths: &[PathBuf],
+        auto_purge_patterns: &[String],
+        hard_control_locks: &[String],
     ) -> Result<QuarantineManifest, ContainmentFault> {
         let mut quarantine = self
             .quarantine
@@ -101,7 +104,7 @@ impl WorktreePort for FakeWorktreeAdapter {
                         .join(path),
                     pre_blake3: *hasher.finalize().as_bytes(),
                     bytes: path_bytes.len() as u64,
-                    reason: classify_quarantine_reason(path, legacy_paths).to_string(),
+                    reason: classify_quarantine_reason(path, legacy_paths, auto_purge_patterns, hard_control_locks).to_string(),
                 }
             })
             .collect();
@@ -161,7 +164,13 @@ impl WorktreePort for FakeWorktreeAdapter {
     }
 
     fn read_worktree_blob(&self, _root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
-        let _ = path;
+        if path == Path::new("REPO_MAP.md") {
+            if let Ok(repo_map) = self.repo_map.lock() {
+                if let Some(content) = repo_map.as_ref() {
+                    return Ok(content.clone().into_bytes());
+                }
+            }
+        }
         Ok(Vec::new())
     }
 
@@ -195,7 +204,25 @@ impl WorktreePort for FakeWorktreeAdapter {
             .lock()
             .map_err(|_| ContainmentFault::GitFault("fake repo-map slot poisoned".into()))?;
         *repo_map = Some(content.to_string());
+        drop(repo_map);
+        // Mirror the real adapter: a kernel-written map carries its BLAKE3
+        // stamp, so flow-level digest exemption works under the fake too.
+        let mut stamp = self
+            .repo_map_stamp
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake repo-map stamp poisoned".into()))?;
+        *stamp = Some(kernel_ir::idl::module_ir::hex_encode(
+            blake3::hash(content.as_bytes()).as_bytes(),
+        ));
         Ok(())
+    }
+
+    fn repo_map_stamp(&self, _root: &Path) -> Result<Option<String>, ContainmentFault> {
+        Ok(self
+            .repo_map_stamp
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake repo-map stamp poisoned".into()))?
+            .clone())
     }
 }
 

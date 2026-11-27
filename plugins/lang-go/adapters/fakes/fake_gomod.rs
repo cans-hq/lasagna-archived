@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::core::resolver::WorkspaceIndex;
 use crate::ports::GoWorkspacePort;
 
 const CANNED_MANIFESTS: &[(&str, &str)] = &[
@@ -53,33 +52,10 @@ impl FakeGomodAdapter {
 }
 
 impl GoWorkspacePort for FakeGomodAdapter {
-    fn read_gomods(&self, _root: &Path) -> Result<Vec<(PathBuf, String)>, String> {
-        Ok(CANNED_MANIFESTS
-            .iter()
-            .map(|(path, body)| (PathBuf::from(*path), body.to_string()))
-            .collect())
-    }
+
     fn has_gomod(&self, unit_root: &Path) -> bool {
         let dirs = Self::module_index();
         dirs.keys().any(|dir| unit_root == *dir || unit_root.ends_with(dir))
     }
-    fn read_workspace_index(&self, _root: &Path) -> WorkspaceIndex {
-        let unit_pairs: [(PathBuf, &str); 2] = [
-            (PathBuf::from("domains/pipeline"), "pipeline"),
-            (PathBuf::from("plugins/lang-go"), "lang-go"),
-        ];
-        let contract_pairs: [(PathBuf, &str); 2] = [
-            (PathBuf::from("contracts/kernel-ir"), "contracts.kernel-ir"),
-            (PathBuf::from("contracts/plugin-abi"), "contracts.plugin-abi"),
-        ];
-        let unit_ids: BTreeMap<PathBuf, String> = unit_pairs
-            .iter()
-            .map(|(path, id)| (path.clone(), (*id).to_string()))
-            .collect();
-        let contract_ids: BTreeMap<PathBuf, String> = contract_pairs
-            .iter()
-            .map(|(path, id)| (path.clone(), (*id).to_string()))
-            .collect();
-        WorkspaceIndex { unit_ids, contract_ids, external_roots: BTreeMap::new() }
-    }
+
 }
