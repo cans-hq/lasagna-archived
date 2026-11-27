@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use kernel_ir::idl::telemetry::ExecutionScope;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
@@ -50,10 +51,14 @@ fn run_init_flow(
             }
         }
     }
+    // The wall clock lives in the flow layer (core/ stays pure — no
+    // std::time): time the report build and stamp elapsed_ms here.
+    let started = Instant::now();
     let (mut report, mut writes) = match repo_map::build_init_report(args, snap, &sniffed) {
         Ok(pair) => pair,
         Err(err) => return plan_die(&err.message),
     };
+    report.elapsed_ms = started.elapsed().as_millis() as u64;
     // Sync the AGENTS.md fences from the snapshot when the file exists;
     // a missing AGENTS.md is left alone (init does not invent one).
     if let Ok(existing) = port.read_text(&snap.repo_root.join("AGENTS.md")) {

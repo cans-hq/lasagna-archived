@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::time::Instant;
 use kernel_ir::idl::reports::{CodegenReport, CodegenViolationRow};
 use kernel_ir::idl::telemetry::AgentAction;
 use kernel_ir::idl::workspace::ContractId;
@@ -27,7 +26,6 @@ pub fn build_report(
             message: "generator returned an empty blake3 digest".into(),
         });
     }
-    let started = Instant::now();
     let target = contract_of(idl_path);
     let idl_kind = registry::kind_of(idl_path).unwrap_or("unknown").to_string();
     let mut violations = Vec::new();
@@ -76,7 +74,9 @@ pub fn build_report(
         trace_id: blake3::hash(idl_blake3.as_bytes()).as_bytes().get(0..16)
             .map(|slice| slice.try_into().unwrap_or([0u8; 16]))
             .unwrap_or([0u8; 16]),
-        elapsed_ms: started.elapsed().as_millis() as u64,
+        // The wall clock lives in the flow layer: core/ stays pure (no
+        // std::time), so the flow stamps elapsed_ms around this call.
+        elapsed_ms: 0,
         target,
         strict,
         idl_kind,

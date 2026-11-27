@@ -363,6 +363,76 @@ fn format_access(access: &WriteAccess) -> &'static str {
     }
 }
 
+/// Permissiveness rank of an app mount policy: Forbidden is the tightest
+/// pole (0), Production the loosest (3). A delta whose rank exceeds the
+/// preset's is a loosening and is denied under
+/// `enforce_monotonic_tightening`.
+fn mount_permissiveness(policy: &MountPolicy) -> u8 {
+    match policy {
+        MountPolicy::Forbidden => 0,
+        MountPolicy::DevFlagged => 1,
+        MountPolicy::Staging => 2,
+        MountPolicy::Production => 3,
+    }
+}
+
+/// Monotonic merge of a `ci_plan` override into the preset phase plan:
+/// overrides may raise `strict`, add CI stages, or tighten the app mount
+/// policy (Production > Staging > DevFlagged > Forbidden), but lowering
+/// `strict` (true -> false), dropping a preset stage, or loosening the
+/// mount policy is a CONFIG_RELAXATION_DENIED. `test_globs` pass through
+/// from the delta (the preset plan's globs are per-phase authoring data).
+fn merge_ci_plan_tightening(
+    preset: &CiPhasePlan,
+    delta: &CiPhasePlan,
+    phase: &PhaseId,
+    enforce_tightening: bool,
+) -> Result<CiPhasePlan, String> {
+    if enforce_tightening {
+        if preset.strict && !delta.strict {
+            return Err(format!(
+                "CONFIG_RELAXATION_DENIED: phase {} lowers ci_plan strict (true -> false)",
+                phase.0
+            ));
+        }
+        for stage in &preset.stages {
+            if !delta.stages.contains(stage) {
+                return Err(format!(
+                    "CONFIG_RELAXATION_DENIED: phase {} drops preset ci stage {}",
+                    phase.0, stage
+                ));
+            }
+        }
+        if mount_permissiveness(&delta.app_mount_policy) > mount_permissiveness(&preset.app_mount_policy) {
+            return Err(format!(
+                "CONFIG_RELAXATION_DENIED: phase {} loosens ci_plan app_mount_policy ({:?} -> {:?})",
+                phase.0, preset.app_mount_policy, delta.app_mount_policy
+            ));
+        }
+    }
+    let mut stages = preset.stages.clone();
+    for stage in &delta.stages {
+        if !stages.contains(stage) {
+            stages.push(*stage);
+        }
+    }
+    stages.sort();
+    Ok(CiPhasePlan {
+        stages,
+        test_globs: delta.test_globs.clone(),
+        // With tightening on, a legal delta is never looser than the preset;
+        // take the stricter of the two so the merged plan never regresses.
+        app_mount_policy: if enforce_tightening
+            && mount_permissiveness(&delta.app_mount_policy) < mount_permissiveness(&preset.app_mount_policy)
+        {
+            delta.app_mount_policy
+        } else {
+            preset.app_mount_policy
+        },
+        strict: preset.strict || delta.strict,
+    })
+}
+
 pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
     let view = lifecycle_view(cfg);
     if let Some(preset) = &view.preset {
@@ -454,7 +524,7 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
                 spec.quarantine.allow_fake_fallback && quarantine_spec.allow_fake_fallback;
         }
         if let Some(ci_plan) = &delta.ci_plan {
-            spec.ci_plan = ci_plan.clone();
+            spec.ci_plan = merge_ci_plan_tightening(&spec.ci_plan, ci_plan, phase_id, enforce_tightening)?;
         }
     }
     schema.phases.sort_by_key(|spec| spec.rank);

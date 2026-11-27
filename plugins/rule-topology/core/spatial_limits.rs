@@ -25,7 +25,6 @@ pub(crate) struct SpatialLimits {
     pub(crate) banned_filenames: Vec<String>,
     pub(crate) root_allowlist: Vec<String>,
     pub(crate) codegen: Option<Vec<String>>,
-    pub(crate) legacy_paths: Vec<String>,
     pub(crate) barrel_policy: String,
 }
 
@@ -53,10 +52,6 @@ pub(crate) fn spatial_limits(topo: Option<&Value>) -> SpatialLimits {
             .map(|v| str_list(Some(v)))
             .unwrap_or_default(),
         codegen: codegen_paths(topo),
-        legacy_paths: topo
-            .and_then(|t| t.get("legacy_paths"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
         barrel_policy: topo
             .and_then(|t| t.get("barrel_policy"))
             .and_then(Value::as_str)
@@ -89,7 +84,37 @@ pub(crate) fn loc_budget_diagnostics(
         }
         let unit_domain = kernel_ir::idl::workspace::DomainId(unit.id.0.clone());
         let manifest_path = Path::new(&unit.root).join("manifest.yaml");
-        if let Some(cap) = limits.max_loc_per_unit {
+        // DomainManifest.layer_caps overrides (ARCH §4.2): a manifest may
+        // tighten the global caps, never loosen them — an override above the
+        // global cap is clamped back to the global value and flagged.
+        let caps = unit.layer_caps;
+        let (loc_cap, loc_clamped) = match (limits.max_loc_per_unit, caps.and_then(|c| c.max_loc_per_unit)) {
+            (Some(global), Some(manifest_cap)) => {
+                if manifest_cap > global {
+                    (Some(global), true)
+                } else {
+                    (Some(manifest_cap), false)
+                }
+            }
+            (Some(global), None) => (Some(global), false),
+            (None, manifest_cap) => (manifest_cap, false),
+        };
+        if loc_clamped {
+            diags.push(diagnostic(
+                "rule-topology/strict-single-file-dir",
+                "LAYER_CAP_OVERRIDE_DENIED",
+                format!(
+                    "manifest layer_caps.max_loc_per_unit ({}) exceeds the global cap ({}) for unit {} — overrides only tighten",
+                    caps.and_then(|c| c.max_loc_per_unit).unwrap_or_default(),
+                    limits.max_loc_per_unit.unwrap_or_default(),
+                    unit.id.0
+                ),
+                "lower the manifest override to the global cap or below",
+                &manifest_path,
+                Some(&unit_domain),
+            ));
+        }
+        if let Some(cap) = loc_cap {
             if est_loc > u64::from(cap) {
                 diags.push(diagnostic(
                     "rule-topology/strict-single-file-dir",
@@ -99,6 +124,29 @@ pub(crate) fn loc_budget_diagnostics(
                     &manifest_path,
                     Some(&unit_domain),
                 ));
+            }
+        }
+        if let Some(file_cap) = caps.and_then(|c| c.max_files_per_layer) {
+            // Per-layer file counts come from the snapshot layer map (the
+            // unit's full file inventory, stable across scoped batches).
+            for (layer, files) in &unit.layers {
+                if files.len() > usize::from(file_cap) {
+                    diags.push(diagnostic(
+                        "rule-topology/strict-single-file-dir",
+                        "MAX_FILES_PER_LAYER",
+                        format!(
+                            "layer {}/{} in unit {} carries {} file(s) (manifest cap {})",
+                            unit.root,
+                            layer,
+                            unit.id.0,
+                            files.len(),
+                            file_cap
+                        ),
+                        "split the layer's files across modules or raise the manifest cap within the global ceiling",
+                        &manifest_path,
+                        Some(&unit_domain),
+                    ));
+                }
             }
         }
         if unit.uniform_flat() {

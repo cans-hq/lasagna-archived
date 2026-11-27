@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::Diagnostic;
@@ -12,14 +10,25 @@ use crate::ports::ContractDiffGitPort;
 pub fn diff_contracts(
     base_ref: &str, target: Option<&str>, allow_contract_change: bool, snap: &WorkspaceSnapshot, port: &dyn ContractDiffGitPort,
 ) -> ContractDiffReport {
-    let paths: Vec<PathBuf> = snap.units.values()
-        .filter(|u| u.manifest.kind == Some(kernel_ir::idl::workspace::UnitKind::Contract))
-        .flat_map(|u| u.layers.values().flatten().cloned())
-        .collect();
+    // Resolve the target contract and scope the blob reads to exactly its
+    // own files (explicit target, else the first contract in
+    // `snap.contracts`, else an aggregate of every contract unit). Reading
+    // base blobs for ALL contract units while hashing live bytes only for
+    // the target made every multi-contract repo report false drift on a
+    // clean tree: the two ABI hashes summed different file sets.
+    let (target_id, contract_paths) = dag::contract_diff_scope(target, snap);
     let root = snap.repo_root.clone();
-    let blobs = port.read_base_blobs(&root, base_ref, &paths);
-    let live = port.read_live_blobs(&root, &paths);
-    dag::compute_contract_diff(base_ref, target, allow_contract_change, snap, blobs, live)
+    let blobs = port.read_base_blobs(&root, base_ref, &contract_paths);
+    let live = port.read_live_blobs(&root, &contract_paths);
+    dag::compute_contract_diff(
+        base_ref,
+        &target_id,
+        allow_contract_change,
+        snap,
+        contract_paths,
+        blobs,
+        live,
+    )
 }
 
 pub fn evaluate_dag(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {

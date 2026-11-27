@@ -32,8 +32,67 @@ pub(crate) fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
         .or_else(|| cfg.get("snapshot").and_then(|s| s.get("config")).and_then(|c| c.get(key)).filter(|v| !v.is_null()))
 }
 
+/// Per-plugin config lookup: `global_rule_config` serializes
+/// `ResolvedGlobalConfig` under `cfg["config"]`, so a root-level
+/// `cfg.get("plugins_config")` silently misses. Both spellings
+/// (`plugins_config` and `plugin_configs`) are honored.
+pub(crate) fn plugin_section<'a>(cfg: &'a Value, plugin: &str) -> Option<&'a Value> {
+    section(cfg, "plugins_config")
+        .and_then(|pc| pc.get(plugin))
+        .or_else(|| section(cfg, "plugin_configs").and_then(|pc| pc.get(plugin)))
+        .filter(|v| !v.is_null())
+}
+
 pub(crate) fn topology_of(cfg: &Value) -> Option<&Value> {
     section(cfg, "topology")
+}
+
+/// (kebab id, code) pairs from this plugin's own rules registry, loaded
+/// once. Used to recognize pragmas that target rule-topology rules whether
+/// they spell the kebab id (`rule-topology/freeze-baseline`) or the code
+/// (`BASELINE_RATCHET_VIOLATION`).
+fn topology_registry_codes() -> &'static [(String, String)] {
+    static REGISTRY: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let doc: Value = serde_json::from_str(crate::RULES_REGISTRY_JSON).unwrap_or(Value::Null);
+        doc.get("rules")
+            .and_then(Value::as_array)
+            .map(|rules| {
+                rules
+                    .iter()
+                    .filter_map(|r| {
+                        let kebab = r.get("id")?.as_str()?.to_string();
+                        let code = r.get("code")?.as_str()?.to_string();
+                        Some((kebab, code))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// If `rule_id` targets a rule-topology rule (kebab with prefix, bare kebab
+/// suffix, or CODE spelling), return its canonical (kebab, code) pair.
+fn topology_rule_of(rule_id: &str, registry: &[(String, String)]) -> Option<(String, String)> {
+    let lowered = rule_id.to_ascii_lowercase();
+    if let Some(kebab) = lowered
+        .strip_prefix("rule-topology/")
+        .map(str::to_string)
+    {
+        let canonical = registry
+            .iter()
+            .find(|(k, _)| *k == kebab)
+            .cloned()
+            .unwrap_or((kebab, String::new()));
+        return Some(canonical);
+    }
+    registry
+        .iter()
+        .find(|(kebab, code)| {
+            rule_id.ends_with(&format!("/{kebab}"))
+                || rule_id.eq_ignore_ascii_case(code)
+        })
+        .cloned()
 }
 
 pub(crate) fn normalize_rel(path: &Path) -> String {
@@ -169,10 +228,10 @@ fn warning_diagnostic(
 }
 
 fn rule_of_three_cfg(cfg: &Value) -> (bool, usize, usize) {
-    let section = cfg
-        .get("plugins_config")
-        .and_then(|pc| pc.get("rule-topology"))
-        .and_then(|rt| rt.get("rule_of_three"));
+    // Route through `section` (root -> config -> snapshot): a bare root
+    // read missed the nested `config.plugins_config` entirely, so
+    // `rule_of_three` overrides were silently ignored.
+    let section = plugin_section(cfg, "rule-topology").and_then(|rt| rt.get("rule_of_three"));
     let enabled = section
         .and_then(|r| r.get("enabled"))
         .and_then(Value::as_bool)
@@ -513,11 +572,25 @@ fn depth_diagnostics(
 
 fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let pragma_max: u32 = cfg
-        .get("max_pragmas_per_unit")
+    let pragma_max: u32 = section(cfg, "max_pragmas_per_unit")
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(3);
+    // Full inline-pragma validation for pragmas targeting rule-topology/*
+    // rules (rule-dag-purity validates only its own): non-empty `reason`,
+    // `until` expiry, horizon, and the non-suppressible list — all at any
+    // phase, not just P4 attribution.
+    let horizon: u32 = plugin_section(cfg, "rule-topology")
+        .and_then(|rt| rt.get("max_pragma_horizon_phases"))
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(1)
+        .clamp(1, u32::from(u8::MAX));
+    let non_suppressible: Vec<String> = plugin_section(cfg, "rule-topology")
+        .and_then(|rt| rt.get("non_suppressible_rules"))
+        .map(|v| str_list(Some(v)))
+        .unwrap_or_default();
+    let registry_codes = topology_registry_codes();
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     for m in batch {
         if m.pragmas.is_empty() {
@@ -527,10 +600,68 @@ fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) ->
         let owner = units
             .iter()
             .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)));
-        let (root, p4) = match owner {
-            Some(u) => (u.root.clone(), u.phase_rank == 4),
-            None => (rel.split('/').take(2).collect::<Vec<_>>().join("/"), false),
+        let (root, rank, p4) = match owner {
+            Some(u) => (u.root.clone(), u.phase_rank, u.phase_rank == 4),
+            None => (rel.split('/').take(2).collect::<Vec<_>>().join("/"), 0, false),
         };
+        for p in &m.pragmas {
+            let Some((kebab, code)) = topology_rule_of(&p.rule_id, &registry_codes) else {
+                continue;
+            };
+            let invalid = |detail: String| {
+                diagnostic_exit(
+                    "rule-topology/max-pragmas-per-unit",
+                    "INVALID_PRAGMA",
+                    kernel_ir::idl::telemetry::Severity::Error,
+                    4,
+                    format!("pragma for {kebab} at {} {detail}", rel),
+                    "delete the pragma or re-scope it within the allowed horizon",
+                    &m.path,
+                    m.domain.as_ref(),
+                    None,
+                )
+            };
+            if p.reason.trim().is_empty() {
+                diags.push(invalid("carries an empty `reason:`".to_string()));
+                continue;
+            }
+            if non_suppressible
+                .iter()
+                .any(|c| {
+                    c.eq_ignore_ascii_case(&p.rule_id)
+                        || c.eq_ignore_ascii_case(&code)
+                        || c.eq_ignore_ascii_case(&kebab.rsplit('/').next().unwrap_or(&kebab).replace('-', "_").to_uppercase())
+                })
+            {
+                diags.push(invalid(format!(
+                    "targets non-suppressible rule `{}`",
+                    code
+                )));
+                continue;
+            }
+            let until_rank = kernel_ir::idl::lifecycle::schema_phase_rank(cfg, &p.until.0);
+            match until_rank {
+                Some(until) if rank as u8 >= until => {
+                    diags.push(invalid(format!(
+                        "expired: current phase rank {} >= until rank {}",
+                        rank, until
+                    )));
+                }
+                Some(until) if until > rank as u8 + horizon as u8 => {
+                    diags.push(invalid(format!(
+                        "exceeds max_pragma_horizon_phases: until rank {} > current {} + {}",
+                        until, rank, horizon
+                    )));
+                }
+                None => {
+                    diags.push(invalid(format!(
+                        "carries an unparseable `until: {}`",
+                        p.until.0
+                    )));
+                }
+                _ => {}
+            }
+        }
         if !p4 {
             continue;
         }
@@ -598,7 +729,6 @@ pub fn evaluate_path_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnosti
 
     let units = spatial_units::collect_units(cfg);
     let roots = macro_roots(topo);
-    let limits = spatial_limits::spatial_limits(topo);
 
     for m in batch {
         let rel = normalize_rel(&m.path);
@@ -642,22 +772,12 @@ pub fn evaluate_path_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnosti
             }
         }
 
-        if !limits.legacy_paths.is_empty() {
-            let in_legacy = limits.legacy_paths.iter().any(|g| {
-                let stem = g.trim_matches('*').trim_matches('/');
-                !stem.is_empty() && rel.starts_with(stem)
-            });
-            if in_legacy {
-                diags.push(diagnostic(
-                    "rule-topology/legacy-expansion-forbidden",
-                    "LEGACY_EXPANSION_FORBIDDEN",
-                    format!("module {} lives under a legacy path", rel),
-                    "migrate the file into a unit root",
-                    &m.path,
-                    m.domain.as_ref(),
-                ));
-            }
-        }
+        // Brownfield `legacy_paths` allow existing files: edits to files
+        // already living under a legacy path stay legal, and only net-new
+        // additions are blocked — by the containment scope guard (L1/L6,
+        // `LEGACY_EXPANSION_FORBIDDEN` on net-new mutations). The old
+        // blanket module-level error here flagged every pre-existing
+        // brownfield module on every run.
 
         if !root_allowlist.is_empty() {
             let in_unit_root = macro_root_for(&rel, &roots).is_some();
@@ -1004,7 +1124,10 @@ fn phantom_ownership_claims(
                     "PHANTOM_OWNERSHIP_CLAIM",
                     format!("unit {} declares {} `{}` with no AST consumer or emitter", unit.id.0, field, claim),
                     "drop the claim or wire a real sink for the resource",
-                    &Path::new(&format!("{}/manifest.yaml", unit.id.0)),
+                    // Anchor at the unit's real root (macro root included):
+                    // `Path::new(&unit.id.0)` dropped it and produced paths
+                    // like `billing/manifest.yaml` for `domains/billing`.
+                    &Path::new(&unit.root).join("manifest.yaml"),
                     None,
                 ));
             }
@@ -1015,8 +1138,11 @@ fn phantom_ownership_claims(
 
 fn agent_md_rules(cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let agent_spec_cap: u64 = cfg
-        .get("token_budget")
+    // `token_budget` / `containment` live inside the nested
+    // `ResolvedGlobalConfig` (`cfg["config"]`): root-level reads silently
+    // evaluated to their defaults, so containment.negative_invariants
+    // .required was always false and token caps never came from config.
+    let agent_spec_cap: u64 = section(cfg, "token_budget")
         .and_then(|t| t.get("caps"))
         .and_then(|c| c.get("agent_spec"))
         .and_then(Value::as_u64)
@@ -1024,19 +1150,17 @@ fn agent_md_rules(cfg: &Value) -> Vec<Diagnostic> {
     // The slim cap applies to app/plugin/platform units, whose AGENT.md
     // must stay lean; any other kind uses the full agent_spec cap unless
     // the manifest overrides it.
-    let agent_spec_slim: u64 = cfg
-        .get("token_budget")
+    let agent_spec_slim: u64 = section(cfg, "token_budget")
         .and_then(|t| t.get("caps"))
         .and_then(|c| c.get("agent_spec_slim"))
         .and_then(Value::as_u64)
         .unwrap_or(300);
-    let required: bool = cfg
-        .get("containment")
+    let required: bool = section(cfg, "containment")
         .and_then(|c| c.get("negative_invariants"))
         .and_then(|n| n.get("required"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let Some(units) = cfg.get("units").and_then(Value::as_object) else {
+    let Some(units) = section(cfg, "units").and_then(Value::as_object) else {
         return diags;
     };
     for (unit_id, unit) in units {

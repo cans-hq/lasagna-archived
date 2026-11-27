@@ -649,18 +649,63 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     }
     diags
 }
+/// Resolve the contract diff target and the file set both diff sides hash.
+/// Explicit `target` wins; otherwise the first contract in `snap.contracts`
+/// (BTreeMap order — deterministic) is diffed; with no contract state at all
+/// the diff aggregates every contract unit's files instead of hardcoding a
+/// specific contract id. Keeping the base blob reads scoped to exactly these
+/// paths is what keeps `old_abi_hash` and `new_abi_hash` comparable.
+pub(crate) fn contract_diff_scope(
+    target: Option<&str>,
+    snap: &WorkspaceSnapshot,
+) -> (kernel_ir::idl::workspace::ContractId, Vec<std::path::PathBuf>) {
+    if let Some(t) = target {
+        let id = kernel_ir::idl::workspace::ContractId(t.to_string());
+        let paths = contract_unit_paths(&id, snap);
+        return (id, paths);
+    }
+    if let Some((id, _)) = snap.contracts.iter().next() {
+        let paths = contract_unit_paths(id, snap);
+        return (id.clone(), paths);
+    }
+    let mut paths = Vec::new();
+    for unit in snap.units.values() {
+        if unit.manifest.kind == Some(kernel_ir::idl::workspace::UnitKind::Contract) {
+            paths.extend(unit.layers.values().flatten().cloned());
+        }
+    }
+    (kernel_ir::idl::workspace::ContractId("__aggregate_contracts__".to_string()), paths)
+}
+
+/// Files of the unit implementing `id`. Contract unit manifests carry the
+/// leaf id (`kernel-ir`) while `snap.contracts` keys are prefixed
+/// (`contracts.kernel-ir`), so both spellings match; a target with no unit
+/// in the snapshot hashes an empty live side (no false drift).
+fn contract_unit_paths(
+    id: &kernel_ir::idl::workspace::ContractId,
+    snap: &WorkspaceSnapshot,
+) -> Vec<std::path::PathBuf> {
+    let leaf = id.0.strip_prefix("contracts.").unwrap_or(id.0.as_str());
+    snap.units
+        .values()
+        .find(|u| {
+            u.manifest.kind == Some(kernel_ir::idl::workspace::UnitKind::Contract)
+                && (u.manifest.id.0 == id.0 || u.manifest.id.0 == leaf)
+        })
+        .map(|u| u.layers.values().flatten().cloned().collect())
+        .unwrap_or_default()
+}
+
 pub fn compute_contract_diff(
     base_ref: &str,
-    target: Option<&str>,
+    target_id: &kernel_ir::idl::workspace::ContractId,
     allow_contract_change: bool,
     snap: &WorkspaceSnapshot,
+    contract_paths: Vec<std::path::PathBuf>,
     base_blobs: Result<Vec<(std::path::PathBuf, Vec<u8>)>, String>,
     live_blobs: Result<Vec<(std::path::PathBuf, Vec<u8>)>, String>,
 ) -> ContractDiffReport {
-    let target_id = target
-        .map(|t| kernel_ir::idl::workspace::ContractId(t.to_string()))
-        .unwrap_or_else(|| kernel_ir::idl::workspace::ContractId("contracts.kernel-ir".to_string()));
-    let target_state = snap.contracts.get(&target_id);
+    let target_state = snap.contracts.get(target_id);
     let target_phase = target_state
         .map(|c| c.phase.clone())
         .unwrap_or_else(|| kernel_ir::idl::lifecycle::PhaseId("P1".to_string()));
@@ -668,7 +713,7 @@ pub fn compute_contract_diff(
     let (blobs, live) = match (base_blobs, live_blobs) {
         (Ok(blobs), Ok(live)) => (blobs, live),
         (Err(fault), _) | (_, Err(fault)) => {
-            let mut report = empty_diff_report(trace, base_ref, &target_id, &target_phase, snap);
+            let mut report = empty_diff_report(trace, base_ref, target_id, &target_phase, snap);
             report.violations.push(raw_emit(
                 "rule-dag-purity/contract-diff",
                 "CONTRACT_DIFF_FAULT",
@@ -683,28 +728,29 @@ pub fn compute_contract_diff(
             return report;
         }
     };
-    let mut report = empty_diff_report(trace, base_ref, &target_id, &target_phase, snap);
-    let contract_unit = snap
-        .units
-        .values()
-        .find(|u| u.manifest.id.0 == target_id.0);
-    let live_files: Vec<std::path::PathBuf> = contract_unit
-        .map(|u| u.layers.values().flatten().cloned().collect())
-        .unwrap_or_default();
+    let mut report = empty_diff_report(trace, base_ref, target_id, &target_phase, snap);
+    let target_leaf = target_id.0.strip_prefix("contracts.").unwrap_or(target_id.0.as_str());
+    let contract_unit = snap.units.values().find(|u| {
+        u.manifest.kind == Some(kernel_ir::idl::workspace::UnitKind::Contract)
+            && (u.manifest.id.0 == target_id.0 || u.manifest.id.0 == target_leaf)
+    });
     let live_map: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> =
         live.into_iter().collect();
     let mut diffs = Vec::new();
-    // Semantic compare, P3 shape: the ABI hash and the per-file diff run
-    // over whitespace/comment-normalized bytes, so a whitespace- or
-    // comment-only edit in a P4 contract does not fire
-    // BREAKING_CONTRACT_DRIFT. A full AST-symbol compare against
-    // `ExportedSymbol.normalized_sig_hash` / `transitive_type_hash` stays
-    // P4: this function receives only raw git blobs, no ParsedModule
+    // Semantic compare, P3 shape: both ABI hashes run over the SAME scoped
+    // path set (`contract_paths`) with whitespace/comment-normalized bytes,
+    // so a whitespace- or comment-only edit in a P4 contract does not fire
+    // BREAKING_CONTRACT_DRIFT and sibling contracts cannot skew the target's
+    // hash (the base side no longer sums every contract's blobs). The
+    // structural layer (line-aligned per-file delta plus re-derived exported-
+    // symbol signatures) lives in `diff_entry`; a full AST-symbol compare
+    // against `ExportedSymbol.normalized_sig_hash` / `transitive_type_hash`
+    // stays P4: this function receives only raw git blobs, no ParsedModule
     // inputs, and this crate carries no tree-sitter dependency to parse
     // them with (docs/workorder/4wave.workorder.md §1.3 defers it).
     let old_hash_bytes = blake3_of(blobs.iter().flat_map(|(_, b)| normalize_contract_bytes(b)));
     let new_hash_bytes = blake3_of(
-        live_files
+        contract_paths
             .iter()
             .filter_map(|p| live_map.get(p))
             .flat_map(|b| normalize_contract_bytes(b)),
@@ -714,7 +760,7 @@ pub fn compute_contract_diff(
     let changed = old_hash_bytes != new_hash_bytes;
     let pre_ship = snap
         .contracts
-        .get(&target_id)
+        .get(target_id)
         .map(|contract| contract.published_anchor.is_none())
         .unwrap_or(true);
     if changed && !allow_contract_change && !pre_ship {
@@ -757,6 +803,19 @@ pub fn compute_contract_diff(
             None => diffs.push(removed_entry(path, blob)),
         }
     }
+    // Files added to the contract since the base ref: they participate in
+    // the ABI hash but never matched a base blob, so the loop above skips
+    // them and a drift violation would land with an empty diffs list.
+    for path in &contract_paths {
+        if blobs.iter().any(|(base, _)| base == path) {
+            continue;
+        }
+        if let Some(current) = live_map.get(path) {
+            let new_norm = normalize_contract_bytes(current);
+            diffs.push(added_entry(path, &new_norm));
+        }
+    }
+    diffs.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.status_tag.cmp(&b.status_tag)));
     report.diffs = diffs;
     report.blast_count = report.consumers.len() as u32;
     report.exit_code = if report.violations.is_empty() { 0 } else { 2 };
@@ -818,16 +877,13 @@ fn empty_diff_report(
     }
 }
 fn diff_entry(path: &std::path::Path, old: &[u8], new: &[u8]) -> kernel_ir::idl::reports::ContractDiffEntry {
-    let mut diff_lines = Vec::new();
-    for (i, o) in old.iter().enumerate() {
-        if new.get(i) != Some(o) {
-            diff_lines.push(format!("-{}{}", i + 1, line_at(old, i)));
-        }
-    }
-    for (i, n) in new.iter().enumerate() {
-        if old.get(i) != Some(n) {
-            diff_lines.push(format!("+{}{}", i + 1, line_at(new, i)));
-        }
+    let old_lines = logical_lines(old);
+    let new_lines = logical_lines(new);
+    let (diff_lines, changed_lines) = line_delta(&old_lines, &new_lines);
+    let signatures = signature_drift(&old_lines, &new_lines);
+    let mut summary = format!("{} changed line(s) vs base", changed_lines);
+    if !signatures.is_empty() {
+        summary.push_str(&format!("; symbol signatures drifted: {}", signatures.join(", ")));
     }
     kernel_ir::idl::reports::ContractDiffEntry {
         status_tag: "MODIFIED".into(),
@@ -835,13 +891,26 @@ fn diff_entry(path: &std::path::Path, old: &[u8], new: &[u8]) -> kernel_ir::idl:
         line: 1,
         col: 1,
         target_label: "contracts".into(),
-        summary: format!("{} byte delta vs base", {
-            let old_len = old.len();
-            let new_len = new.len();
-            if new_len > old_len { new_len - old_len } else { old_len - new_len }
-        }),
+        summary,
         diff_lines,
-        note: "whitespace/comment-normalized compare (full AST symbol diff stays P4)".into(),
+        note: "line-aligned LCS compare over whitespace/comment-normalized text; exported-symbol signatures re-derived per side".into(),
+    }
+}
+fn added_entry(path: &std::path::Path, new: &[u8]) -> kernel_ir::idl::reports::ContractDiffEntry {
+    let lines = logical_lines(new);
+    kernel_ir::idl::reports::ContractDiffEntry {
+        status_tag: "ADDED".into(),
+        file: path.to_path_buf(),
+        line: 1,
+        col: 1,
+        target_label: "contracts".into(),
+        summary: format!("{} line(s) added since base ref", lines.len()),
+        diff_lines: lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| format!("+{}{}", i + 1, line))
+            .collect(),
+        note: "file absent from base ref, present in worktree".into(),
     }
 }
 fn removed_entry(path: &std::path::Path, old: &[u8]) -> kernel_ir::idl::reports::ContractDiffEntry {
@@ -856,16 +925,159 @@ fn removed_entry(path: &std::path::Path, old: &[u8]) -> kernel_ir::idl::reports:
         note: "file removed since base ref".into(),
     }
 }
-fn line_at(bytes: &[u8], idx: usize) -> String {
-    let mut start = idx;
-    while start > 0 && bytes[start - 1] != b'\n' {
-        start -= 1;
+/// Logical lines of a (already normalized) contract blob: split on `\n`,
+/// drop `\r` tails and the trailing empty line after a final newline.
+fn logical_lines(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r').to_string())
+        .collect();
+    if lines.last().is_some_and(|last| last.is_empty()) {
+        lines.pop();
     }
-    let mut end = idx;
-    while end < bytes.len() && bytes[end] != b'\n' {
-        end += 1;
+    lines
+}
+/// Line-aligned delta between the old and new logical lines. An LCS keeps
+/// insertions/deletions aligned (the byte-index compare paired lines only
+/// by offset, so one inserted line shifted every subsequent `-n` marker);
+/// huge inputs fall back to an index-aligned walk to stay O(n).
+fn line_delta(old: &[String], new: &[String]) -> (Vec<String>, usize) {
+    if old.len().saturating_mul(new.len()) > 2_000_000 {
+        return aligned_delta(old, new);
     }
-    String::from_utf8_lossy(&bytes[start..end]).into_owned()
+    let n = old.len();
+    let m = new.len();
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if old[i] == new[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let mut changed = 0usize;
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if old[i] == new[j] {
+            i += 1;
+            j += 1;
+        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+            out.push(format!("-{}{}", i + 1, old[i]));
+            changed += 1;
+            i += 1;
+        } else {
+            out.push(format!("+{}{}", j + 1, new[j]));
+            changed += 1;
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push(format!("-{}{}", i + 1, old[i]));
+        changed += 1;
+        i += 1;
+    }
+    while j < m {
+        out.push(format!("+{}{}", j + 1, new[j]));
+        changed += 1;
+        j += 1;
+    }
+    (out, changed)
+}
+fn aligned_delta(old: &[String], new: &[String]) -> (Vec<String>, usize) {
+    let mut out = Vec::new();
+    let mut changed = 0usize;
+    for (i, line) in old.iter().enumerate() {
+        if new.get(i) != Some(line) {
+            out.push(format!("-{}{}", i + 1, line));
+            changed += 1;
+        }
+    }
+    for (i, line) in new.iter().enumerate() {
+        if old.get(i) != Some(line) {
+            out.push(format!("+{}{}", i + 1, line));
+            changed += 1;
+        }
+    }
+    (out, changed)
+}
+/// Structural symbol-signature comparison over the diffed text: contract
+/// files declare exported types/functions/events, and a same-name signature
+/// that changes shape (or a symbol that appears/disappears) is ABI drift
+/// even when the line delta reads as cosmetic. `ParsedModule::exports`
+/// (`normalized_sig_hash` / `transitive_type_hash`) is unavailable here —
+/// the hook receives raw blobs only — so signatures are re-derived from the
+/// normalized lines of each side and compared by symbol name.
+fn signature_drift(old: &[String], new: &[String]) -> Vec<String> {
+    let old_sigs = symbol_signatures(old);
+    let new_sigs = symbol_signatures(new);
+    let mut drifted: Vec<String> = Vec::new();
+    for (name, sig) in &new_sigs {
+        match old_sigs.iter().find(|(existing, _)| existing == name) {
+            Some((_, old_sig)) if old_sig != sig => drifted.push(format!("{name} (changed)")),
+            None => drifted.push(format!("{name} (added)")),
+            _ => {}
+        }
+    }
+    for (name, _) in &old_sigs {
+        if !new_sigs.iter().any(|(existing, _)| existing == name) {
+            drifted.push(format!("{name} (removed)"));
+        }
+    }
+    drifted.sort();
+    drifted.dedup();
+    drifted.truncate(8);
+    drifted
+}
+const DECL_HEADS: [&str; 11] = [
+    "fn", "func", "function", "def", "struct", "enum", "trait", "interface", "type", "class",
+    "const",
+];
+/// (symbol name, signature line) pairs for exported-looking declarations.
+fn symbol_signatures(lines: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with("/*") {
+            continue;
+        }
+        let mut tokens = trimmed.split_whitespace().peekable();
+        while let Some(tok) = tokens.peek() {
+            if *tok == "pub" || tok.starts_with("pub(") {
+                tokens.next();
+            } else {
+                break;
+            }
+        }
+        while let Some(tok) = tokens.peek() {
+            if matches!(
+                *tok,
+                "async" | "unsafe" | "extern" | "export" | "default" | "static" | "abstract"
+                    | "public" | "private" | "final" | "inline"
+            ) {
+                tokens.next();
+            } else {
+                break;
+            }
+        }
+        let Some(head) = tokens.next() else { continue };
+        if !DECL_HEADS.contains(&head) {
+            continue;
+        }
+        let Some(name_raw) = tokens.next() else { continue };
+        let name: String = name_raw
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        out.push((name, trimmed.to_string()));
+    }
+    out
 }
 fn blake3_of(bytes: impl Iterator<Item = u8>) -> [u8; 32] {
     let collected: Vec<u8> = bytes.collect();

@@ -65,10 +65,12 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             "rule-dag-purity/require-pure-value-signatures" => {
                 diags.extend(pure_signatures(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
-            "rule-dag-purity/no-premature-tests" | "rule-dag-purity/no-premature-domain-tests" => {
+            "rule-dag-purity/no-premature-tests"
+            | "rule-dag-purity/no-premature-domain-tests"
+            | "rule-dag-purity/test-in-production-layer" => {
                 let rank = unit.as_ref().and_then(|u| u.phase_rank());
                 diags.extend(premature_tests(module, def, unit.as_ref(), phase.as_deref(), rank));
-                diags.extend(premature_test_asts(module, def, unit.as_ref(), phase.as_deref(), rank));
+                diags.extend(premature_test_asts(module, def, unit.as_ref(), phase.as_deref(), rank, layer));
             }
             "rule-dag-purity/no-premature-caching" => {
                 diags.extend(premature_caching(module, def, unit.as_ref(), phase.as_deref()));
@@ -156,10 +158,15 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
     }
     let mut seen = std::collections::BTreeSet::new();
     diags.retain(|d| {
+        // `message` joins the dedup key: pragma violations emit under the
+        // same rule kebab on the same (file, span) as the rule's own
+        // diagnostic, and keying on (rule_id, file, span) alone could drop
+        // one of the two (e.g. INVALID_PRAGMA vs the suppressed rule).
         let key = (
             d.rule_id.clone(),
             d.file.clone(),
             d.span.map(|s| (s.start_line, s.start_col, s.end_line, s.end_col)),
+            d.message.clone(),
         );
         seen.insert(key)
     });
@@ -448,6 +455,11 @@ fn pure_only(
     } else {
         banned_cfg.iter().map(String::as_str).collect()
     };
+    // Imported/aliased calls never start with the banned namespace text
+    // (`use std::fs as f; f::read(...)` / `use std::fs::read; read(...)`):
+    // resolve this module's raw imports to the banned roots they bind, so
+    // calls spelled through imported symbols/aliases are caught too.
+    let rooted = import_rooted_banned_calls(m, &banned_list);
     for h in qid_hits(m, &["purity"]) {
         let text = hit_text(h).trim_start();
         if let Some(banned) = banned_list.iter().find(|b| text.starts_with(*b)) {
@@ -465,9 +477,91 @@ fn pure_only(
                 h.symbol.clone(),
                 Some(snippet_of(text)),
             ));
+            continue;
+        }
+        if let Some((name, banned)) = rooted.iter().find(|(name, _)| {
+            text.starts_with(&format!("{name}::")) || text.starts_with(&format!("{name}("))
+        }) {
+            diags.push(emit_with_code(
+                def,
+                "CORE_IMPURE_CALL".into(),
+                format!("`{}` in core/ via imported `{name}` (binds `{banned}`)", snippet_of(text)),
+                "move the effect to an adapter behind a port",
+                kernel_ir::idl::telemetry::Severity::Error,
+                &m.path,
+                Some(h.span),
+                m.domain.as_ref(),
+                unit.map(|u| u.id.as_str()),
+                phase,
+                h.symbol.clone(),
+                Some(snippet_of(text)),
+            ));
         }
     }
     diags
+}
+
+/// Banned-namespace roots reachable through this module's imports. Only
+/// namespace-shaped bans (`std::fs`, `std::net`, `std::time`, `std::env`)
+/// root imports; token bans (`unwrap(`) match call text directly and stay
+/// out of this map. `use std::fs;` binds the namespace itself (leaf calls
+/// `fs::read(...)`), `use std::fs::read;` binds a leaf symbol (bare calls
+/// `read(...)`), and `use std::fs as f;` binds an alias (calls `f::read(...)`).
+fn import_rooted_banned_calls(m: &ParsedModule, banned_list: &[&str]) -> Vec<(String, String)> {
+    let namespace_bans: Vec<&str> = banned_list
+        .iter()
+        .copied()
+        .filter(|b| b.contains("::"))
+        .collect();
+    if namespace_bans.is_empty() || m.raw_imports.is_empty() {
+        return Vec::new();
+    }
+    let mut rooted: Vec<(String, String)> = Vec::new();
+    for imp in &m.raw_imports {
+        let spec = imp.specifier.trim();
+        let spec = spec
+            .strip_prefix("pub use ")
+            .or_else(|| spec.strip_prefix("use "))
+            .or_else(|| spec.strip_prefix("import "))
+            .unwrap_or(spec);
+        let spec = spec.trim().trim_end_matches(';').trim();
+        let (path_part, alias) = match spec.split_once(" as ") {
+            Some((path, alias)) => (path.trim(), Some(alias.trim())),
+            None => (spec, None),
+        };
+        let Some(&banned) = namespace_bans
+            .iter()
+            .find(|ns| path_part == **ns || path_part.starts_with(&format!("{ns}::")))
+        else {
+            continue;
+        };
+        if let Some(alias) = alias {
+            rooted.push((alias.to_string(), banned.to_string()));
+            continue;
+        }
+        let mut symbols = imp.imported_symbols.clone();
+        if path_part.ends_with("::*") {
+            // Glob re-exports carry no leaf symbols; the namespace's own
+            // final segment (`fs` in `std::fs::*`) prefixes nested calls.
+            if let Some(seg) = path_part
+                .trim_end_matches('*')
+                .trim_end_matches("::")
+                .rsplit("::")
+                .next()
+            {
+                if !seg.is_empty() {
+                    symbols.push(seg.to_string());
+                }
+            }
+        }
+        for symbol in symbols {
+            if symbol.is_empty() || symbol == "self" || symbol == "crate" {
+                continue;
+            }
+            rooted.push((symbol, banned.to_string()));
+        }
+    }
+    rooted
 }
 
 fn pure_signatures(
@@ -1415,6 +1509,7 @@ fn premature_test_asts(
     unit: Option<&super::context::UnitInfo>,
     phase: Option<&str>,
     rank: Option<u8>,
+    layer: Option<&'static str>,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     if m.captures.get("tests").is_none_or(Vec::is_empty) {
@@ -1426,13 +1521,37 @@ fn premature_test_asts(
         "rule-dag-purity/no-premature-domain-tests" => {
             (kind == "domain" || kind == "plugin") && rank.is_some_and(|r| r <= 3)
         }
+        // TEST_IN_PRODUCTION_LAYER_FORBIDDEN: test ASTs (`#[cfg(test)]`,
+        // `#[test]`, `describe(`, `func Test*`, `@pytest`) inside production
+        // layers are forbidden from P3 onward; the rule's `at_least:3` gate
+        // keeps it dormant below P3 and `target_applies` scopes it to
+        // flow|core|ports|adapters modules.
+        "rule-dag-purity/test-in-production-layer" => {
+            rank.is_some_and(|r| r >= 3) && in_production_layer(m, layer)
+        }
         _ => false,
     };
     if fires {
+        let production_layer = def.kebab == "rule-dag-purity/test-in-production-layer";
+        let code = if production_layer {
+            "TEST_IN_PRODUCTION_LAYER_FORBIDDEN"
+        } else {
+            "PREMATURE_TEST_AST"
+        };
+        let detail = if production_layer {
+            format!(
+                "test AST node in production layer {} of {} unit at phase {}",
+                layer.unwrap_or("(unmapped production path)"),
+                kind,
+                phase.unwrap_or("?")
+            )
+        } else {
+            format!("test AST node in {} unit at phase {}", kind, phase.unwrap_or("?"))
+        };
         diags.push(emit_with_code(
             def,
-            "PREMATURE_TEST_AST".into(),
-            format!("test AST node in {} unit at phase {}", kind, phase.unwrap_or("?")),
+            code.into(),
+            detail,
             "delete the inline test node or promote the unit first",
             kernel_ir::idl::telemetry::Severity::Error,
             &m.path,
@@ -1445,6 +1564,18 @@ fn premature_test_asts(
         ));
     }
     diags
+}
+
+/// Does this module live in a production layer (flow/core/ports/adapters)?
+/// The mapped `layer` is authoritative; the path shape is the fallback for
+/// modules whose layer is not yet mapped (light-pass batches).
+fn in_production_layer(m: &ParsedModule, layer: Option<&str>) -> bool {
+    if matches!(layer, Some("flow" | "core" | "ports" | "adapters")) {
+        return true;
+    }
+    let path = m.path.to_string_lossy().replace('\\', "/");
+    path.split('/')
+        .any(|seg| matches!(seg, "flow" | "core" | "ports" | "adapters"))
 }
 
 fn premature_caching(
@@ -2142,7 +2273,7 @@ fn bounded_io(
             && !text.contains("timeout")
         {
             Some("HTTP GET without a timeout")
-        } else if text.contains(".read()") {
+        } else if is_unbounded_bare_read(text) {
             Some("read() without a size bound")
         } else {
             None
@@ -2164,6 +2295,19 @@ fn bounded_io(
         ));
     }
     diags
+}
+
+/// Only the buffer-less zero-arg `read()` stays flagged: it is the
+/// Python-style full read with no bound visible at the call site. Calls
+/// with arguments bind the read there — a referenced buffer slice (Rust
+/// `std::io::Read::read` takes `&mut`-passed buffers), a mutable-view
+/// helper (`as_mut_slice` / `as_bytes_mut`), a size, or a builder flag
+/// (`.read(true)`) — and are excluded.
+fn is_unbounded_bare_read(text: &str) -> bool {
+    let Some(open) = text.rfind(".read(") else { return false };
+    let rest = &text[open + ".read(".len()..];
+    let Some(close) = rest.find(')') else { return false };
+    rest[..close].trim().is_empty()
 }
 
 fn idempotent_mutations(

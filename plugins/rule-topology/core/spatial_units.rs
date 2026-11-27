@@ -1,13 +1,9 @@
 
 use std::collections::BTreeMap;
-use kernel_ir::idl::module_ir::ParsedModule;
-use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::UnitId;
 use serde_json::Value;
 
-use crate::core::whitelist::{
-    diagnostic, diagnostic_exit, normalize_rel, str_list, topology_of, u32_of, EXIT_TOPOLOGY,
-};
+use crate::core::whitelist::{str_list, topology_of, u32_of};
 
 pub(crate) const KNOWN_LAYERS: [&str; 15] = [
     "flow", "core", "ports", "adapters", "assets", "tests", "idl", "gen", "routes", "workers",
@@ -42,6 +38,15 @@ fn layout_spec(v: Option<&Value>) -> Option<LayoutSpec> {
     Some(LayoutSpec::PerLayer(per))
 }
 
+/// Per-unit LOC/file caps declared on the unit's manifest
+/// (`DomainManifest.layer_caps`), enforced monotonically against the
+/// global topology caps in `spatial_limits::loc_budget_diagnostics`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LayerCaps {
+    pub(crate) max_loc_per_unit: Option<u32>,
+    pub(crate) max_files_per_layer: Option<u16>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct UnitCtx {
     pub(crate) id: UnitId,
@@ -57,6 +62,8 @@ pub(crate) struct UnitCtx {
     pub(crate) contract_mode: Option<String>,
     pub(crate) layers: BTreeMap<String, Vec<String>>,
     pub(crate) root_files: Vec<String>,
+    /// Manifest-declared `layer_caps` (None when the manifest omits them).
+    pub(crate) layer_caps: Option<LayerCaps>,
     /// Phantom-ownership claims (owns_tables / owns_events / owns_routes /
     /// owns_env) as (field, claim) pairs, for the zero-phantom-ownership rule.
     pub(crate) phantom_claims: Vec<(String, String)>,
@@ -205,6 +212,13 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
             .and_then(|d| d.get("enforce_flat_pattern"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let layer_caps = manifest.and_then(|m| m.get("layer_caps")).map(|caps| LayerCaps {
+            max_loc_per_unit: u32_of(caps.get("max_loc_per_unit")),
+            max_files_per_layer: caps
+                .get("max_files_per_layer")
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok()),
+        });
         by_root_len
             .entry(root.len())
             .or_default()
@@ -222,6 +236,7 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
                 contract_mode,
                 layers,
                 root_files,
+                layer_caps,
                 phantom_claims,
             });
     }

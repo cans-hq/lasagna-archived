@@ -498,69 +498,29 @@ pub fn plan_promote_unit(
         Err(PromoteBlocked { plan, blockers, exit_code: EXIT_LIFECYCLE })
     }
 }
-/// Canonical gate rules per target rank: the full direct rule set for the
-/// phase as configured in `lasagna.yaml` `lifecycle.phase_overrides` (which
-/// is identical to the `sdd-5` preset in `core/schema.rs`). The planner
-/// checks these against the target `PhaseSpec.rules`, which carries only the
-/// phase's direct rules (lower-phase inheritance is applied by the pipeline
-/// via `effective_phase_spec`, not in the schema), so this list must stay
-/// exactly the direct set — no inherited rules, no omissions.
-fn canonical_target_rules(rank: u32) -> Vec<&'static str> {
-    match rank {
-        1 => vec![
-            "rule-dag-purity/no-function-bodies",
-            "rule-dag-purity/no-branching-or-defaults",
-            "rule-dag-purity/no-untyped-escape-hatches",
-            "rule-dag-purity/no-premature-tests",
-        ],
-        2 => vec![
-            "rule-dag-purity/zero-stubs",
-            "rule-dag-purity/max-cognitive-complexity",
-            "rule-dag-purity/no-error-erasure",
-            "rule-dag-purity/no-io-in-loops",
-            "rule-dag-purity/stub-only-impl",
-            "rule-dag-purity/stubs-with-sentinels",
-            "rule-dag-purity/max-stubs-per-file",
-            "rule-dag-purity/no-silent-slop",
-            "rule-dag-purity/no-premature-tests",
-        ],
-        3 => vec![
-            "rule-dag-purity/zero-stubs",
-            "rule-dag-purity/pure-only",
-            "rule-dag-purity/require-pure-value-signatures",
-            "rule-dag-purity/no-premature-caching",
-            "rule-dag-purity/no-silent-resilience",
-            "rule-dag-purity/no-lossy-primitives",
-            "rule-dag-purity/require-valid-port-boundaries",
-            "rule-dag-purity/enforce-namespace-ownership",
-            "rule-dag-purity/require-bounded-io",
-            "rule-dag-purity/no-io-in-loops",
-            "rule-dag-purity/no-unbounded-queries",
-            "rule-dag-purity/require-idempotent-mutations",
-            "rule-dag-purity/no-high-cardinality-labels",
-            "rule-dag-purity/no-debug-noise",
-            "rule-dag-purity/no-insecure-dev-shortcuts",
-            "rule-dag-purity/no-shared-mutable-test-state",
-            "rule-dag-purity/require-behavioral-contract-pass",
-            "rule-dag-purity/no-premature-domain-tests",
-            "rule-topology/freeze-baseline",
-        ],
-        4 => vec![
-            "rule-dag-purity/zero-stubs",
-            "rule-dag-purity/require-reachability-bfs",
-            "rule-dag-purity/require-pinned-dependencies",
-            "rule-dag-purity/enforce-expand-and-contract-ddl",
-            "rule-topology/rule-of-three-clones",
-            "rule-dag-purity/zero-dead-exports",
-            "rule-dag-purity/zero-unused-deps",
-            "rule-topology/zero-baselined-debt",
-            "rule-topology/max-pragmas-per-unit",
-            "rule-topology/zero-phantom-ownership",
-            "rule-dag-purity/no-stale-feature-flags",
-            "rule-topology/strict-single-file-dir",
-        ],
-        _ => Vec::new(),
-    }
+/// Canonical gate rules per target rank, driven by the sdd-5 baseline
+/// preset schema instead of hardcoded foreign plugin rule ids: the required
+/// set for a phase is exactly that phase's direct rule list in
+/// `default_sdd_5_schema()` (the same baseline `lasagna.yaml`
+/// `lifecycle.phase_overrides` mirrors). The planner checks these against
+/// the merged target `PhaseSpec.rules`, which carries only the phase's
+/// direct rules (lower-phase inheritance is applied by the pipeline via
+/// `effective_phase_spec`, not in the schema), so overrides may add rules
+/// but dropping any baseline gate rule fails the gate. Ranks the preset
+/// does not define require no baseline rules.
+fn baseline_target_rules(rank: u32) -> Vec<String> {
+    let schema = super::schema::default_sdd_5_schema();
+    schema
+        .phases
+        .iter()
+        .find(|spec| spec.rank == rank)
+        .map(|spec| {
+            spec.rules
+                .iter()
+                .map(|configured| configured.rule_id.0.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 fn target_phase_entry_gates(
     unit: &UnitState,
@@ -570,16 +530,16 @@ fn target_phase_entry_gates(
 ) -> (Vec<GateCheckItem>, Vec<Diagnostic>) {
     let mut gates = Vec::new();
     let mut blockers = Vec::new();
-    let required = canonical_target_rules(target_spec.rank);
-    let missing: Vec<&str> = required
+    let required = baseline_target_rules(target_spec.rank);
+    let missing: Vec<String> = required
         .iter()
-        .copied()
         .filter(|rule_id| {
             !target_spec
                 .rules
                 .iter()
-                .any(|configured| configured.rule_id.0 == *rule_id)
+                .any(|configured| &configured.rule_id.0 == *rule_id)
         })
+        .cloned()
         .collect();
     if !missing.is_empty() {
         blockers.push(lifecycle_diag(

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Instant;
 use kernel_ir::idl::reports::CodegenReport;
 use plugin_abi::idl::hooks::PluginErr;
 
@@ -17,7 +18,12 @@ pub fn compile_idl(
     let committed = port
         .committed_gen_hash(idl_path)
         .map_err(|message| PluginErr { code: "CODEGEN_FAULT".into(), message })?;
-    compiler::build_report(idl_path, strict, &idl_hash, &gen_hash, committed)
+    // The wall clock lives in the flow layer (core/ stays pure — no
+    // std::time): time the report build and stamp elapsed_ms here.
+    let started = Instant::now();
+    let mut report = compiler::build_report(idl_path, strict, &idl_hash, &gen_hash, committed)?;
+    report.elapsed_ms = started.elapsed().as_millis() as u64;
+    Ok(report)
 }
 
 pub fn supported_idls() -> Vec<String> {

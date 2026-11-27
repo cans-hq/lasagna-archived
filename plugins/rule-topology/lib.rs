@@ -7,6 +7,11 @@ use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer};
 use plugin_abi::idl::hooks::RulePlugin;
 use serde_json::Value;
 
+/// This plugin's rules registry (same file the docs test-plan lint reads);
+/// `core/whitelist.rs` uses it to recognize pragmas targeting
+/// `rule-topology/*` rules by kebab id or CODE spelling.
+pub(crate) const RULES_REGISTRY_JSON: &str = include_str!("assets/rules.json");
+
 pub struct RuleTopologyPlugin;
 
 pub struct RuleTopologyCstPlugin;

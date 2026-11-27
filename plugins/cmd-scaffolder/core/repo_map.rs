@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::time::Instant;
 
 use kernel_ir::idl::reports::{InitBaselineCluster, InitReport};
 use kernel_ir::idl::lifecycle::ApprovalPolicy;
@@ -120,7 +119,6 @@ pub fn build_init_report(
     snapshot: &WorkspaceSnapshot,
     sniffed: &[String],
 ) -> Result<(InitReport, Vec<(PathBuf, String)>), PluginErr> {
-    let started = Instant::now();
     let cfg = &snapshot.config;
     let domains = parse_init_flag_list(args, "--domain")?;
     let preset_override = parse_init_flag_value(args, "--preset")?;
@@ -210,7 +208,9 @@ pub fn build_init_report(
     let failures: Vec<Diagnostic> = Vec::new();
     let report = InitReport {
         trace_id: trace_id_of(&augmented),
-        elapsed_ms: started.elapsed().as_millis() as u64,
+        // The wall clock lives in the flow layer: core/ stays pure (no
+        // std::time), so the flow stamps elapsed_ms around this call.
+        elapsed_ms: 0,
         preset_ref,
         flags_summary: Some(args[1..].join(" ")).filter(|s| !s.is_empty()),
         brownfield_loc: file_mass(&augmented),
