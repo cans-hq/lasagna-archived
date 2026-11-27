@@ -66,6 +66,10 @@
 ; @lasagna-query primitives
 (field_declaration name: (field_identifier) @field type: (type_identifier) @type) @primitives
 (field_declaration name: (field_identifier) @field type: (qualified_type) @type) @primitives
+; untyped escape hatches: `any`, `interface{}` literals and `type X = any`.
+((type_identifier) @type (#eq? @type "any")) @primitives
+(type_alias_declaration) @primitives
+(interface_type) @primitives
 
 ; @lasagna-query slop
 (return_statement (identifier) @slop_nil (#eq? @slop_nil "nil")) @slop

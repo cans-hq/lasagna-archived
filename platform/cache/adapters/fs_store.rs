@@ -6,7 +6,6 @@ use kernel_ir::idl::workspace::DomainId;
 use crate::core::codec::{
     decode_lifecycle, decode_module, encode_lifecycle, encode_module, MAX_CACHE_RECORD_BYTES,
 };
-use crate::core::epoch::{epoch_from_trigger_bytes, mix_epoch, ZERO_EPOCH};
 pub trait ModuleCacheStore: Send + Sync {
     fn get_module(&self, key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError>;
     fn put_module(&self, key: &ModuleCacheKey, module: &ParsedModule) -> Result<(), CacheError>;
@@ -16,39 +15,10 @@ pub trait ModuleCacheStore: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct FsCacheStore {
     pub cache_dir: PathBuf,
-    pub domain_config_hash: [u8; 32],
-    pub preset_sha256: [u8; 32],
-    pub lang_profile_hash: [u8; 32],
-    pub resolver_configs_hash: [u8; 32],
-    pub external_contracts_hash: [u8; 32],
-    pub plugin_abi_hash: [u8; 32],
-    pub baseline_hash: [u8; 32],
-    pub invalidation_epoch: [u8; 32],
 }
 impl FsCacheStore {
     pub fn new(cache_dir: PathBuf) -> Self {
-        Self {
-            cache_dir,
-            domain_config_hash: [0u8; 32],
-            preset_sha256: [0u8; 32],
-            lang_profile_hash: [0u8; 32],
-            resolver_configs_hash: [0u8; 32],
-            external_contracts_hash: [0u8; 32],
-            plugin_abi_hash: [0u8; 32],
-            baseline_hash: [0u8; 32],
-            invalidation_epoch: ZERO_EPOCH,
-        }
-    }
-    pub fn with_invalidation_triggers(mut self, repo_root: &Path, triggers: &[PathBuf]) -> Self {
-        let mut parts: Vec<Vec<u8>> = Vec::new();
-        for trigger in triggers {
-            if let Ok(bytes) = std::fs::read(repo_root.join(trigger)) {
-                parts.push(bytes);
-            }
-        }
-        let borrowed: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        self.invalidation_epoch = epoch_from_trigger_bytes(&borrowed);
-        self
+        Self { cache_dir }
     }
     fn module_key_dir(&self) -> PathBuf {
         self.cache_dir.join("modules")
@@ -59,16 +29,9 @@ impl FsCacheStore {
     fn lifecycle_dir(&self) -> PathBuf {
         self.cache_dir.join("lifecycles")
     }
-    fn module_record_key(&self, key: &[u8; 32]) -> [u8; 32] {
-        mix_epoch(key, &self.invalidation_epoch)
-    }
 }
 
-fn module_content_file_key(
-    domain: &Option<DomainId>,
-    content_hash: &[u8; 32],
-    epoch: &[u8; 32],
-) -> [u8; 32] {
+fn module_content_file_key(domain: &Option<DomainId>, module_key: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     match domain {
         None => {
@@ -79,10 +42,7 @@ fn module_content_file_key(
             hasher.update(domain_id.0.as_bytes());
         }
     }
-    hasher.update(content_hash);
-    if *epoch != ZERO_EPOCH {
-        hasher.update(epoch);
-    }
+    hasher.update(module_key);
     *hasher.finalize().as_bytes()
 }
 fn record_path(dir: &Path, key: &[u8; 32]) -> PathBuf {
@@ -123,7 +83,7 @@ fn write_record(path: &Path, bytes: &[u8]) -> Result<(), CacheError> {
 }
 impl ModuleCacheStore for FsCacheStore {
     fn get_module(&self, key: &ModuleCacheKey) -> Result<Option<ParsedModule>, CacheError> {
-        let path = record_path(&self.module_key_dir(), &self.module_record_key(&key.0));
+        let path = record_path(&self.module_key_dir(), &key.0);
         match read_record(&path)? {
             Some(bytes) => decode_module(&bytes).map(Some),
             None => Ok(None),
@@ -131,9 +91,8 @@ impl ModuleCacheStore for FsCacheStore {
     }
     fn put_module(&self, key: &ModuleCacheKey, module: &ParsedModule) -> Result<(), CacheError> {
         let payload = encode_module(module)?;
-        write_record(&record_path(&self.module_key_dir(), &self.module_record_key(&key.0)), &payload)?;
-        let content_key =
-            module_content_file_key(&module.domain, &module.blake3_hash, &self.invalidation_epoch);
+        write_record(&record_path(&self.module_key_dir(), &key.0), &payload)?;
+        let content_key = module_content_file_key(&module.domain, &key.0);
         write_record(&record_path(&self.module_content_dir(), &content_key), &payload)?;
         Ok(())
     }
@@ -156,9 +115,12 @@ impl ModuleCacheHook for FsCacheStore {
     ) -> Vec<Option<ParsedModule>> {
         let dir = self.module_content_dir();
         keys.iter()
-            .map(|(domain, content_hash)| {
-                let file_key =
-                    module_content_file_key(domain, content_hash, &self.invalidation_epoch);
+            .map(|(domain, module_key)| {
+                // The pipeline key already mixes every invalidation trigger
+                // (domain config, preset, lang profile, resolvers, external
+                // contracts, plugin ABI, baseline), so it is used verbatim —
+                // no second epoch hashing of the same trigger bytes.
+                let file_key = module_content_file_key(domain, module_key);
                 match read_record(&record_path(&dir, &file_key)) {
                     Ok(Some(bytes)) => decode_module(&bytes).ok(),
                     _ => None,
@@ -166,17 +128,14 @@ impl ModuleCacheHook for FsCacheStore {
             })
             .collect()
     }
-    fn store_modules_batch(&self, modules: &[ParsedModule]) -> Result<(), CacheError> {
+    fn store_modules_batch(
+        &self,
+        modules: &[(ModuleCacheKey, ParsedModule)],
+    ) -> Result<(), CacheError> {
         let dir = self.module_content_dir();
-        for module in modules {
+        for (key, module) in modules {
             let payload = encode_module(module)?;
-            let effective = if module.cache_key == [0u8; 32] {
-                module.blake3_hash
-            } else {
-                module.cache_key
-            };
-            let file_key =
-                module_content_file_key(&module.domain, &effective, &self.invalidation_epoch);
+            let file_key = module_content_file_key(&module.domain, &key.0);
             write_record(&record_path(&dir, &file_key), &payload)?;
         }
         Ok(())

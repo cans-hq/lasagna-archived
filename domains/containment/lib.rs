@@ -10,6 +10,7 @@ use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use plugin_abi::idl::hooks::{PluginErr, ScopeVerifyHook};
 
 use adapters::gix_worktree::{GixWorktreeAdapter, SshSignerAdapter};
+use ports::git_containment::WorktreePort as _WorktreePort;
 use flow::guard_scope::{
     read_dirty_paths, read_head_sha, verify_l0_hard_locks, verify_l6_scope_and_locks_batch,
     ContainmentPorts,
@@ -18,9 +19,14 @@ use core::scope_guard::{SYNC_FENCE_BEGIN, SYNC_FENCE_END};
 
 fn fence_markers(root: &Path) -> (String, String) {
     let defaults = (SYNC_FENCE_BEGIN.to_string(), SYNC_FENCE_END.to_string());
-    let raw = match std::fs::read_to_string(root.join("lasagna.yaml")) {
-        Ok(raw) => raw,
-        Err(_) => return defaults,
+    // The lasagna.yaml fence read goes through the WorktreePort so no direct
+    // std::fs happens outside adapters (WO-1.2.1).
+    let worktree = GixWorktreeAdapter;
+    let Ok(raw_bytes) = worktree.read_worktree_blob(root, Path::new("lasagna.yaml")) else {
+        return defaults;
+    };
+    let Ok(raw) = String::from_utf8(raw_bytes) else {
+        return defaults;
     };
     match serde_yml::from_str::<ResolvedGlobalConfig>(&raw) {
         Ok(cfg) => (cfg.containment.sync.fence_begin, cfg.containment.sync.fence_end),

@@ -32,6 +32,7 @@ fn fixture_lockfile() -> LockfileManifest {
             sha256: SQL_LINT_SHA256.to_string(),
             commit_sha: Some(SQL_LINT_COMMIT_SHA.to_string()),
             hooks: vec![PluginHookKind::RulePlugin],
+            abi: Some("1.0.0".to_string()),
         },
     );
     plugins.insert(
@@ -42,6 +43,7 @@ fn fixture_lockfile() -> LockfileManifest {
             sha256: OPENAPI_SOURCE_SHA256.to_string(),
             commit_sha: None,
             hooks: vec![PluginHookKind::CommandPlugin],
+            abi: Some("1.0.0".to_string()),
         },
     );
     LockfileManifest {

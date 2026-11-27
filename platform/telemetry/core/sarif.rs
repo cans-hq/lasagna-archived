@@ -1,12 +1,18 @@
 
 
+use std::path::PathBuf;
+
 use kernel_ir::idl::reports::CheckReport;
-use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity, TelemetryError};
+use kernel_ir::idl::telemetry::{
+    Diagnostic, LasagnaAgentScreenEnvelope, PipelineLayer, ScreenItemKind, Severity, TelemetryError,
+};
 use serde_json::{json, Map, Value};
-pub fn render_sarif_2_1_0(
-    report: &CheckReport,
+
+fn build_sarif_doc(
+    exit_code: u8,
     all_diagnostics: &[Diagnostic],
     taxonomies: &[String],
+    extra_properties: Option<Map<String, Value>>,
 ) -> Result<String, TelemetryError> {
     let mut rule_ids: Vec<&str> = Vec::new();
     for d in all_diagnostics {
@@ -70,20 +76,76 @@ pub fn render_sarif_2_1_0(
         "tool": Value::Object(tool),
         "invocations": [
             {
-                "executionSuccessful": report.exit_code == 0,
-                "exitCode": report.exit_code,
+                "executionSuccessful": exit_code == 0,
+                "exitCode": exit_code,
             }
         ],
         "columnKind": "unicodeCodePoints",
         "results": results,
     });
+    let mut run_map = run.as_object().cloned().unwrap_or_default();
+    if let Some(properties) = extra_properties {
+        run_map.insert("properties".to_string(), Value::Object(properties));
+    }
     let doc = json!({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [run],
+        "runs": [Value::Object(run_map)],
     });
     serde_json::to_string_pretty(&doc)
         .map_err(|e| TelemetryError::SerializationFault(e.to_string()))
+}
+
+pub fn render_sarif_2_1_0(
+    report: &CheckReport,
+    all_diagnostics: &[Diagnostic],
+    taxonomies: &[String],
+) -> Result<String, TelemetryError> {
+    build_sarif_doc(report.exit_code, all_diagnostics, taxonomies, None)
+}
+
+/// SARIF for screen envelopes: typed `ScreenItem::Diagnostic` rows are lifted
+/// into the same SARIF 2.1.0 driver/taxonomy shape as check reports, so
+/// CWE/SOC2/ISO27001 taxonomies are emitted for every screen format too.
+pub fn render_envelope_sarif_2_1_0(
+    envelope: &LasagnaAgentScreenEnvelope,
+    taxonomies: &[String],
+) -> Result<String, TelemetryError> {
+    let diagnostics: Vec<Diagnostic> = envelope
+        .items
+        .iter()
+        .filter(|item| item.kind == ScreenItemKind::Diagnostic)
+        .map(|item| Diagnostic {
+            rule_id: item.rule_id.clone().unwrap_or_else(|| "unknown-rule".into()),
+            severity: item.severity.unwrap_or(Severity::Warning),
+            domain: None,
+            file: item
+                .location
+                .as_ref()
+                .map(|loc| PathBuf::from(&loc.file))
+                .unwrap_or_default(),
+            span: item.location.as_ref().map(|loc| kernel_ir::idl::module_ir::LineColSpan {
+                start_line: loc.line.unwrap_or(1),
+                start_col: loc.col.unwrap_or(1),
+                end_line: loc.line.unwrap_or(1),
+                end_col: loc.col.unwrap_or(1),
+            }),
+            message: item.summary.clone(),
+            agent_fix_hint: String::new(),
+            exit_code: item.exit_code.unwrap_or(envelope.exit_code),
+            pipeline_layer: item.pipeline_layer.unwrap_or(PipelineLayer::L0),
+            unit: item.unit.clone(),
+            phase: item.phase.clone().map(kernel_ir::idl::lifecycle::PhaseId),
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        })
+        .collect();
+    let mut extra = Map::new();
+    if let Ok(envelope_value) = serde_json::to_value(envelope) {
+        extra.insert("envelope".to_string(), envelope_value);
+    }
+    build_sarif_doc(envelope.exit_code, &diagnostics, taxonomies, Some(extra))
 }
 fn sarif_result(d: &Diagnostic) -> Value {
     let level = match d.severity {

@@ -60,6 +60,9 @@ pub trait WorktreePort: Send + Sync {
         unit_root: &Path,
     ) -> Result<(), ContainmentFault>;
     fn read_head_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault>;
+    /// Read a file from the working tree (bounded); lets `flow/` compare the
+    /// HEAD and on-disk versions of control files without touching `std::fs`.
+    fn read_worktree_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault>;
     fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault>;
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault>;
     fn sync_harnesses_batch(

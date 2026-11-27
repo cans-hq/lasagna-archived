@@ -63,6 +63,9 @@
 ; @lasagna-query primitives
 (typed_parameter (identifier) @field type: (type) @type) @primitives
 (function_definition parameters: (parameters (typed_parameter (identifier) @field type: (type) @type))) @primitives
+; untyped escape hatches: bare `Any` annotations and `X = Any` aliases.
+(type (identifier) @type (#eq? @type "Any")) @primitives
+(assignment left: (identifier) right: (identifier) @type (#eq? @type "Any")) @primitives
 
 ; @lasagna-query slop
 (return_statement (string)) @slop

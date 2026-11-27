@@ -241,6 +241,10 @@ pub struct LockfilePluginEntry {
     #[serde(default)]
     pub commit_sha: Option<String>,
     pub hooks: Vec<PluginHookKind>,
+    /// Plugin-declared ABI SemVer; builtin plugins inherit the host ABI when
+    /// absent. External plugins missing the pin fail `plugin doctor`.
+    #[serde(default)]
+    pub abi: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

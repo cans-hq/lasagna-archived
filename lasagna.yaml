@@ -47,6 +47,7 @@ topology:
       "contracts/*": { kind: contract }
       "plugins/*": { kind: plugin }
       "apps/*": { kind: app }
+      "packages/*": { kind: package }
       "platform/*": { kind: platform }
       "frontend/*": { kind: frontend }
       "infra/*": { kind: infra }

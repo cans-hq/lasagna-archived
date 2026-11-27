@@ -343,6 +343,19 @@ pub fn build_domain_graph(snap: &WorkspaceSnapshot, edges: &[ImportEdge]) -> Dom
         .values()
         .map(|u| u.manifest.id.0.clone())
         .collect();
+    // Contract units are addressed both as `<id>` (manifest id) and
+    // `contracts.<id>` (crate/domain id emitted by the lang-* resolvers).
+    // Normalize on both sides so contract edges are never silently dropped.
+    fn contract_alias(node: &str) -> Option<String> {
+        node.strip_prefix("contracts.").map(str::to_string)
+    }
+    let node_known = |id: &str| -> bool {
+        nodes.contains(id)
+            || contract_alias(id).is_some_and(|alias| nodes.contains(&alias))
+    };
+    let normalize = |id: &str| -> String {
+        contract_alias(id).filter(|alias| nodes.contains(alias)).unwrap_or_else(|| id.to_string())
+    };
     let mut by_pair: BTreeMap<(String, String), BTreeSet<PathBuf>> = BTreeMap::new();
     for edge in edges {
         let Some(dst_domain) = &edge.dst_domain else {
@@ -353,11 +366,11 @@ pub fn build_domain_graph(snap: &WorkspaceSnapshot, edges: &[ImportEdge]) -> Dom
         };
         let from = src_unit_id.0.clone();
         let to = dst_domain.0.clone();
-        if from == to || !nodes.contains(&from) || !nodes.contains(&to) {
+        if from == to || !node_known(&from) || !node_known(&to) {
             continue;
         }
         by_pair
-            .entry((from, to))
+            .entry((normalize(&from), normalize(&to)))
             .or_default()
             .insert(edge.src_file.clone());
     }
@@ -381,20 +394,37 @@ fn merged_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option<PhaseS
         .find(|candidate| &candidate.id == phase)?
         .clone();
     if let Some(delta) = snap.config.lifecycle.phase_overrides.get(phase) {
+        // Arch §5.2 merge semantics: the override tightens the preset —
+        // strongest approval wins, write_rules intersect by strictness,
+        // rule / ban / escalation sets union instead of replacing.
         if let Some(approval) = delta.approval {
-            spec.approval = approval;
+            spec.approval = stricter_approval(approval, spec.approval);
         }
         if let Some(escalate) = &delta.escalate_signed_if {
-            spec.escalate_signed_if = escalate.clone();
+            for trigger in escalate.clone() {
+                if !spec.escalate_signed_if.contains(&trigger) {
+                    spec.escalate_signed_if.push(trigger);
+                }
+            }
         }
         if let Some(write_rules) = &delta.write_rules {
-            spec.write_rules = write_rules.clone();
+            spec.write_rules = merge_write_rules(&spec.write_rules, write_rules);
         }
         if let Some(rules) = &delta.rules {
-            spec.rules = rules.clone();
+            let mut merged = spec.rules.clone();
+            for rule in rules.clone() {
+                if !merged.iter().any(|existing| existing.rule_id == rule.rule_id) {
+                    merged.push(rule);
+                }
+            }
+            spec.rules = merged;
         }
         if let Some(bans) = &delta.lexical_bans {
-            spec.lexical_bans = bans.clone();
+            for ban in bans.clone() {
+                if !spec.lexical_bans.contains(&ban) {
+                    spec.lexical_bans.push(ban);
+                }
+            }
         }
         if let Some(quarantine) = &delta.quarantine {
             spec.quarantine = quarantine.clone();
@@ -404,6 +434,47 @@ fn merged_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option<PhaseS
         }
     }
     Some(spec)
+}
+fn stricter_approval(delta: ApprovalPolicy, base: ApprovalPolicy) -> ApprovalPolicy {
+    let rank = |policy: &ApprovalPolicy| match policy {
+        ApprovalPolicy::Auto => 0u8,
+        ApprovalPolicy::Signed => 1,
+    };
+    if rank(&delta) >= rank(&base) { delta } else { base }
+}
+fn merge_write_rules(
+    base: &[kernel_ir::idl::lifecycle::WriteRule],
+    delta: &[kernel_ir::idl::lifecycle::WriteRule],
+) -> Vec<kernel_ir::idl::lifecycle::WriteRule> {
+    use kernel_ir::idl::lifecycle::WriteAccess;
+    let strictness = |access: &WriteAccess| match access {
+        WriteAccess::Writable => 0u8,
+        WriteAccess::AdditiveContractOnly => 1,
+        WriteAccess::Locked => 2,
+        WriteAccess::Forbidden => 3,
+    };
+    let mut merged: Vec<kernel_ir::idl::lifecycle::WriteRule> = Vec::new();
+    for rule in base {
+        let tightened = delta
+            .iter()
+            .filter(|candidate| candidate.target == rule.target)
+            .map(|candidate| kernel_ir::idl::lifecycle::WriteRule {
+                target: candidate.target.clone(),
+                access: if strictness(&candidate.access) >= strictness(&rule.access) {
+                    candidate.access.clone()
+                } else {
+                    rule.access.clone()
+                },
+            })
+            .next();
+        merged.push(tightened.unwrap_or_else(|| rule.clone()));
+    }
+    for rule in delta {
+        if !merged.iter().any(|existing| existing.target == rule.target) {
+            merged.push(rule.clone());
+        }
+    }
+    merged
 }
 pub fn effective_phase_spec(snap: &WorkspaceSnapshot, phase: &PhaseId) -> Option<PhaseSpec> {
     let mut spec = merged_phase_spec(snap, phase)?;
@@ -542,6 +613,35 @@ pub fn global_rule_config(
         let overrides = serde_json::to_value(&snap.config.lifecycle.phase_overrides)
             .unwrap_or(serde_json::Value::Null);
         obj.insert("phase_overrides".to_string(), overrides);
+        // PhaseSpec.lexical_bans ride the unit entries so rule plugins can
+        // enforce them without re-deriving the effective spec per phase.
+        for (uid, unit) in &snap.units {
+            let bans = effective_phase_spec(snap, &unit.manifest.phase)
+                .map(|spec| {
+                    spec.lexical_bans
+                        .iter()
+                        .map(|(glob, tokens)| {
+                            serde_json::json!({
+                                "target": glob.0.as_str(),
+                                "banned": tokens,
+                            })
+                        })
+                        .collect::<Vec<serde_json::Value>>()
+                })
+                .unwrap_or_default();
+            if bans.is_empty() {
+                continue;
+            }
+            if let Some(entry) = obj
+                .get_mut("units")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|units| units.get_mut(&uid.0))
+            {
+                entry
+                    .as_object_mut()
+                    .map(|map| map.insert("lexical_bans".to_string(), serde_json::Value::Array(bans)));
+            }
+        }
     }
     root
 }
@@ -643,112 +743,6 @@ pub fn validate_frozen_snapshot(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
 }
 pub(crate) const INVALID_PRAGMA_RULE_ID: &str = "pipeline/invalid-pragma";
 pub(crate) const STUB_UNTIL_RULE_ID: &str = "stub-until";
-pub fn build_pragma_fault_diagnostics(modules: &[ParsedModule]) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    for module in modules {
-        for pragma in &module.pragmas {
-            if pragma.rule_id != INVALID_PRAGMA_RULE_ID {
-                continue;
-            }
-            let mut diag = diagnostic(
-                INVALID_PRAGMA_RULE_ID,
-                Severity::Error,
-                4,
-                PipelineLayer::L2,
-                module.path.clone(),
-                format!("INVALID_PRAGMA: {} (line {})", pragma.reason, pragma.span.start_line),
-                "complete the pragma as `// lasagna-ignore: <rule_id> (reason: <text>, until: P<n>)` or remove it",
-            );
-            diag.span = Some(pragma.span);
-            diags.push(diag);
-        }
-    }
-    diags
-}
-pub fn build_token_budget_diagnostics(
-    snap: &WorkspaceSnapshot,
-    modules: &[ParsedModule],
-) -> Vec<Diagnostic> {
-    let caps = &snap.config.token_budget.caps;
-    let warn_threshold = snap.config.token_budget.warn_threshold;
-    let lang_multiplier = |ext: &str| -> f64 {
-        let plugin_id = match ext {
-            "rs" => "lang-rust",
-            "ts" | "tsx" => "lang-typescript",
-            "go" => "lang-go",
-            "py" => "lang-python",
-            _ => return 1.0,
-        };
-        snap.config
-            .plugin_configs
-            .get(plugin_id)
-            .and_then(|cfg| cfg.get("token_multiplier"))
-            .and_then(serde_json::Value::as_f64)
-            .filter(|m| *m >= 0.1)
-            .unwrap_or(1.0)
-    };
-    let mut diags = Vec::new();
-    let mut unit_totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-    for module in modules {
-        let owner = unit_of_path(snap, &module.path);
-        if let Some((uid, _)) = owner {
-            let entry = unit_totals.entry(uid.0.clone()).or_insert((0u64, 0u64));
-            entry.0 += module.bpe_tokens as u64;
-            entry.1 += 1u64;
-        }
-        let override_cap = owner
-            .and_then(|(_, unit_state)| unit_state.manifest.token_budget.as_ref())
-            .and_then(|budget| budget.per_file)
-            .filter(|cap| *cap != 0);
-        let multiplier = module
-            .path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(lang_multiplier)
-            .unwrap_or(1.0);
-        let base_cap = override_cap.unwrap_or(caps.per_file);
-        let cap = ((base_cap as f64) * multiplier).floor().max(1.0) as u32;
-        if cap == 0 {
-            continue;
-        }
-        let tokens = module.bpe_tokens;
-        let pct = ((tokens as u64 * 100) / cap as u64).min(u64::from(u32::MAX)) as u32;
-        let severity = if tokens > cap {
-            Severity::Error
-        } else if (tokens as f64) >= (cap as f64) * (warn_threshold as f64) {
-            Severity::Warning
-        } else {
-            continue;
-        };
-        diags.push(diagnostic(
-            "pipeline/token-budget",
-            severity,
-            4,
-            PipelineLayer::L2,
-            module.path.clone(),
-            format!("file holds {tokens} BPE tokens against per-file cap {cap} ({pct}%)"),
-            "split the module or move code down a layer to fit the per-file cap",
-        ));
-    }
-    for (unit_id, (tokens, files)) in unit_totals {
-        if files == 0 {
-            continue;
-        }
-        diags.push(diagnostic(
-            "pipeline/token-budget-unit",
-            Severity::Info,
-            0,
-            PipelineLayer::L2,
-            snap.units
-                .get(&UnitId(unit_id.clone()))
-                .map(|unit| unit.root_dir.clone())
-                .unwrap_or_else(|| PathBuf::from(&unit_id)),
-            format!("unit `{unit_id}` holds {tokens} BPE tokens across {files} files"),
-            "no action required (informational token breakdown)",
-        ));
-    }
-    diags
-}
 #[allow(dead_code)]
 pub fn contract_diff_diagnostics(report: &ContractDiffReport) -> Vec<Diagnostic> {
     let mut out: Vec<Diagnostic> = report

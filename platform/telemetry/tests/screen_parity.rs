@@ -2465,6 +2465,7 @@ fn ctx_pack_matches_fixture() {
         "lasagna ctx",
         kernel_ir::idl::telemetry::ScreenId::CtxPack,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-ctx.tty", &rendered);
@@ -2505,6 +2506,7 @@ fn ctx_overflow_matches_fixture() {
         "lasagna ctx",
         kernel_ir::idl::telemetry::ScreenId::CtxPack,
         "tty",
+        &[],
     )
     .unwrap();
     let lines: Vec<&str> = rendered.lines().collect();
@@ -2609,6 +2611,7 @@ fn promote_receipt_matches_fixture() {
         "lasagna promote",
         kernel_ir::idl::telemetry::ScreenId::PromoteReceipt,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-promote.tty", &rendered);
@@ -2769,6 +2772,7 @@ fn promote_blocked_matches_fixture() {
         "lasagna promote",
         kernel_ir::idl::telemetry::ScreenId::PromotePlan,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-promote.blocked.tty", &rendered);
@@ -2843,6 +2847,7 @@ fn promote_unsigned_matches_fixture() {
         "lasagna promote",
         kernel_ir::idl::telemetry::ScreenId::PromotePlan,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-promote.unsigned.tty", &rendered);
@@ -2996,6 +3001,7 @@ fn demote_cascade_matches_fixture() {
         "lasagna demote",
         kernel_ir::idl::telemetry::ScreenId::DemotePlan,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-demote.cascade.tty", &rendered);
@@ -3140,6 +3146,7 @@ fn sweep_receipt_matches_fixture() {
         "lasagna sweep",
         kernel_ir::idl::telemetry::ScreenId::SweepReceipt,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-sweep.tty", &rendered);
@@ -3231,6 +3238,7 @@ fn sweep_tamper_matches_fixture() {
         "lasagna sweep",
         kernel_ir::idl::telemetry::ScreenId::SweepReceipt,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-sweep.tamper.tty", &rendered);
@@ -3321,6 +3329,7 @@ fn contract_diff_matches_fixture() {
         "lasagna contract",
         kernel_ir::idl::telemetry::ScreenId::ContractDiffReport,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-contract-diff.tty", &rendered);
@@ -3554,6 +3563,7 @@ fn contract_diff_blast_matches_fixture() {
         "lasagna contract",
         kernel_ir::idl::telemetry::ScreenId::ContractDiffReport,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-contract-diff.blast.tty", &rendered);
@@ -3636,6 +3646,7 @@ fn codegen_fail_matches_fixture() {
         "lasagna contract",
         kernel_ir::idl::telemetry::ScreenId::ContractCodegenReport,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-codegen.fail.tty", &rendered);
@@ -3741,6 +3752,7 @@ fn init_receipt_matches_fixture() {
         "lasagna init",
         kernel_ir::idl::telemetry::ScreenId::InitReceipt,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-init.frame2.tty", &rendered);
@@ -3819,6 +3831,7 @@ fn init_fail_matches_fixture() {
         "lasagna init",
         kernel_ir::idl::telemetry::ScreenId::InitReceipt,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-init.fail.tty", &rendered);
@@ -3909,6 +3922,7 @@ fn plugin_doctor_matches_fixture() {
         "lasagna plugin",
         kernel_ir::idl::telemetry::ScreenId::PluginListDoctor,
         "tty",
+        &[],
     )
     .unwrap();
     assert_parity("lasagna-plugin.doctor.fail.tty", &rendered);

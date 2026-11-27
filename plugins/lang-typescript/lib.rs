@@ -14,7 +14,17 @@ use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, LanguagePlugin, Sema
 
 pub struct LangTypeScriptPlugin;
 
+
+/// Canonical language identity exposed through the plugin ABI.
+const LANG_ID_TYPESCRIPT: &str = "typescript";
+/// File extensions owned by this language plugin.
+const FILE_EXTS_TYPESCRIPT: [&str; 2] = ["ts", "tsx"];
 impl LanguagePlugin for LangTypeScriptPlugin {
+    fn language_id(&self) -> &'static str { LANG_ID_TYPESCRIPT }
+    fn file_extensions(&self) -> &'static [&'static str] { &FILE_EXTS_TYPESCRIPT }
+    fn builtin_grammar(&self) -> Option<tree_sitter::Language> {
+        Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+    }
     fn grammar(&self) -> LanguageGrammar { flow::grammar() }
     fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge> {
         flow::resolve_imports(root, modules, &adapters::fs_tsconfig::FsTsconfigAdapter)

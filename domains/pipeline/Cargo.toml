@@ -13,13 +13,10 @@ plugin-abi = { path = "../../contracts/plugin-abi" }
 blake3.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
+serde_yml.workspace = true
+saphyr-parser.workspace = true
+ignore.workspace = true
 tree-sitter.workspace = true
-tree-sitter-language.workspace = true
-tree-sitter-rust.workspace = true
-tree-sitter-typescript.workspace = true
-tree-sitter-go.workspace = true
-tree-sitter-python.workspace = true
 which.workspace = true
-tiktoken-rs.workspace = true
 platform-telemetry = { path = "../../platform/telemetry" }
 

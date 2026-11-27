@@ -160,6 +160,11 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(Vec::new())
     }
 
+    fn read_worktree_blob(&self, _root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
+        let _ = path;
+        Ok(Vec::new())
+    }
+
     fn tracked_files(&self, _root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
         Ok(Vec::new())
     }

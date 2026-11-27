@@ -304,6 +304,68 @@ pub fn default_sdd_5_schema() -> LifecycleSchema {
         phases: specs,
     }
 }
+fn access_strictness(access: &WriteAccess) -> u8 {
+    match access {
+        WriteAccess::Writable => 0,
+        WriteAccess::AdditiveContractOnly => 1,
+        WriteAccess::Locked => 2,
+        WriteAccess::Forbidden => 3,
+    }
+}
+
+fn merge_write_rules_tightening(
+    preset: &[WriteRule],
+    delta: &[WriteRule],
+    phase: &PhaseId,
+    enforce_tightening: bool,
+) -> Result<Vec<WriteRule>, String> {
+    let mut merged: Vec<WriteRule> = Vec::new();
+    for rule in preset {
+        let tightened = delta
+            .iter()
+            .find(|candidate| candidate.target == rule.target);
+        match tightened {
+            Some(candidate) => {
+                if enforce_tightening
+                    && access_strictness(&candidate.access) < access_strictness(&rule.access)
+                {
+                    return Err(format!(
+                        "CONFIG_RELAXATION_DENIED: phase {} loosens write access for `{}` ({} -> {})",
+                        phase.0,
+                        rule.target,
+                        format_access(&rule.access),
+                        format_access(&candidate.access),
+                    ));
+                }
+                merged.push(WriteRule {
+                    target: rule.target.clone(),
+                    access: if access_strictness(&candidate.access) >= access_strictness(&rule.access) {
+                        candidate.access.clone()
+                    } else {
+                        rule.access.clone()
+                    },
+                });
+            }
+            None => merged.push(rule.clone()),
+        }
+    }
+    for rule in delta {
+        if !merged.iter().any(|existing| existing.target == rule.target) {
+            merged.push(rule.clone());
+        }
+    }
+    Ok(merged)
+}
+
+fn format_access(access: &WriteAccess) -> &'static str {
+    match access {
+        WriteAccess::Writable => "writable",
+        WriteAccess::AdditiveContractOnly => "additive-contract-only",
+        WriteAccess::Locked => "locked",
+        WriteAccess::Forbidden => "forbidden",
+    }
+}
+
 pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
     let view = lifecycle_view(cfg);
     if let Some(preset) = &view.preset {
@@ -311,6 +373,7 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
             return Err(format!("unsupported lifecycle preset `{preset}` (expected {PRESET_ID})"));
         }
     }
+    let enforce_tightening = view.enforce_monotonic_tightening.unwrap_or(true);
     let mut schema = default_sdd_5_schema();
     if let Some(plugin) = view.plugin {
         schema.plugin_id = plugin;
@@ -323,23 +386,67 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
             .ok_or_else(|| {
                 format!("phase_overrides references unknown phase {}", phase_id.0)
             })?;
+        // Arch §5.2: overrides tighten the preset — strongest approval and
+        // quarantine floor win, rule/ban/escalation sets union, write rules
+        // merge per-target with strictness (never weaker than the preset).
         if let Some(approval) = delta.approval {
-            spec.approval = approval;
+            let preset_rank = match spec.approval {
+                ApprovalPolicy::Auto => 0u8,
+                ApprovalPolicy::Signed => 1,
+            };
+            let delta_rank = match approval {
+                ApprovalPolicy::Auto => 0u8,
+                ApprovalPolicy::Signed => 1,
+            };
+            if delta_rank >= preset_rank {
+                spec.approval = approval;
+            }
         }
         if let Some(escalate_signed_if) = &delta.escalate_signed_if {
-            spec.escalate_signed_if = escalate_signed_if.clone();
+            for trigger in escalate_signed_if.clone() {
+                if !spec.escalate_signed_if.contains(&trigger) {
+                    spec.escalate_signed_if.push(trigger);
+                }
+            }
         }
         if let Some(write_rules) = &delta.write_rules {
-            spec.write_rules = write_rules.clone();
+            spec.write_rules =
+                merge_write_rules_tightening(&spec.write_rules, write_rules, phase_id, enforce_tightening)?;
         }
         if let Some(rules) = &delta.rules {
-            spec.rules = rules.clone();
+            for new_rule in rules {
+                if !spec.rules.iter().any(|existing| existing.rule_id == new_rule.rule_id) {
+                    spec.rules.push(new_rule.clone());
+                }
+            }
         }
         if let Some(lexical_bans) = &delta.lexical_bans {
-            spec.lexical_bans = lexical_bans.clone();
+            for ban in lexical_bans {
+                if !spec.lexical_bans.contains(ban) {
+                    spec.lexical_bans.push(ban.clone());
+                }
+            }
         }
         if let Some(quarantine_spec) = &delta.quarantine {
-            spec.quarantine = quarantine_spec.clone();
+            let preset_floor = spec
+                .quarantine
+                .min_upstream_phase
+                .as_ref()
+                .map(rank_of)
+                .unwrap_or(0);
+            let delta_floor = quarantine_spec
+                .min_upstream_phase
+                .as_ref()
+                .map(rank_of)
+                .unwrap_or(0);
+            spec.quarantine.min_upstream_phase = if delta_floor >= preset_floor {
+                quarantine_spec.min_upstream_phase.clone()
+            } else {
+                spec.quarantine.min_upstream_phase.clone()
+            };
+            // allow_fake_fallback: false is the stricter pole.
+            spec.quarantine.allow_fake_fallback =
+                spec.quarantine.allow_fake_fallback && quarantine_spec.allow_fake_fallback;
         }
         if let Some(ci_plan) = &delta.ci_plan {
             spec.ci_plan = ci_plan.clone();
@@ -354,7 +461,7 @@ pub fn merge_sdd_5_schema(cfg: &Value) -> Result<LifecycleSchema, String> {
             ));
         }
     }
-    if view.enforce_monotonic_tightening.unwrap_or(true) {
+    if enforce_tightening {
         let mut floor_rank: Option<u32> = None;
         for spec in &schema.phases {
             let current = spec

@@ -371,8 +371,21 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
             let is_test_root = |path: &std::path::Path| -> bool {
                 let text = path.to_string_lossy();
                 test_roots.iter().any(|root| {
-                    let stem = root.trim_start_matches("*/");
-                    !stem.is_empty() && text.contains(stem)
+                    // "*/tests/**" must actually match */tests/*: strip the
+                    // leading `*/` wildcard, then the trailing `/**`, and
+                    // match the remaining stem as whole path segments.
+                    let stem = root
+                        .trim_start_matches("*/")
+                        .trim_end_matches("/**")
+                        .trim_end_matches('/');
+                    if stem.is_empty() || stem.contains('*') {
+                        return false;
+                    }
+                    if stem.contains('/') {
+                        text.contains(stem)
+                    } else {
+                        text.split('/').any(|segment| segment == stem)
+                    }
                 })
             };
             let mut entrypoints: std::collections::BTreeSet<std::path::PathBuf> = std::collections::BTreeSet::new();

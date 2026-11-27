@@ -10,3 +10,6 @@ path = "lib.rs"
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 serde_json.workspace = true
+serde_yml.workspace = true
+blake3.workspace = true
+minijinja.workspace = true

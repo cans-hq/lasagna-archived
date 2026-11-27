@@ -170,6 +170,8 @@ pub(crate) struct UnitInfo {
     pub owns_env: Vec<String>,
     pub entrypoint: Option<String>,
     pub rules: Vec<RawRule>,
+    /// PhaseSpec.lexical_bans for the owning unit: (target glob, banned tokens).
+    pub lexical_bans: Vec<(String, Vec<String>)>,
 }
 
 impl UnitInfo {
@@ -403,6 +405,7 @@ impl<'a> RuleCtx<'a> {
                 owns_env: Vec::new(),
                 entrypoint: None,
                 rules: Vec::new(),
+                lexical_bans: Vec::new(),
             });
         }
         None
@@ -706,6 +709,20 @@ fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
             }
         }
     }
+    let lexical_bans = uv
+        .get("lexical_bans")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let target = entry.get("target").and_then(Value::as_str)?.to_string();
+                    let banned = str_list(entry.get("banned"));
+                    Some((target, banned))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(UnitInfo {
         id,
         kind,
@@ -724,6 +741,7 @@ fn parse_unit_value(key: &str, uv: &Value) -> Option<UnitInfo> {
             .and_then(Value::as_str)
             .map(str::to_string),
         rules,
+        lexical_bans,
     })
 }
 
@@ -757,6 +775,7 @@ pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
         owns_env: Vec::new(),
         entrypoint: None,
         rules: Vec::new(),
+        lexical_bans: Vec::new(),
     })
 }
 

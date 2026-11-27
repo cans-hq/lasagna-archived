@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use kernel_ir::idl::config::PluginsConfig;
 use kernel_ir::idl::reports::{PluginDoctorReport, PluginHealthRow};
@@ -111,13 +111,66 @@ pub fn check_plugin_abi(host_abi: &str, plugin_abi: &str) -> Result<(), Registry
 fn evaluate_doctor_row(
     entry: &LockfilePluginEntry,
     abi_version: &str,
+    artifact_path: &Path,
+    store: &dyn LockfileStorePort,
 ) -> (bool, &'static str, String) {
     let uri_ok = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
     if !uri_ok {
         return (false, "MUTABLE_SOURCE_URI", format!("MUTABLE_SOURCE_URI (`{}`)", entry.source));
     }
-    (true, "", format!("abi: {abi_version} · verified"))
+    // SHA-256 pin must match the actual artifact bytes, not just be present.
+    match store.verify_artifact_sha256(artifact_path, &entry.sha256) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                false,
+                "SHA_MISMATCH",
+                format!("SHA_MISMATCH ({} pins {}… but the artifact hashes differ)", artifact_path.display(), &entry.sha256[..entry.sha256.len().min(12)]),
+            );
+        }
+        Err(err) => {
+            return (false, "DOCTOR_FAULT", format!("artifact verify fault: {err:?}"));
+        }
+    }
+    // ABI SemVer-major match: builtin (local) sources inherit the host ABI;
+    // external plugins must declare their own and keep the major pinned.
+    let is_local = parse_immutable_uri(&entry.source)
+        .is_ok_and(|u| matches!(u, SourceUri::Local { .. }));
+    let plugin_abi = match entry.abi.as_deref() {
+        Some(declared) => declared,
+        None if is_local => abi_version,
+        None => {
+            return (
+                false,
+                "ABI_MAJOR_MISMATCH",
+                "ABI_MAJOR_MISMATCH (external plugin does not declare an abi pin)".to_string(),
+            );
+        }
+    };
+    if check_plugin_abi(abi_version, plugin_abi).is_err() {
+        return (
+            false,
+            "ABI_MAJOR_MISMATCH",
+            format!("ABI_MAJOR_MISMATCH (host {abi_version} vs plugin {plugin_abi})"),
+        );
+    }
+    (true, "", format!("abi: {plugin_abi} · sha256 verified"))
 }
+fn doctor_artifact_path(repo_root: &Path, plugin_id: &str, entry: &LockfilePluginEntry) -> Result<PathBuf, RegistryFault> {
+    // The URI parse error propagates (no `.ok()` erasure): an unparsable
+    // lockfile source is a doctor fault, not an empty artifact path.
+    match parse_immutable_uri(&entry.source) {
+        Ok(SourceUri::Local { path }) => Ok(repo_root.join(&path).join("manifest.yaml")),
+        Ok(_) => Ok(repo_root
+            .join(".lasagna/cache/sources")
+            .join(plugin_id)
+            .join("manifest.yaml")),
+        Err(fault) => Err(RegistryFault::IoFault(format!(
+            "lockfile source for `{plugin_id}` is unparsable: {fault:?}"
+        ))),
+    }
+}
+
 fn push_preset_rows(manifest: &LockfileManifest, rows: &mut Vec<PluginHealthRow>) {
     for (id, entry) in &manifest.presets {
         let passed = parse_immutable_uri(&entry.source).and_then(|u| validate_source_uri(&u)).is_ok();
@@ -136,8 +189,12 @@ pub fn doctor_locked_plugins(
     let manifest = ports.store.read_lockfile(lockfile_path)?;
     let (mut rows, mut faults) = (Vec::new(), Vec::new());
     push_preset_rows(&manifest, &mut rows);
+    let repo_root = lockfile_path.parent().unwrap_or(Path::new("."));
     for (id, entry) in &manifest.plugins {
-        let (passed, rule_id, msg) = evaluate_doctor_row(entry, abi_version);
+        let (passed, rule_id, msg) = match doctor_artifact_path(repo_root, id, entry) {
+            Ok(artifact_path) => evaluate_doctor_row(entry, abi_version, &artifact_path, ports.store),
+            Err(fault) => (false, "DOCTOR_FAULT", format!("artifact path fault: {fault:?}")),
+        };
         rows.push(PluginHealthRow { id: id.clone(), runtime: entry.runtime.clone().unwrap_or_else(|| "builtin".into()), passed, diagnostic: msg.clone() });
         if !passed {
             faults.push(Diagnostic {

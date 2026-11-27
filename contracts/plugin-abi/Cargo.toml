@@ -10,3 +10,6 @@ kernel-ir = { path = "../kernel-ir" }
 serde.workspace = true
 serde_json.workspace = true
 globset.workspace = true
+tree-sitter.workspace = true
+ignore.workspace = true
+serde_yml.workspace = true

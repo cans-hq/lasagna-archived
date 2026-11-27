@@ -13,6 +13,17 @@ path = "cli.routes.rs"
 name = "usage_smoke"
 path = "tests/usage.smoke.rs"
 
+[[test]]
+name = "invariants_smoke"
+path = "tests/invariants.smoke.rs"
+
+[[test]]
+name = "governance_smoke"
+path = "tests/governance.smoke.rs"
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
@@ -31,6 +42,7 @@ plugin-rule-dag-purity = { path = "../../plugins/rule-dag-purity" }
 plugin-ctx-bpe = { path = "../../plugins/ctx-bpe" }
 plugin-sync-harnesses = { path = "../../plugins/sync-harnesses" }
 plugin-codegen-idl = { path = "../../plugins/codegen-idl" }
+plugin-cmd-scaffolder = { path = "../../plugins/cmd-scaffolder" }
 blake3.workspace = true
 clap.workspace = true
 serde_yml.workspace = true

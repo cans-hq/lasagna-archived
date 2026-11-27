@@ -28,7 +28,7 @@ pub fn status_for_exit_code(exit_code: u8) -> FooterStatus {
     }
 }
 
-fn exit_precedence_rank(exit_code: u8) -> u8 {
+pub(crate) fn exit_precedence_rank(exit_code: u8) -> u8 {
     match exit_code {
         7 => 0,
         6 => 1,
@@ -1052,6 +1052,6 @@ fn join_or_none(parts: &[String]) -> String {
     }
 }
 
-fn hex_id(bytes: &[u8; 16]) -> String {
+pub(crate) fn hex_id(bytes: &[u8; 16]) -> String {
     kernel_ir::idl::module_ir::hex_encode(bytes)
 }

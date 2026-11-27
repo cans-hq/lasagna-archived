@@ -159,5 +159,7 @@ pub trait ModuleCacheHook: Send + Sync {
         &self,
         keys: &[(Option<DomainId>, [u8; 32])],
     ) -> Vec<Option<ParsedModule>>;
-    fn store_modules_batch(&self, modules: &[ParsedModule]) -> Result<(), CacheError>;
+    /// Persist modules under the exact `ModuleCacheKey` computed by the
+    /// pipeline, so every consumer derives identical keys for the same bytes.
+    fn store_modules_batch(&self, modules: &[(ModuleCacheKey, ParsedModule)]) -> Result<(), CacheError>;
 }

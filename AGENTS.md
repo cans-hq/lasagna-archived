@@ -4,7 +4,7 @@
 
 <!-- lasagna:begin -->
 - **Active Phase:** `P3` (22 unit(s) at the top phase).
-- **Phase Posture:** `P0:2 P2:2 P3:18`.
+- **Phase Posture:** `P0:2 P3:20`.
 - **DAG Law:** `domains/*` and `plugins/*` bind ONLY via `contracts/kernel-ir` and `contracts/plugin-abi`.
 - **Resource Profile:** Default `LASAGNA_RES=min` (`just check`, `just build`).
 <!-- lasagna:end -->

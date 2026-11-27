@@ -25,7 +25,7 @@ pub fn unit_specs_of(snap: &WorkspaceSnapshot) -> Vec<kernel_ir::idl::telemetry:
 }
 
 fn language_index<'a>(hooks: &'a HookBundle<'a>) -> BTreeMap<String, &'a dyn LanguagePlugin> {
-    hooks.languages.iter().map(|l| (l.grammar().language_id, *l)).collect()
+    hooks.languages.iter().map(|l| (l.language_id().to_string(), *l)).collect()
 }
 
 fn resolve_all_imports(hooks: &HookBundle<'_>, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge> {
@@ -151,8 +151,9 @@ pub fn collect_cst_modules(
     cache: Option<&dyn ModuleCacheHook>,
     baseline_digest: Option<[u8; 32]>,
 ) -> Result<(Vec<ParsedModule>, Option<f64>), PipelineError> {
+    let langs: Vec<&dyn LanguagePlugin> = hooks.languages.iter().copied().collect();
     match ports.cst_pool {
-        Some(pool) => Ok(pool.parse_with_grammars(snap, &collect_grammars(hooks), cache, baseline_digest)?),
+        Some(pool) => Ok(pool.parse_with_grammars(snap, &collect_grammars(hooks), &langs, cache, baseline_digest)?),
         None => Ok((ports.reader.collect_modules(snap)?, None)),
     }
 }

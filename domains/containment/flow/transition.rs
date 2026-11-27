@@ -167,7 +167,21 @@ pub fn execute_promote_wave(
     sync: Option<&dyn SyncPlugin>,
 ) -> Result<Vec<PromoteOutcome>, ContainmentError> {
     let planned = plan_wave_promotions(target, opts, lifecycle, graph, snap)?;
-    let first_sig = planned.iter().find(|(_, p)| p.requires_signature).map(|(_, p)| p);
+    // Wave escalation gap: a wave promotion must re-check the per-unit
+    // SchemaChanged/PublicApi escalation exactly like the single-unit promote
+    // path does, otherwise a dirty tree slips through with an unsigned wave.
+    let mut escalated: Vec<&TransitionPlan> = Vec::new();
+    for (unit, plan) in &planned {
+        if !plan.requires_signature
+            && phase_escalates_signed(root, unit, target, snap, ports)?
+        {
+            escalated.push(plan);
+        }
+    }
+    let first_sig = planned
+        .iter()
+        .find(|(_, p)| p.requires_signature || escalated.iter().any(|e| e.unit == p.unit))
+        .map(|(_, p)| p);
     let wave_signer = match (!opts.dry_run, first_sig) {
         (true, Some(sig_plan)) => Some(
             verify_sig_or_deny(
@@ -187,8 +201,11 @@ pub fn execute_promote_wave(
     let outcomes = planned
         .iter()
         .map(|(_, plan)| PromoteOutcome {
+            signer: (plan.requires_signature
+                || escalated.iter().any(|e| e.unit == plan.unit))
+            .then(|| wave_signer.clone())
+            .flatten(),
             plan: plan.clone(),
-            signer: plan.requires_signature.then(|| wave_signer.clone()).flatten(),
         })
         .collect();
     if !opts.dry_run && !planned.is_empty() {
@@ -416,7 +433,8 @@ fn sync_repo_harnesses(
         .collect();
     let summary = RepoMapSummary { units: entries, config: snap.config.clone() };
     let map_md = sync.render_repo_map(&summary);
-    let repo_map_rel = kernel_ir::repo_map_rel_for_branch(kernel_ir::current_branch(root).as_deref());
+    let branch = worktree.head_branch(root).unwrap_or_default();
+    let repo_map_rel = kernel_ir::repo_map_rel_for_branch(Some(branch.as_str()));
     worktree.write_repo_map_atomic(&root.join(repo_map_rel), &map_md)?;
     let body = sync.render_fence(&summary);
     let updates: Vec<(PathBuf, String)> = sync.target_files(root).into_iter().map(|p| (p, body.clone())).collect();

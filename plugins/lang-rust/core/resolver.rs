@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
+
+use super::mod_edges;
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
 
 #[derive(Debug, Clone, Default)]
@@ -158,7 +160,7 @@ fn layer_of_segment(segment: &str) -> Option<LayerKind> {
     Some(layer)
 }
 
-fn layer_for_file(crate_dir: &Path, file: &Path) -> Option<LayerKind> {
+pub(crate) fn layer_for_file(crate_dir: &Path, file: &Path) -> Option<LayerKind> {
     if let Ok(rel) = file.strip_prefix(crate_dir) {
         if let Some(first) = rel.components().next() {
             if let Some(seg) = first.as_os_str().to_str() {
@@ -223,6 +225,19 @@ fn crate_entry_for<'a>(
 }
 
 type Resolved = (PathBuf, Option<DomainId>, Option<LayerKind>);
+
+/// Extract the target path from an `#[path = "..."]` attribute text.
+pub(crate) fn path_of_attr(attr_text: &str) -> Option<PathBuf> {
+    let start = attr_text.find('"')? + 1;
+    let rest = &attr_text[start..];
+    let end = rest.find('"')?;
+    let raw = rest[..end].trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
 
 fn resolve_specifier(
     by_name: &BTreeMap<String, CrateEntry>,
@@ -307,6 +322,10 @@ pub fn resolve_cargo_imports(
     }
 
     let mut edges: Vec<ImportEdge> = Vec::new();
+    let known: std::collections::BTreeSet<std::path::PathBuf> = modules
+        .iter()
+        .map(|module| module.path.clone())
+        .collect();
     for module in modules {
         let Some(src_entry) = crate_entry_for(&by_name, &module.path) else { continue };
         for import in &module.raw_imports {
@@ -334,6 +353,8 @@ pub fn resolve_cargo_imports(
                 });
             }
         }
+        // `mod foo;` module-tree edges are resolved by core::mod_edges.
+        edges.extend(mod_edges::resolve_mod_edges(module, &known, index, src_entry.dir.as_path()));
     }
 
     edges.sort_by(|a, b| {

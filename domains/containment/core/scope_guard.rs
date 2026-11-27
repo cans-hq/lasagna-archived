@@ -11,8 +11,6 @@ const MACRO_UNIT_ROOTS: [&str; 9] = [
     "contracts", "apps", "domains", "plugins", "crates", "packages", "platform", "infra", "frontend",
 ];
 
-const DOMAIN_SCOPE_ROOTS: [&str; 5] = ["domains", "crates", "packages", "plugins", "contracts"];
-const APP_SCOPE_ROOTS: [&str; 2] = ["apps", "frontend"];
 
 const KERNEL_SYNC_EXEMPT: &str = "REPO_MAP.md";
 /// Kernel-synced control files whose only legal mutation is the fenced
@@ -215,11 +213,24 @@ pub(crate) fn scope_allowed_roots(scope: &ExecutionScope, units: &[UnitScopeSpec
         }
         return roots;
     }
-    let categories: &[&str] = match scope {
-        ExecutionScope::App { .. } => APP_SCOPE_ROOTS.as_slice(),
-        _ => DOMAIN_SCOPE_ROOTS.as_slice(),
-    };
-    categories.iter().map(|category| PathBuf::from(category).join(target)).collect()
+    // No static category table: derive the candidate roots from the actual
+    // workspace topology (the top segments of the mapped unit roots), so a
+    // scope naming an unmapped unit still resolves against real roots.
+    let mut top_segments: Vec<String> = units
+        .iter()
+        .filter_map(|unit| {
+            normalize_lexical(&unit.root_dir)
+                .components()
+                .next()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        })
+        .collect();
+    top_segments.sort();
+    top_segments.dedup();
+    top_segments
+        .into_iter()
+        .map(|segment| PathBuf::from(segment).join(target))
+        .collect()
 }
 
 fn writable_rule_roots(unit: &UnitScopeSpec) -> Vec<PathBuf> {
@@ -640,6 +651,9 @@ pub fn has_signed_escalation(
                 ApprovalEscalationTrigger::SchemaChanged => {
                     has_path_component(&rel_path, "idl")
                         || file_name_contains(&rel_path, "schema")
+                        || has_extension(&rel_path, "sql")
+                        || under_infra_root(&rel_path)
+                        || file_name_eq(&rel_path, "manifest.yaml")
                 }
                 ApprovalEscalationTrigger::PublicApiChanged => {
                     in_unit && (is_unit_layer(&rel_path, &unit_root, "ports")
@@ -662,6 +676,30 @@ fn has_path_component(path: &Path, component: &str) -> bool {
 fn file_name_contains(path: &Path, needle: &str) -> bool {
     path.file_name()
         .map(|name| name.to_string_lossy().to_lowercase().contains(needle))
+        .unwrap_or(false)
+}
+
+fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension()
+        .map(|candidate| candidate.to_string_lossy().eq_ignore_ascii_case(ext))
+        .unwrap_or(false)
+}
+
+fn under_infra_root(path: &Path) -> bool {
+    path.components()
+        .next()
+        .map(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("infra")
+        })
+        .unwrap_or(false)
+}
+
+fn file_name_eq(path: &Path, name: &str) -> bool {
+    path.file_name()
+        .map(|candidate| candidate.to_string_lossy().eq_ignore_ascii_case(name))
         .unwrap_or(false)
 }
 

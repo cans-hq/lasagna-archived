@@ -10,3 +10,7 @@ path = "lib.rs"
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
 serde_json.workspace = true
+
+tree-sitter.workspace = true
+tree-sitter-language.workspace = true
+tree-sitter-typescript.workspace = true

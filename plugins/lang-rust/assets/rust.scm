@@ -11,6 +11,13 @@
 ; @lasagna-query imports
 (use_declaration) @imports
 
+; @lasagna-query mods
+; `mod foo;` declarations (plus the `#[path = "..."]` attribute items that
+; directly precede them) so flat Rust units resolve module-tree edges in the
+; DomainGraph and reachability BFS.
+(mod_item name: (identifier) @mod_name) @mods
+(attribute_item) @mod_path
+
 ; @lasagna-query stubs
 (macro_invocation macro: (identifier) @stub_id (#eq? @stub_id "todo")) @stubs
 (macro_invocation macro: (identifier) @stub_id (#eq? @stub_id "unimplemented")) @stubs
@@ -118,12 +125,13 @@
 (function_item parameters: (parameters (parameter pattern: (identifier) @field type: (type_identifier) @type))) @primitives
 
 ; @lasagna-query slop
-(return_expression [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)]) @slop
+; early `return <literal>;` arms are ordinary control flow and stay legal;
+; the slop shape is a whole-body literal, captured below.
 ; implicit tail-expression returns: `fn f() -> bool { true }`
 (function_item
   return_type: (_) @ret_ty
   body: (block
-    [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)] @tail_lit)) @slop
+    [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)] @tail_lit) @slop_body) @slop
 (function_item name: (identifier) @fn parameters: (parameters) @params body: (block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
 ; tail-expression call hops: `{ port.submit(id, qty) }` without a `;`
 (function_item

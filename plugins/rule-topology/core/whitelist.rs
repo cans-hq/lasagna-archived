@@ -1,14 +1,15 @@
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::ParsedModule;
-use kernel_ir::idl::telemetry::Diagnostic;
+use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use serde_json::Value;
 
 use plugin_abi::idl::hooks::glob_match;
 
 use crate::core::layout_rules;
+use crate::core::spatial_limits;
 use crate::core::spatial_units::{self, UnitCtx};
 
 pub(crate) const EXIT_TOPOLOGY: u8 = 1;
@@ -167,8 +168,126 @@ fn warning_diagnostic(
     }
 }
 
+fn rule_of_three_cfg(cfg: &Value) -> (bool, usize, usize) {
+    let section = cfg
+        .get("plugins_config")
+        .and_then(|pc| pc.get("rule-topology"))
+        .and_then(|rt| rt.get("rule_of_three"));
+    let enabled = section
+        .and_then(|r| r.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let min_domains = section
+        .and_then(|r| r.get("min_domains"))
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(3);
+    let min_ast_nodes = section
+        .and_then(|r| r.get("min_ast_nodes"))
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(40);
+    (enabled, min_domains, min_ast_nodes)
+}
+
+fn strip_body_comments(body: &str) -> String {
+    // Strip `#`, `//`, and `/* */` comments before comparing bodies so
+    // comment noise cannot make two clones look distinct (or hide one).
+    let mut out = String::with_capacity(body.len());
+    let mut in_block = false;
+    for line in body.lines() {
+        let mut clean = String::new();
+        let mut rest = line;
+        if in_block {
+            match rest.find("*/") {
+                Some(end) => {
+                    rest = &rest[end + 2..];
+                    in_block = false;
+                }
+                None => continue,
+            }
+        }
+        loop {
+            let line_comment = rest.find("//");
+            let block_comment = rest.find("/*");
+            let hash_comment = rest.find(" #");
+            let next = [line_comment, block_comment, hash_comment]
+                .into_iter()
+                .flatten()
+                .min();
+            match next {
+                Some(idx) if Some(idx) == line_comment => {
+                    clean.push_str(&rest[..idx]);
+                    break;
+                }
+                Some(idx) if Some(idx) == block_comment => {
+                    clean.push_str(&rest[..idx]);
+                    match rest[idx + 2..].find("*/") {
+                        Some(end) => {
+                            rest = &rest[idx + 2 + end + 2..];
+                        }
+                        None => {
+                            in_block = true;
+                            break;
+                        }
+                    }
+                }
+                Some(idx) if Some(idx) == hash_comment => {
+                    clean.push_str(&rest[..idx]);
+                    break;
+                }
+                _ => {
+                    clean.push_str(rest);
+                    break;
+                }
+            }
+        }
+        let trimmed = clean.trim();
+        if !trimmed.is_empty() {
+            out.push_str(trimmed);
+            out.push(' ');
+        }
+    }
+    out
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn trivial_body(body: &str, symbol: &str) -> bool {
+    // Exclude trivial constructors and error propagation one-liners: their
+    // normalized bodies are structurally identical by design.
+    let lowered = symbol.rsplit("::").next().unwrap_or(symbol).to_lowercase();
+    if matches!(lowered.as_str(), "new" | "default" | "from_str" | "from") {
+        return true;
+    }
+    let statements: Vec<&str> = body
+        .split(';')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if statements.is_empty() {
+        return true;
+    }
+    statements.iter().all(|stmt| {
+        let s = stmt.trim();
+        s == "?"
+            || s.ends_with("?")
+            || s.starts_with("return ")
+            || s.starts_with("Self {")
+            || s.starts_with("Ok(")
+            || s.starts_with("Err(")
+            || s.contains(".clone()")
+            || s.contains("self.")
+    })
+}
+
 fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+    let (enabled, min_domains, min_ast_nodes) = rule_of_three_cfg(cfg);
+    if !enabled {
+        return diags;
+    }
     let unit_phase = |unit: &str| -> Option<u8> {
         cfg.get("units")
             .and_then(Value::as_object)?
@@ -178,7 +297,7 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
             .and_then(Value::as_str)
             .and_then(kernel_ir::idl::lifecycle::phase_rank_of)
     };
-    let mut bodies: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>, std::path::PathBuf, String)> =
+    let mut bodies: std::collections::BTreeMap<String, (std::collections::BTreeSet<String>, std::path::PathBuf, String)> =
         std::collections::BTreeMap::new();
     for m in batch {
         let is_core = m.layer == Some(kernel_ir::idl::workspace::LayerKind::Core);
@@ -201,35 +320,24 @@ fn rule_of_three_clones(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> 
         }
         for hit in m.captures.get("exports").into_iter().flatten() {
             let Some(body) = hit.metadata.get("body") else { continue };
-            let normalized: String = body
-                .lines()
-                .map(|l| l.split("//").next().unwrap_or(""))
-                .collect::<Vec<_>>()
-                .join(" ")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            if normalized.split_whitespace().count() < 40 {
+            let symbol = hit.symbol.clone().unwrap_or_default();
+            let normalized = strip_body_comments(body);
+            if normalized.split_whitespace().count() < min_ast_nodes {
+                continue;
+            }
+            if trivial_body(&normalized, &symbol) {
                 continue;
             }
             let entry = bodies
                 .entry(normalized)
-                .or_insert_with(|| (std::collections::BTreeSet::new(), std::collections::BTreeSet::new(), m.path.clone(), hit.symbol.clone().unwrap_or_default()));
+                .or_insert_with(|| (std::collections::BTreeSet::new(), m.path.clone(), symbol));
             entry.0.insert(unit.clone());
-            entry.1.insert(
-                m.path
-                    .components()
-                    .next()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            );
         }
     }
-    for (body, (units, roots, file, symbol)) in bodies {
-        if units.len() < 3 {
+    for (body, (units, file, symbol)) in bodies {
+        if units.len() < min_domains {
             continue;
         }
-        let _ = roots;
         diags.push(diagnostic(
             "rule-topology/rule-of-three-clones",
             "RULE_OF_THREE_CLONE",
@@ -381,7 +489,7 @@ fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) ->
     diags
 }
 
-pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+pub fn evaluate_path_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let topo = topology_of(cfg);
     let root_allowlist: Vec<String> = topo
@@ -410,27 +518,16 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
 
     let units = spatial_units::collect_units(cfg);
     let roots = macro_roots(topo);
-    let limits = spatial_units::spatial_limits(topo);
-    let reject_phantom_claims = spatial_units::reject_phantom_claims(cfg);
+    let limits = spatial_limits::spatial_limits(topo);
 
     for m in batch {
         let rel = normalize_rel(&m.path);
 
-        if reject_zero_loc {
-            let loc = m.bpe_tokens as usize
-                + m.exports.len()
-                + m.raw_imports.len()
-                + usize::from(m.has_impl_bodies);
-            if loc == 0 {
-                diags.push(diagnostic(
-                    "rule-topology/strict-single-file-dir",
-                    "ZERO_LOC_FILE_FORBIDDEN",
-                    format!("module {} carries no lexical content", rel),
-                    "delete the empty file (0-LOC files are banned)",
-                    &m.path,
-                    m.domain.as_ref(),
-                ));
-            }
+        if reject_zero_loc && m.bpe_tokens == 0 {
+            diags.push(zero_loc_diagnostic(
+                &m,
+                "file is empty and carries no lexical content",
+            ));
         }
 
         if !banned_stems.is_empty() {
@@ -450,8 +547,6 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
-
-        diags.extend(semantic_stem_evasion(m, &banned_stems, &banned_regexes));
 
         {
             let name = rel.rsplit('/').next().unwrap_or(&rel);
@@ -500,104 +595,363 @@ pub fn evaluate_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
                 ));
             }
         }
-
     }
 
     diags.extend(depth_diagnostics(batch, topo, &units, &roots));
     diags.extend(layout_rules::spatial_diagnostics(batch, cfg, &units, &roots));
     diags.extend(pragma_diagnostics(batch, cfg, &units));
-
-    if limits.barrel_policy == "domain_root_only" {
-        for m in batch {
-            let rel = m.path.to_string_lossy().trim_start_matches("./").to_string();
-            let name = rel.rsplit('/').next().unwrap_or(&rel);
-            let is_barrel = matches!(name, "mod.rs" | "index.ts" | "index.js" | "__init__.py");
-            if !is_barrel {
-                continue;
-            }
-            let segments: Vec<&str> = rel.split('/').collect();
-            let at_unit_root = segments.len() == 2;
-            let pure_reexport = m
-                .exports
-                .iter()
-                .all(|e| e.kind == kernel_ir::idl::module_ir::SymbolKind::Type)
-                && !m.has_impl_bodies
-                && m.exports.len() as usize == m.raw_imports.len().max(1);
-            if !at_unit_root && pure_reexport {
-                diags.push(diagnostic(
-                    "rule-topology/strict-single-file-dir",
-                    "BARREL_POLICY_VIOLATED",
-                    format!("re-export barrel {} outside the unit root (barrel_policy {})", rel, limits.barrel_policy),
-                    "hoist the barrel to the unit root or import the concrete module",
-                    &m.path,
-                    m.domain.as_ref(),
-                ));
-            }
-        }
-    }
-
-    if reject_phantom_claims {
-        diags.extend(phantom_ownership_claims(batch, cfg));
-    }
-
+    diags.extend(case_collision_diagnostics(batch));
+    diags.extend(premature_tests_diagnostics(batch, &units));
     diags.extend(agent_md_rules(cfg));
-    diags.extend(rule_of_three_clones(batch, cfg));
 
     diags
 }
 
-fn phantom_ownership_claims(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+fn zero_loc_diagnostic(m: &ParsedModule, detail: &str) -> Diagnostic {
+    diagnostic(
+        "rule-topology/zero-loc-files",
+        "ZERO_LOC_FILE_FORBIDDEN",
+        format!("module {} {}", normalize_rel(&m.path), detail),
+        "delete the empty file (0-LOC files are banned)",
+        &m.path,
+        m.domain.as_ref(),
+    )
+}
+
+/// L1 file-path check: two mapped files whose lowercased paths collide are a
+/// portability hazard and a review blind spot (`case_insensitive_collision_check`).
+fn case_collision_diagnostics(batch: &[ParsedModule]) -> Vec<Diagnostic> {
+    let mut seen: std::collections::BTreeMap<String, &ParsedModule> = std::collections::BTreeMap::new();
     let mut diags = Vec::new();
-    let Some(units) = cfg.get("units").and_then(Value::as_object) else {
+    for m in batch {
+        let lowered = m.path.to_string_lossy().to_lowercase();
+        match seen.get(&lowered) {
+            Some(first) => {
+                diags.push(diagnostic(
+                    "rule-topology/anti-link-vectors",
+                    "CASE_COLLISION_FORBIDDEN",
+                    format!(
+                        "file {} collides case-insensitively with {}",
+                        normalize_rel(&m.path),
+                        normalize_rel(&first.path)
+                    ),
+                    "rename one of the colliding files",
+                    &m.path,
+                    m.domain.as_ref(),
+                ));
+            }
+            None => {
+                seen.insert(lowered, m);
+            }
+        }
+    }
+    diags
+}
+
+const TEST_SHAPED_SUFFIXES: [&str; 6] = [".test.", ".tests.", ".smoke.", ".unit.", ".prop.", ".integration."];
+
+fn is_test_shaped(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
+    if TEST_SHAPED_SUFFIXES.iter().any(|suffix| name.contains(suffix)) || name.ends_with("_test.rs") || name.ends_with("_test.ts") {
+        return true;
+    }
+    rel.split('/').any(|segment| segment == "tests")
+}
+
+/// L1 file-path check: `PREMATURE_TESTS` / `PREMATURE_DOMAIN_TESTS` mirror the
+/// bootstrap gate inside the pipeline so test files are caught per-unit at the
+/// owner's phase, not only by the shell script.
+fn premature_tests_diagnostics(batch: &[ParsedModule], units: &[spatial_units::UnitCtx]) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for m in batch {
+        let rel = normalize_rel(&m.path);
+        if !is_test_shaped(&rel) {
+            continue;
+        }
+        let Some(owner) = units
+            .iter()
+            .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)))
+        else {
+            continue;
+        };
+        // Bootstrap-parity semantics: P0-P2 units carry no test-shaped files
+        // at all, and domains/plugins never carry unit-internal tests/ dirs
+        // below P4 (behavioral suites live in contracts/*/tests and smoke
+        // files behind the owning phase's ci plan).
+        if owner.phase_rank < 3 {
+            diags.push(diagnostic_exit(
+                "rule-topology/no-premature-tests",
+                "PREMATURE_TESTS",
+                kernel_ir::idl::telemetry::Severity::Error,
+                2,
+                format!("unit {} at P{} carries test-shaped file {}", owner.id.0, owner.phase_rank, rel),
+                "move the suite behind the owning phase's test plan or defer the file",
+                &m.path,
+                Some(&kernel_ir::idl::workspace::DomainId(owner.id.0.clone())),
+                Some(owner.id.0.clone()),
+            ));
+            continue;
+        }
+        let is_domain_or_plugin = owner.root.starts_with("domains/") || owner.root.starts_with("plugins/");
+        if is_domain_or_plugin
+            && owner.phase_rank < 4
+            && rel.split('/').any(|segment| segment == "tests")
+        {
+            diags.push(diagnostic_exit(
+                "rule-topology/no-premature-domain-tests",
+                "PREMATURE_DOMAIN_TESTS",
+                kernel_ir::idl::telemetry::Severity::Error,
+                2,
+                format!("unit {} at P{} carries a unit-internal tests/ directory", owner.id.0, owner.phase_rank),
+                "move behavioral tests into contracts/*/tests/ or apps/cli smoke suites (PREMATURE_DOMAIN_TESTS)",
+                &m.path,
+                Some(&kernel_ir::idl::workspace::DomainId(owner.id.0.clone())),
+                Some(owner.id.0.clone()),
+            ));
+        }
+    }
+    diags
+}
+
+/// Arch §4.6 namespace enforcement: a module living under a `source` glob
+/// must not target paths matching `pattern`, unless an `except` glob covers
+/// either side. Import edges come from the CST pass (post-parse), so this
+/// evaluator runs at L3.
+fn forbidden_targets_diagnostics(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    let targets = section(cfg, "namespaces")
+        .and_then(|n| n.get("forbidden_targets"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if targets.is_empty() {
         return diags;
+    }
+    let edges = cfg.get("import_edges").and_then(Value::as_array).cloned().unwrap_or_default();
+    if edges.is_empty() {
+        return diags;
+    }
+    let module_paths: std::collections::BTreeSet<String> = batch
+        .iter()
+        .map(|m| normalize_rel(&m.path))
+        .collect();
+    let severity_of = |value: Option<&Value>, default: Severity| -> Severity {
+        match value.and_then(Value::as_str) {
+            Some("error") => Severity::Error,
+            Some("warning") | Some("warn") => Severity::Warning,
+            Some("info") => Severity::Info,
+            _ => default,
+        }
     };
-    for (unit_id, unit) in units {
-        let Some(manifest) = unit.get("manifest") else { continue };
-        for field in ["owns_tables", "owns_events", "owns_routes", "owns_env"] {
-            let Some(claims) = manifest.get(field).and_then(Value::as_array) else { continue };
-            for claim in claims {
-                let Some(claim) = claim.as_str() else { continue };
-                let prefix = format!("{unit_id}/");
-                // Only sink-shaped files count as consumption evidence:
-                // adapters/ (DB/HTTP/route/env emitters) and contracts/
-                // (owned IDL literals). A bare substring grep across every
-                // capture and import of the unit lets core/ business text
-                // (comments, variable names, doc strings) launder claims.
-                let consumed = batch
-                    .iter()
-                    .filter(|m| {
-                        let path = m.path.to_string_lossy().trim_start_matches("./").to_string();
-                        path.starts_with(&prefix)
-                            && (path.contains("/adapters/") || path.starts_with("contracts/"))
-                    })
-                    .any(|m| {
-                        let text_hits = m
-                            .captures
-                            .values()
-                            .flatten()
-                            .any(|hit| {
-                                hit.payload
-                                    .as_deref()
-                                    .unwrap_or_default()
-                                    .to_ascii_lowercase()
-                                    .contains(&claim.to_ascii_lowercase())
-                            });
-                        let import_hits = m
-                            .raw_imports
-                            .iter()
-                            .any(|imp| imp.specifier.to_ascii_lowercase().contains(&claim.to_ascii_lowercase()));
-                        text_hits || import_hits
-                    });
-                if !consumed {
-                    diags.push(diagnostic(
-                        "rule-topology/zero-phantom-ownership",
-                        "PHANTOM_OWNERSHIP_CLAIM",
-                        format!("unit {unit_id} declares {field} `{claim}` with no AST consumer or emitter"),
-                        "drop the claim or wire a real sink for the resource",
-                        &Path::new(&format!("{unit_id}/manifest.yaml")),
-                        None,
-                    ));
-                }
+    for (index, target) in targets.iter().enumerate() {
+        let source_globs: Vec<&str> = target
+            .get("source")
+            .and_then(Value::as_str)
+            .map(|s| s.split('|').map(str::trim).collect())
+            .unwrap_or_default();
+        let pattern = target.get("pattern").and_then(Value::as_str).unwrap_or_default();
+        let except: Vec<&str> = target
+            .get("except")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let severity = severity_of(target.get("severity"), Severity::Error);
+        if source_globs.is_empty() || pattern.is_empty() {
+            continue;
+        }
+        for edge in &edges {
+            let src = edge.get("src_file").and_then(Value::as_str).unwrap_or_default().replace('\\', "/").trim_start_matches("./").to_string();
+            let dst = edge.get("dst_file").and_then(Value::as_str).unwrap_or_default().replace('\\', "/").trim_start_matches("./").to_string();
+            if !module_paths.contains(&src) && !module_paths.contains(&dst) {
+                // Edges from staged files only; unmapped paths are not owned.
+                continue;
+            }
+            let src_hits = source_globs.iter().any(|g| glob_match(g, &src));
+            if !src_hits {
+                continue;
+            }
+            if !glob_match(pattern, &dst) {
+                continue;
+            }
+            if except.iter().any(|g| glob_match(g, &src) || glob_match(g, &dst)) {
+                continue;
+            }
+            diags.push(Diagnostic {
+                rule_id: "rule-topology/forbidden-targets".to_string(),
+                severity,
+                domain: None,
+                file: PathBuf::from(&src),
+                span: None,
+                message: format!(
+                    "FORBIDDEN_TARGET ({}) imports forbidden target {} (namespace rule #{})",
+                    src, dst, index
+                ),
+                agent_fix_hint: "reroute the import through the owning contract or port".to_string(),
+                exit_code: if severity == Severity::Warning { 0 } else { EXIT_TOPOLOGY },
+                pipeline_layer: kernel_ir::idl::telemetry::PipelineLayer::L3,
+                unit: None,
+                phase: None,
+                symbol: None,
+                snippet: None,
+                actions: Vec::new(),
+            });
+        }
+    }
+    diags
+}
+
+pub fn evaluate_cst_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    let topo = topology_of(cfg);
+    let banned_stems: Vec<String> = topo
+        .and_then(|t| t.get("banned_stems"))
+        .map(|v| str_list(Some(v)))
+        .unwrap_or_default();
+    let banned_patterns: Vec<String> = topo
+        .and_then(|t| t.get("banned_patterns"))
+        .map(|v| str_list(Some(v)))
+        .unwrap_or_default();
+    let banned_regexes: Vec<regex::Regex> = banned_patterns
+        .iter()
+        .filter_map(|p| regex::Regex::new(&p.to_lowercase()).ok())
+        .collect();
+    let reject_zero_loc: bool = topo
+        .and_then(|t| t.get("reject_zero_loc_files"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let units = spatial_units::collect_units(cfg);
+    let reject_phantom_claims = spatial_units::reject_phantom_claims(cfg);
+    const CODE_EXTENSIONS: [&str; 5] = ["rs", "ts", "tsx", "go", "py"];
+
+    for m in batch {
+        let rel = normalize_rel(&m.path);
+
+        diags.extend(semantic_stem_evasion(m, &banned_stems, &banned_regexes));
+
+        // Comment-only files parse to zero captures, zero exports, zero
+        // imports: exactly the 0-LOC files the topology bans.
+        if reject_zero_loc
+            && CODE_EXTENSIONS
+                .iter()
+                .any(|ext| rel.rsplit('.').next().is_some_and(|file_ext| file_ext == *ext))
+            && m.exports.is_empty()
+            && m.raw_imports.is_empty()
+            && !m.has_impl_bodies
+            && m.captures.values().all(|hits| hits.is_empty())
+        {
+            diags.push(zero_loc_diagnostic(
+                m,
+                "carries no executable code (comment-only file)",
+            ));
+        }
+    }
+
+    diags.extend(barrel_policy_diagnostics(batch, &limits_for(cfg)));
+    diags.extend(layout_rules::nested_barrel_diagnostics(batch, &units));
+    if reject_phantom_claims {
+        diags.extend(phantom_ownership_claims(batch, &units));
+    }
+    diags.extend(rule_of_three_clones(batch, cfg));
+    diags.extend(forbidden_targets_diagnostics(batch, cfg));
+
+    diags
+}
+
+fn limits_for(cfg: &Value) -> spatial_limits::SpatialLimits {
+    spatial_limits::spatial_limits(topology_of(cfg))
+}
+
+fn barrel_policy_diagnostics(
+    batch: &[ParsedModule],
+    limits: &spatial_limits::SpatialLimits,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    if limits.barrel_policy != "domain_root_only" {
+        return diags;
+    }
+    for m in batch {
+        let rel = m.path.to_string_lossy().trim_start_matches("./").to_string();
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        let is_barrel = matches!(name, "mod.rs" | "index.ts" | "index.js" | "__init__.py");
+        if !is_barrel {
+            continue;
+        }
+        let segments: Vec<&str> = rel.split('/').collect();
+        let at_unit_root = segments.len() == 2;
+        let pure_reexport = m
+            .exports
+            .iter()
+            .all(|e| e.kind == kernel_ir::idl::module_ir::SymbolKind::Type)
+            && !m.has_impl_bodies
+            && m.exports.len() as usize == m.raw_imports.len().max(1);
+        if !at_unit_root && pure_reexport {
+            diags.push(diagnostic(
+                "rule-topology/strict-single-file-dir",
+                "BARREL_POLICY_VIOLATED",
+                format!("re-export barrel {} outside the unit root (barrel_policy {})", rel, limits.barrel_policy),
+                "hoist the barrel to the unit root or import the concrete module",
+                &m.path,
+                m.domain.as_ref(),
+            ));
+        }
+    }
+    diags
+}
+
+fn phantom_ownership_claims(
+    batch: &[ParsedModule],
+    units: &[spatial_units::UnitCtx],
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for unit in units {
+        if unit.phantom_claims.is_empty() {
+            continue;
+        }
+        let claims = &unit.phantom_claims;
+        let prefix = format!("{}/", unit.root);
+        for (field, claim) in claims {
+            // Only sink-shaped files count as consumption evidence:
+            // adapters/ (DB/HTTP/route/env emitters, dir or flat layout) and
+            // contracts/ (owned IDL literals). A bare substring grep across
+            // every capture and import of the unit lets core/ business text
+            // (comments, variable names, doc strings) launder claims.
+            let consumed = batch
+                .iter()
+                .filter(|m| {
+                    let path = m.path.to_string_lossy().trim_start_matches("./").to_string();
+                    let file_name = path.rsplit('/').next().unwrap_or(&path);
+                    path.starts_with(&prefix)
+                        && (path.contains("/adapters/")
+                            || file_name.contains(".adapters.")
+                            || path.starts_with("contracts/"))
+                })
+                .any(|m| {
+                    let text_hits = m
+                        .captures
+                        .values()
+                        .flatten()
+                        .any(|hit| {
+                            hit.payload
+                                .as_deref()
+                                .unwrap_or_default()
+                                .to_ascii_lowercase()
+                                .contains(&claim.to_ascii_lowercase())
+                        });
+                    let import_hits = m
+                        .raw_imports
+                        .iter()
+                        .any(|imp| imp.specifier.to_ascii_lowercase().contains(&claim.to_ascii_lowercase()));
+                    text_hits || import_hits
+                });
+            if !consumed {
+                diags.push(diagnostic(
+                    "rule-topology/zero-phantom-ownership",
+                    "PHANTOM_OWNERSHIP_CLAIM",
+                    format!("unit {} declares {} `{}` with no AST consumer or emitter", unit.id.0, field, claim),
+                    "drop the claim or wire a real sink for the resource",
+                    &Path::new(&format!("{}/manifest.yaml", unit.id.0)),
+                    None,
+                ));
             }
         }
     }

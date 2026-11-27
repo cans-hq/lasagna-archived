@@ -7,9 +7,8 @@ use serde_json::Value;
 
 use plugin_abi::idl::hooks::glob_match;
 
-use crate::core::spatial_units::{
-    loc_budget_diagnostics, spatial_limits, UnitCtx, KNOWN_LAYERS,
-};
+use crate::core::spatial_limits::{loc_budget_diagnostics, spatial_limits};
+use crate::core::spatial_units::{UnitCtx, KNOWN_LAYERS};
 use crate::core::whitelist::{diagnostic, diagnostic_exit, normalize_rel, topology_of, EXIT_TOPOLOGY};
 
 const BARREL_NAMES: [&str; 5] = ["mod.rs", "index.rs", "index.ts", "index.js", "__init__.py"];
@@ -32,10 +31,6 @@ fn flat_layer_files<'a>(name: &'a str) -> Option<FlatFile<'a>> {
     }
     let prefix = segments[..segments.len() - 2].join(".");
     Some(FlatFile { prefix, layer })
-}
-
-fn file_name_of(rel: &str) -> &str {
-    rel.rsplit('/').next().unwrap_or(rel)
 }
 
 pub(crate) fn spatial_diagnostics(
@@ -145,7 +140,7 @@ pub(crate) fn spatial_diagnostics(
         }
 
         for file in &unit.root_files {
-            let name = file_name_of(file);
+            let name = file.rsplit('/').next().unwrap_or(file.as_str());
             let Some(flat) = flat_layer_files(name) else { continue };
             if let Some(allowed) = allowed {
                 if !allowed.iter().any(|l| l == flat.layer) {
@@ -241,7 +236,7 @@ pub(crate) fn spatial_diagnostics(
 
     for m in batch {
         let rel = normalize_rel(&m.path);
-        let name = file_name_of(&rel);
+        let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
         if limits.banned_filenames.iter().any(|b| b == name) {
             diags.push(diagnostic(
                 "rule-topology/strict-single-file-dir",
@@ -251,29 +246,6 @@ pub(crate) fn spatial_diagnostics(
                 &m.path,
                 m.domain.as_ref(),
             ));
-        }
-        if BARREL_NAMES.contains(&name) {
-            let Some(owner) = units
-                .iter()
-                .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)))
-            else {
-                continue;
-            };
-            let remainder = rel.strip_prefix(&format!("{}/", owner.root)).unwrap_or(rel.as_str());
-            if remainder.split('/').count() >= 2
-                && m.exports.is_empty()
-                && !m.raw_imports.is_empty()
-                && m.captures.get("stems").is_none_or(|hits| hits.is_empty())
-            {
-                diags.push(diagnostic(
-                    "rule-topology/strict-single-file-dir",
-                    "NESTED_BARREL_FORBIDDEN",
-                    format!("nested barrel {} re-exports symbols inside unit {}", rel, owner.id.0),
-                    "declare modules in the unit-root lib.rs or import from the owning layer directly",
-                    &m.path,
-                    m.domain.as_ref(),
-                ));
-            }
         }
     }
 
@@ -298,5 +270,43 @@ pub(crate) fn spatial_diagnostics(
         }
     }
 
+    diags
+}
+
+/// Capture-dependent nested-barrel check: needs exports/imports/stems from
+/// the CST pass, so it runs at L3 via `evaluate_cst_batch`.
+pub(crate) fn nested_barrel_diagnostics(
+    batch: &[ParsedModule],
+    units: &[UnitCtx],
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for m in batch {
+        let rel = normalize_rel(&m.path);
+        let name = rel.rsplit('/').next().unwrap_or(rel.as_str());
+        if !BARREL_NAMES.contains(&name) {
+            continue;
+        }
+        let Some(owner) = units
+            .iter()
+            .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)))
+        else {
+            continue;
+        };
+        let remainder = rel.strip_prefix(&format!("{}/", owner.root)).unwrap_or(rel.as_str());
+        if remainder.split('/').count() >= 2
+            && m.exports.is_empty()
+            && !m.raw_imports.is_empty()
+            && m.captures.get("stems").is_none_or(|hits| hits.is_empty())
+        {
+            diags.push(diagnostic(
+                "rule-topology/strict-single-file-dir",
+                "NESTED_BARREL_FORBIDDEN",
+                format!("nested barrel {} re-exports symbols inside unit {}", rel, owner.id.0),
+                "declare modules in the unit-root lib.rs or import from the owning layer directly",
+                &m.path,
+                m.domain.as_ref(),
+            ));
+        }
+    }
     diags
 }

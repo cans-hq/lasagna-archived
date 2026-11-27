@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::lifecycle::{ApprovalPolicy, LifecycleSchema, PhaseId};
-use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule};
+use kernel_ir::idl::module_ir::{DomainGraph, ImportEdge, ParsedModule, SymbolKind};
 use kernel_ir::idl::audit::TelemetrySink;
 use kernel_ir::idl::reports::{
     CascadeImpactRow, CodegenReport, CommitLedgerEntry, ContextPackReport, ContractDiffReport,
@@ -41,9 +41,9 @@ pub struct LanguageGrammar {
     pub queries_scm: BTreeMap<String, String>,
 }
 
-pub const CANONICAL_QUERY_KEYS: [&str; 12] = [
+pub const CANONICAL_QUERY_KEYS: [&str; 13] = [
     "exports", "imports", "stubs", "sql_tables", "tests", "purity",
-    "flow_math", "loop_io", "primitives", "slop", "stems", "erasure",
+    "flow_math", "loop_io", "primitives", "slop", "stems", "erasure", "mods",
 ];
 
 pub const SCM_SECTION_PREFIX: &str = "; @lasagna-query ";
@@ -96,6 +96,27 @@ pub struct SemanticEvalInput<'a> {
 }
 
 pub trait LanguagePlugin: Send + Sync {
+    /// Canonical language id (matches `LanguageGrammar::language_id`).
+    fn language_id(&self) -> &'static str;
+    /// File extensions this language owns, without the leading dot.
+    fn file_extensions(&self) -> &'static [&'static str];
+    /// The linked tree-sitter grammar for BuiltIn sources; `None` when the
+    /// plugin resolves its grammar dynamically.
+    fn builtin_grammar(&self) -> Option<tree_sitter::Language> {
+        None
+    }
+    /// Map a declaration statement to its exported-symbol kind.
+    fn symbol_kind_of_decl(&self, decl: &str) -> SymbolKind {
+        super::lang_text::symbol_kind_of_decl(decl)
+    }
+    /// Normalize an import statement down to its specifier text.
+    fn import_specifier_of(&self, statement: &str) -> String {
+        super::lang_text::import_specifier_of(statement)
+    }
+    /// Extract the imported symbol names from a normalized specifier.
+    fn imported_symbols_of(&self, specifier: &str) -> Vec<String> {
+        super::lang_text::imported_symbols_of(specifier)
+    }
     fn grammar(&self) -> LanguageGrammar;
     fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge>;
     fn package_manifest_names(&self) -> &'static [&'static str] {
@@ -204,6 +225,13 @@ pub struct TransitionEvent {
 
 pub trait LifecyclePlugin: Send + Sync {
     fn describe(&self, cfg: &Value) -> Result<LifecycleSchema, PluginErr>;
+    /// Evaluate lifecycle gate diagnostics for one unit against its target
+    /// entry phase (the promotion-side counterpart of `evaluate_domain`).
+    fn evaluate_target_phase_entry(
+        &self,
+        input: &LifecycleEvalInput<'_>,
+        target: &PhaseId,
+    ) -> Vec<Diagnostic>;
     fn evaluate_domain(&self, input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic>;
     fn plan_promote(
         &self,
@@ -256,6 +284,10 @@ pub struct ContextSlice {
     /// loads real source content (Full/Used tiers). Additive ABI field.
     #[serde(default)]
     pub root: PathBuf,
+    /// Resolved lifecycle schema (preset phases by rank) so context packs can
+    /// render write boundaries against the real phase ids. Additive ABI field.
+    #[serde(default)]
+    pub lifecycle_schema: LifecycleSchema,
 }
 
 pub trait ContextPlugin: Send + Sync {

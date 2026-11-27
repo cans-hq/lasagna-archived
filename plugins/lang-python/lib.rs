@@ -14,7 +14,17 @@ use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, LanguagePlugin, Sema
 
 pub struct LangPythonPlugin;
 
+
+/// Canonical language identity exposed through the plugin ABI.
+const LANG_ID_PYTHON: &str = "python";
+/// File extensions owned by this language plugin.
+const FILE_EXTS_PYTHON: [&str; 1] = ["py"];
 impl LanguagePlugin for LangPythonPlugin {
+    fn language_id(&self) -> &'static str { LANG_ID_PYTHON }
+    fn file_extensions(&self) -> &'static [&'static str] { &FILE_EXTS_PYTHON }
+    fn builtin_grammar(&self) -> Option<tree_sitter::Language> {
+        Some(tree_sitter_python::LANGUAGE.into())
+    }
     fn grammar(&self) -> LanguageGrammar { flow::grammar() }
     fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge> {
         flow::resolve_imports(root, modules, &adapters::fs_pyproject::FsPyprojectAdapter)

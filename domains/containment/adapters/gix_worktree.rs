@@ -825,7 +825,10 @@ impl WorktreePort for GixWorktreeAdapter {
             args.extend(chunk.iter().copied());
             run_git(root, &args, "prune post-anchor additions")?;
         }
-        run_git(root, &["clean", "-fdx", "--", &rel_str], "prune untracked leftovers")?;
+        // `clean -fd` (not -fdx): .gitignore'd build artifacts inside the unit
+        // root belong to the developer's workspace and must survive a
+        // `demote --restore`; only untracked non-ignored leftovers are purged.
+        run_git(root, &["clean", "-fd", "--", &rel_str], "prune untracked leftovers")?;
         Ok(())
     }
 
@@ -845,6 +848,35 @@ impl WorktreePort for GixWorktreeAdapter {
             .try_into_blob()
             .map_err(|err| git_fault("HEAD blob decode", err))?;
         Ok(blob.data.to_vec())
+    }
+
+    fn read_worktree_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
+        // Adapters own all FS I/O: bounded read of a working-tree control file.
+        const MAX_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
+        let file = std::fs::File::open(root.join(path)).map_err(|err| {
+            ContainmentFault::GitFault(format!("worktree read {}: {err}", path.display()))
+        })?;
+        let len = file
+            .metadata()
+            .map_err(|err| {
+                ContainmentFault::GitFault(format!("worktree stat {}: {err}", path.display()))
+            })?
+            .len();
+        if len > MAX_CONTROL_BYTES {
+            return Err(ContainmentFault::GitFault(format!(
+                "{} exceeds the {} MiB control-file ceiling",
+                path.display(),
+                MAX_CONTROL_BYTES / (1024 * 1024)
+            )));
+        }
+        use std::io::Read;
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.take(MAX_CONTROL_BYTES)
+            .read_to_end(&mut bytes)
+            .map_err(|err| {
+                ContainmentFault::GitFault(format!("worktree read {}: {err}", path.display()))
+            })?;
+        Ok(bytes)
     }
 
     fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {

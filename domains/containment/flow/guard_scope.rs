@@ -117,7 +117,7 @@ pub fn verify_l0_hard_locks(
         let agents = Path::new("AGENTS.md");
         if state.dirty.iter().any(|p| p == agents) {
             let head = ports.worktree.read_head_blob(root, agents);
-            let work = std::fs::read(root.join(agents));
+            let work = ports.worktree.read_worktree_blob(root, agents);
             if let (Ok(head), Ok(work)) = (head, work) {
                 if crate::core::scope_guard::fence_update_only(&head, &work, fence_begin, fence_end) {
                     state.dirty.retain(|p| p != agents);

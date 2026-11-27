@@ -75,9 +75,50 @@ fn referenced_crates(slice: &ContextSlice) -> BTreeSet<String> {
             continue;
         }
         for import in &module.raw_imports {
-            let first = import.specifier.split("::").next().unwrap_or("");
-            if !first.is_empty() {
-                referenced.insert(first.replace('-', "_"));
+            // Root-specifier extraction is language-aware: Rust splits on `::`,
+            // TS on `/` (with `@pkg` scope prefixes kept whole), Python on `.`
+            // (relative `.` roots are skipped), Go keeps the full module path.
+            let specifier = import.specifier.trim();
+            let ext = module
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("rs");
+            let root: Option<&str> = match ext {
+                "rs" => specifier.split("::").next(),
+                "ts" | "tsx" => {
+                    if specifier.starts_with('@') {
+                        // Scoped package `@scope/name/...` — keep two segments.
+                        let parts: Vec<&str> = specifier.split('/').collect();
+                        if parts.len() >= 2 {
+                            Some(&specifier[..parts[0].len() + 1 + parts[1].len()])
+                        } else {
+                            Some(specifier)
+                        }
+                    } else if specifier.starts_with("./") || specifier.starts_with("../") {
+                        None
+                    } else {
+                        specifier.split('/').next()
+                    }
+                }
+                "py" => {
+                    if specifier.starts_with('.') {
+                        None
+                    } else {
+                        specifier.split('.').next()
+                    }
+                }
+                "go" => specifier.split('/').next(),
+                _ => specifier
+                    .split("::")
+                    .next()
+                    .or_else(|| specifier.split('/').next()),
+            };
+            if let Some(first) = root {
+                let first = first.trim();
+                if !first.is_empty() {
+                    referenced.insert(first.replace('-', "_"));
+                }
             }
         }
     }
@@ -277,13 +318,17 @@ fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<St
         .and_then(|root| root.rsplit('/').next().map(str::to_string));
     let mut access: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
     let rank = phase.rank().unwrap_or(0);
-    for step in 0..=rank {
-        let Some(delta) = slice
-            .config
-            .lifecycle
-            .phase_overrides
-            .get(&PhaseId(format!("P{step}")))
-        else {
+    // Walk the real preset phases by rank — synthesized `P{step}` ids break
+    // the moment a preset names its phases differently.
+    let phase_ids: Vec<&PhaseId> = slice
+        .lifecycle_schema
+        .phases
+        .iter()
+        .filter(|spec| spec.rank <= u32::from(rank))
+        .map(|spec| &spec.id)
+        .collect();
+    for phase_id in phase_ids {
+        let Some(delta) = slice.config.lifecycle.phase_overrides.get(phase_id) else {
             continue;
         };
         let Some(rules) = &delta.write_rules else { continue };

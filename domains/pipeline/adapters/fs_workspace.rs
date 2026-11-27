@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
+use kernel_ir::idl::module_ir::{ModuleCacheHook, ModuleCacheKey, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
-use plugin_abi::idl::hooks::{CompilerSpec, GrammarSource, LanguageGrammar};
+use plugin_abi::idl::hooks::{CompilerSpec, GrammarSource, LanguageGrammar, LanguagePlugin};
 use rayon::prelude::*;
 use tree_sitter::StreamingIterator;
 
@@ -64,6 +64,13 @@ impl FsWorkspaceReader {
 }
 
 impl WorkspaceReaderPort for FsWorkspaceReader {
+    fn read_text_file(&self, path: &Path) -> String {
+        let Ok(bytes) = read_bounded(path, MAX_SNAPSHOT_BYTES) else {
+            return String::new();
+        };
+        String::from_utf8(bytes).unwrap_or_default()
+    }
+
     fn load_snapshot(&self, root: &Path) -> Result<WorkspaceSnapshot, WorkspaceIoError> {
         let path = Self::snapshot_cache_path(root);
         let bytes = read_bounded(&path, MAX_SNAPSHOT_BYTES)
@@ -127,29 +134,18 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
                     .unwrap_or(false);
             if !readable {
                 let missing = std::fs::metadata(&path).is_err();
-                diags.push(Diagnostic {
-                    rule_id: "pipeline/lockfile-integrity".to_string(),
-                    severity: Severity::Error,
-                    domain: None,
-                    file: PathBuf::from(lock),
-                    span: None,
-                    message: if missing {
+                diags.push(lockfile_diag(
+                    if missing {
                         format!("kernel lockfile `{lock}` is missing")
                     } else {
                         format!("kernel lockfile `{lock}` is empty or unreadable")
                     },
-                    agent_fix_hint: "restore the lockfile via `lasagna init` or `lasagna plugin fetch`"
-                        .to_string(),
-                    exit_code: 7,
-                    pipeline_layer: PipelineLayer::L0,
-                    unit: None,
-                    phase: None,
-                    symbol: None,
-                    snippet: None,
-                    actions: Vec::new(),
-                });
+                    "restore the lockfile via `lasagna init` or `lasagna plugin fetch`",
+                ));
             }
         }
+        diags.extend(verify_lockfile_shas(&root.join("lasagna.lock")));
+        diags.extend(verify_plugin_index(&root.join(".lasagna/plugins.idx")));
         Ok(diags)
     }
 
@@ -187,6 +183,104 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
     }
 }
 
+
+fn lockfile_diag(message: String, hint: &str) -> Diagnostic {
+    Diagnostic {
+        rule_id: "pipeline/lockfile-integrity".to_string(),
+        severity: Severity::Error,
+        domain: None,
+        file: PathBuf::from("lasagna.lock"),
+        span: None,
+        message,
+        agent_fix_hint: hint.to_string(),
+        exit_code: 7,
+        pipeline_layer: PipelineLayer::L0,
+        unit: None,
+        phase: None,
+        symbol: None,
+        snippet: None,
+        actions: Vec::new(),
+    }
+}
+
+const SHA256_HEX_LEN: usize = 64;
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == SHA256_HEX_LEN
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c) || ('A'..='F').contains(&c))
+}
+
+fn verify_lockfile_shas(lock_path: &Path) -> Vec<Diagnostic> {
+    let Ok(bytes) = read_bounded(lock_path, MAX_SNAPSHOT_BYTES) else {
+        return Vec::new();
+    };
+    let Ok(doc) = serde_yml::from_slice::<kernel_ir::idl::workspace::LockfileManifest>(&bytes) else {
+        return Vec::new();
+    };
+    let mut diags = Vec::new();
+    for (preset_id, entry) in &doc.presets {
+        if !is_sha256_hex(&entry.sha256) {
+            diags.push(lockfile_diag(
+                format!("locked preset `{preset_id}` carries a malformed sha256 pin"),
+                "re-pin the preset via `lasagna plugin fetch --frozen`",
+            ));
+        }
+    }
+    for (plugin_id, entry) in &doc.plugins {
+        if !is_sha256_hex(&entry.sha256) {
+            diags.push(lockfile_diag(
+                format!("locked plugin `{plugin_id}` carries a malformed sha256 pin"),
+                "re-pin the plugin via `lasagna plugin fetch --frozen`",
+            ));
+        }
+    }
+    diags
+}
+
+fn verify_plugin_index(idx_path: &Path) -> Vec<Diagnostic> {
+    // A missing index is fine (first run); a corrupt one is not.
+    let Ok(bytes) = read_bounded(idx_path, MAX_SNAPSHOT_BYTES) else {
+        return Vec::new();
+    };
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(value) if value.get("schema_version").and_then(|v| v.as_u64()).is_some() => Vec::new(),
+        Ok(_) => vec![Diagnostic {
+            rule_id: "pipeline/lockfile-integrity".to_string(),
+            severity: Severity::Error,
+            domain: None,
+            file: PathBuf::from(".lasagna/plugins.idx"),
+            span: None,
+            message: "plugin index at .lasagna/plugins.idx is missing its schema_version pin"
+                .to_string(),
+            agent_fix_hint: "rebuild the index via `lasagna plugin doctor`".to_string(),
+            exit_code: 7,
+            pipeline_layer: PipelineLayer::L0,
+            unit: None,
+            phase: None,
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        }],
+        Err(err) => vec![Diagnostic {
+            rule_id: "pipeline/lockfile-integrity".to_string(),
+            severity: Severity::Error,
+            domain: None,
+            file: PathBuf::from(".lasagna/plugins.idx"),
+            span: None,
+            message: format!("plugin index at .lasagna/plugins.idx is malformed: {err}"),
+            agent_fix_hint: "rebuild the index via `lasagna plugin doctor`".to_string(),
+            exit_code: 7,
+            pipeline_layer: PipelineLayer::L0,
+            unit: None,
+            phase: None,
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        }],
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct OsDelegateRunner;
@@ -315,26 +409,6 @@ impl DelegateRunnerPort for OsDelegateRunner {
 }
 
 
-fn builtin_language(id: &str) -> Option<tree_sitter::Language> {
-    match id {
-        "rust" => Some(tree_sitter_rust::LANGUAGE.into()),
-        "typescript" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
-        "go" => Some(tree_sitter_go::LANGUAGE.into()),
-        "python" => Some(tree_sitter_python::LANGUAGE.into()),
-        _ => None,
-    }
-}
-
-fn language_of(path: &Path) -> Option<&'static str> {
-    match path.extension().and_then(|e| e.to_str())? {
-        "rs" => Some("rust"),
-        "ts" | "tsx" => Some("typescript"),
-        "go" => Some("go"),
-        "py" => Some("python"),
-        _ => None,
-    }
-}
-
 struct CstEngine {
     parser: tree_sitter::Parser,
     queries: std::collections::BTreeMap<String, tree_sitter::Query>,
@@ -376,154 +450,6 @@ fn hash_u64(text: &str) -> u64 {
         bytes[0], bytes[1], bytes[2], bytes[3],
         bytes[4], bytes[5], bytes[6], bytes[7],
     ])
-}
-
-fn split_first_token(text: &str) -> (&str, &str) {
-    match text.find(char::is_whitespace) {
-        Some(idx) => (&text[..idx], &text[idx..]),
-        None => (text, ""),
-    }
-}
-
-fn symbol_kind_of_decl(decl: &str) -> kernel_ir::idl::module_ir::SymbolKind {
-    use kernel_ir::idl::module_ir::SymbolKind;
-    let mut rest = decl.trim_start();
-    loop {
-        let (token, tail) = split_first_token(rest);
-        if token.is_empty() {
-            return SymbolKind::Type;
-        }
-        let bare = token.trim_end_matches(|c: char| c == '(' || c == ')');
-        let visibility = bare == "pub" || bare.starts_with("pub(");
-        let qualifier = matches!(
-            bare,
-            "async" | "unsafe" | "extern" | "export" | "default" | "declare"
-                | "abstract" | "final" | "override" | "public" | "private" | "protected"
-                | "inline" | "local" | "defer"
-        );
-        let const_fn = bare == "const" && tail.trim_start().starts_with("fn");
-        if !visibility && !qualifier && !const_fn {
-            return match bare {
-                "fn" | "function" | "def" | "func" => SymbolKind::Function,
-                "struct" | "class" | "enum" | "type" | "union" => SymbolKind::Type,
-                "trait" | "interface" => SymbolKind::Interface,
-                "const" | "let" | "var" | "static" => SymbolKind::Constant,
-                _ => SymbolKind::Type,
-            };
-        }
-        rest = tail.trim_start();
-        while let Some(close) = rest.find(')') {
-            if rest.starts_with('(') {
-                rest = rest[close + 1..].trim_start();
-            } else {
-                break;
-            }
-        }
-        if bare == "extern" {
-            let (next, tail) = split_first_token(rest);
-            if next.starts_with('"') {
-                rest = tail.trim_start();
-            }
-        }
-    }
-}
-
-fn import_specifier_of(statement: &str) -> String {
-    let trimmed = statement.trim();
-    let stripped = trimmed
-        .strip_prefix("pub use ")
-        .or_else(|| trimmed.strip_prefix("use "))
-        .or_else(|| trimmed.strip_prefix("import "))
-        .or_else(|| trimmed.strip_prefix("from "))
-        .unwrap_or(trimmed);
-    stripped.trim().trim_end_matches(';').to_string()
-}
-
-fn imported_symbols_of(specifier: &str) -> Vec<String> {
-    let trimmed = specifier.trim().trim_end_matches(';').trim();
-    let symbols_part = match trimmed.split_once(" from ") {
-        Some((names, _)) => names.trim(),
-        None => trimmed,
-    };
-    let mut symbols: Vec<String> = Vec::new();
-    collect_import_leaves(symbols_part, &mut symbols);
-    symbols.retain(|symbol| !symbol.is_empty());
-    symbols.dedup();
-    symbols
-}
-
-fn collect_import_leaves(item: &str, out: &mut Vec<String>) {
-    let item = item.trim();
-    if let Some(open) = item.find('{') {
-        let prefix = item[..open].trim().trim_end_matches("::");
-        if let Some(close) = matching_brace(item, open) {
-            for inner in split_top_level_commas(&item[open + 1..close]) {
-                if prefix.is_empty() {
-                    collect_import_leaves(&inner, out);
-                } else {
-                    collect_import_leaves(&format!("{prefix}::{inner}"), out);
-                }
-            }
-        }
-        return;
-    }
-    expand_use_leaf(item, out);
-}
-
-fn matching_brace(item: &str, open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (offset, ch) in item[open..].char_indices() {
-        match ch {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + offset);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn split_top_level_commas(body: &str) -> Vec<String> {
-    let mut parts: Vec<String> = Vec::new();
-    let mut depth = 0usize;
-    let mut current = String::new();
-    for ch in body.chars() {
-        match ch {
-            '{' => {
-                depth += 1;
-                current.push(ch);
-            }
-            '}' => {
-                depth = depth.saturating_sub(1);
-                current.push(ch);
-            }
-            ',' if depth == 0 => {
-                parts.push(current.clone());
-                current.clear();
-            }
-            _ => current.push(ch),
-        }
-    }
-    parts.push(current);
-    parts
-}
-
-fn expand_use_leaf(leaf: &str, out: &mut Vec<String>) {
-    let leaf = leaf.trim().trim_end_matches(';').trim();
-    let Some(last) = leaf.rsplit("::").next() else { return };
-    let last = last.trim();
-    if last.is_empty() || last == "self" || last == "*" {
-        return;
-    }
-    if let Some((_, alias)) = last.split_once(" as ") {
-        out.push(alias.trim().to_string());
-    } else {
-        out.push(last.to_string());
-    }
 }
 
 #[derive(Debug, Default)]
@@ -605,6 +531,7 @@ impl CstPoolPort for RayonTreeSitterPool {
         &self,
         snap: &WorkspaceSnapshot,
         grammars: &[LanguageGrammar],
+        langs: &[&dyn LanguagePlugin],
         cache: Option<&dyn ModuleCacheHook>,
         baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
@@ -686,24 +613,31 @@ impl CstPoolPort for RayonTreeSitterPool {
             .map(|idx| {
                 let file = &staged[*idx];
                 let key = keys[*idx].1;
-                let Some(language) = language_of(&file.path) else {
+                let Some(ext) = file.path.extension().and_then(|ext| ext.to_str()) else {
+                    return Ok(stage_module(snap, file));
+                };
+                let Some((lang_id, plugin)) = langs
+                    .iter()
+                    .find(|plugin| plugin.file_extensions().contains(&ext))
+                    .map(|plugin| (plugin.language_id(), *plugin))
+                else {
                     return Ok(stage_module(snap, file));
                 };
                 let Some(grammar) = grammars
                     .iter()
-                    .find(|g| g.language_id == language && matches!(g.grammar_source, GrammarSource::BuiltIn))
-                    .filter(|_g| builtin_language(language).is_some())
+                    .find(|g| g.language_id == lang_id && matches!(g.grammar_source, GrammarSource::BuiltIn))
+                    .filter(|_g| plugin.builtin_grammar().is_some())
                 else {
                     return Ok(stage_module(snap, file));
                 };
-                let mut module = parse_file(snap, file, language, &grammar.queries_scm)?;
+                let mut module = parse_file(snap, file, plugin, &grammar.queries_scm)?;
                 module.cache_key = key;
                 Ok(module)
             })
             .collect();
 
         let mut out_modules: Vec<ParsedModule> = Vec::with_capacity(total);
-        let mut fresh: Vec<ParsedModule> = Vec::with_capacity(miss_indexes.len());
+        let mut fresh: Vec<(ModuleCacheKey, ParsedModule)> = Vec::with_capacity(miss_indexes.len());
         {
             let mut parsed_iter = parsed.into_iter();
             for (idx, entry) in cached.into_iter().enumerate() {
@@ -711,7 +645,7 @@ impl CstPoolPort for RayonTreeSitterPool {
                     Some(hit) => out_modules.push(hit),
                     None => match parsed_iter.next() {
                         Some(Ok(module)) => {
-                            fresh.push(module.clone());
+                            fresh.push((ModuleCacheKey(keys[idx].1), module.clone()));
                             out_modules.push(module);
                         }
                         Some(Err(err)) => return Err(err),
@@ -733,7 +667,7 @@ impl CstPoolPort for RayonTreeSitterPool {
 fn parse_file(
     snap: &WorkspaceSnapshot,
     file: &StagedFile,
-    language: &str,
+    plugin: &dyn LanguagePlugin,
     sections: &std::collections::BTreeMap<String, String>,
 ) -> Result<ParsedModule, WorkspaceIoError> {
     use kernel_ir::idl::module_ir::{
@@ -744,8 +678,10 @@ fn parse_file(
     let Ok(source) = String::from_utf8(file.bytes.clone()) else {
         return Ok(stage_module(snap, file));
     };
-    let lang = builtin_language(language)
-        .ok_or_else(|| WorkspaceIoError::CstFault(format!("grammar `{language}` is not linked")))?;
+    let lang = plugin
+        .builtin_grammar()
+        .ok_or_else(|| WorkspaceIoError::CstFault(format!("grammar `{}` is not linked", plugin.language_id())))?;
+    let language = plugin.language_id();
 
     let mut module = stage_module(snap, file);
     let parse_out: Result<(), WorkspaceIoError> = ENGINES.with(|engines| {
@@ -829,19 +765,16 @@ fn parse_file(
                         if body_span.is_some() {
                             module.has_impl_bodies = true;
                         }
+                        let decl_text = metadata.get("decl").map(String::as_str).unwrap_or(text.trim());
                         module.exports.push(ExportedSymbol {
                             name: text.trim().to_string(),
-                            kind: symbol_kind_of_decl(
-                                metadata.get("decl").map(String::as_str).unwrap_or(text.trim()),
-                            ),
+                            kind: plugin.symbol_kind_of_decl(decl_text),
                             signature_span: ByteSpan {
                                 start: range.start,
                                 end: range.end,
                             },
                             body_span,
-                            normalized_sig_hash: hash_u64(
-                                metadata.get("decl").map(String::as_str).unwrap_or(text.trim()),
-                            ),
+                            normalized_sig_hash: hash_u64(decl_text),
                             transitive_type_hash: hash_u64(&format!(
                                 "type:{}",
                                 metadata.get("type").map(String::as_str).unwrap_or("")
@@ -849,9 +782,9 @@ fn parse_file(
                         });
                     }
                     "imports" => {
-                        let specifier = import_specifier_of(text);
+                        let specifier = plugin.import_specifier_of(text);
                         module.raw_imports.push(RawImport {
-                            imported_symbols: imported_symbols_of(&specifier),
+                            imported_symbols: plugin.imported_symbols_of(&specifier),
                             span: line_col_span(node),
                             specifier,
                         });
@@ -874,10 +807,11 @@ fn parse_file(
 pub struct FsWorkspaceWriter;
 
 impl FsWorkspaceWriter {
-    fn repo_map_path(root: &Path, _main_worktree: bool) -> PathBuf {
-        match kernel_ir::current_branch(root).as_deref() {
-            Some("main") | Some("master") | Some("development") => root.join(REPO_MAP_REL),
-            _ => root.join(REPO_MAP_CACHE_REL),
+    fn repo_map_path(_root: &Path, main_worktree: bool) -> PathBuf {
+        if main_worktree {
+            PathBuf::from(REPO_MAP_REL)
+        } else {
+            PathBuf::from(REPO_MAP_CACHE_REL)
         }
     }
 }

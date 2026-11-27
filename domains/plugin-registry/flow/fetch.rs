@@ -45,7 +45,7 @@ fn verify_uri_digest(
             return Err(RegistryError::DigestMismatch { plugin_id: "https".into() });
         }
     }
-    let mut verify = |id: &str, source: &str, sha256: &str| -> Result<(), RegistryError> {
+    let verify = |id: &str, source: &str, sha256: &str| -> Result<(), RegistryError> {
         let Ok(parsed) = parse_immutable_uri(source) else { return Ok(()) };
         if &parsed == uri
             && !matches!(parsed, SourceUri::Local { .. })
@@ -67,20 +67,20 @@ fn verify_uri_digest(
 pub fn fetch_locked_batch(
     lockfile_path: &Path,
     download_dir: &Path,
-    offline_runtime: bool,
     uris: &[SourceUri],
     ports: &RegistryPorts<'_>,
 ) -> Result<LockfileManifest, RegistryError> {
-    if offline_runtime {
-        return Err(RegistryError::OfflineNetworkForbidden);
-    }
+    // Arch §7.3: `plugin fetch` (and `preset add|update`) are the ONLY commands
+    // with a network window; `plugins.remote.enforce_offline_runtime` governs
+    // runtime verification commands, not the fetch itself. Verification of the
+    // fetched bytes stays offline (digests checked against the lockfile pins).
     let fetcher = ports.fetcher.ok_or(RegistryError::OfflineNetworkForbidden)?;
     let remote_uris: Vec<SourceUri> = uris.iter().filter(|u| !matches!(u, SourceUri::Local { .. })).cloned().collect();
     for uri in uris {
         validate_source_uri(uri)?;
     }
     let manifest = ports.store.read_lockfile(lockfile_path)?;
-    let digests = fetcher.fetch_batch(&remote_uris, download_dir, offline_runtime)?;
+    let digests = fetcher.fetch_batch(&remote_uris, download_dir, false)?;
     for (uri, digest) in remote_uris.iter().zip(digests.iter()) {
         verify_uri_digest(uri, digest, &manifest)?;
     }

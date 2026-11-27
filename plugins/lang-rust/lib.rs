@@ -16,7 +16,17 @@ use plugin_abi::idl::hooks::{
 
 pub struct LangRustPlugin;
 
+
+/// Canonical language identity exposed through the plugin ABI.
+const LANG_ID_RUST: &str = "rust";
+/// File extensions owned by this language plugin.
+const FILE_EXTS_RUST: [&str; 1] = ["rs"];
 impl LanguagePlugin for LangRustPlugin {
+    fn language_id(&self) -> &'static str { LANG_ID_RUST }
+    fn file_extensions(&self) -> &'static [&'static str] { &FILE_EXTS_RUST }
+    fn builtin_grammar(&self) -> Option<tree_sitter::Language> {
+        Some(tree_sitter_rust::LANGUAGE.into())
+    }
     fn grammar(&self) -> LanguageGrammar { flow::grammar() }
     fn resolve_imports(&self, root: &Path, modules: &[ParsedModule]) -> Vec<ImportEdge> {
         flow::resolve_imports(root, modules, &adapters::fs_cargo::FsCargoAdapter)

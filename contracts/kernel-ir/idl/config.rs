@@ -51,7 +51,7 @@ pub struct UnitRootRule {
     #[serde(default)]
     pub kind: Option<UnitKind>,
     #[serde(default)]
-    pub from_manifest: Option<bool>,
+    pub from_manifest: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

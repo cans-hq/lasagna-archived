@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use serde_json::Value;
 use super::resolver::{PackageEntry, with_ts_extension};
 
 #[derive(Debug, Clone, Default)]

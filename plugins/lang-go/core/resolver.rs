@@ -1,7 +1,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use super::gomod_parse::{import_paths_of, module_name_of, parse_gomod, parse_gowork, require_entries, GoModInfo, GoRequire, GoWorkInfo};
+use super::gomod_parse::{import_paths_of, parse_gomod, parse_gowork, GoModInfo};
 
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};

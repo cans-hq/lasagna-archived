@@ -86,6 +86,12 @@
 ; @lasagna-query primitives
 (property_signature name: (property_identifier) @field type: (type_annotation (predefined_type) @type)) @primitives
 (public_field_definition name: (property_identifier) @field type: (type_annotation (predefined_type) @type)) @primitives
+; untyped escape hatches: bare `any` annotations, `as any` casts, and
+; transparent `type X = any` aliases.
+(type_annotation (predefined_type) @type) @primitives
+(as_expression (predefined_type) @type) @primitives
+(type_alias_declaration value: (predefined_type) @type) @primitives
+(type_alias_declaration) @primitives
 
 ; @lasagna-query slop
 (return_statement value: [(true) (false) (number) (string) (template_string)]) @slop

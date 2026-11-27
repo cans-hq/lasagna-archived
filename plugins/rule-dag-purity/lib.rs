@@ -77,7 +77,9 @@ impl ContractDiffHook for RuleDagPurityPlugin {
 }
 
 impl RulePlugin for RuleDagPurityPlugin {
-    fn target_layer(&self) -> PipelineLayer { PipelineLayer::L2 }
+    // AST purity rules are capture-dependent: they must execute post-CST (L3)
+    // against parsed modules, never on the unparsed light pass (WO-1.1.2).
+    fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
     fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> { flow::evaluate_purity(batch, cfg) }
 }
 

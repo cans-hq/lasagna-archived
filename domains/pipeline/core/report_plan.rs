@@ -100,14 +100,38 @@ pub(crate) fn normalized_ast_hash(module: &kernel_ir::idl::module_ir::ParsedModu
         hasher.update(export.name.as_bytes());
         hasher.update(&export.normalized_sig_hash.to_le_bytes());
         hasher.update(&export.transitive_type_hash.to_le_bytes());
+        // Fold the body digest in so net-new body slop cannot hide behind an
+        // unchanged export/import surface.
+        if let Some(body) = export.body_span {
+            hasher.update(&[0x01]);
+            hasher.update(&body.start.to_le_bytes());
+            hasher.update(&body.end.to_le_bytes());
+        } else {
+            hasher.update(&[0x00]);
+        }
     }
     for import in &module.raw_imports {
         hasher.update(import.specifier.as_bytes());
+        for symbol in &import.imported_symbols {
+            hasher.update(symbol.as_bytes());
+        }
     }
     for pragma in &module.pragmas {
         hasher.update(pragma.rule_id.as_bytes());
         hasher.update(pragma.until.0.as_bytes());
     }
+    // Capture digests (query id + symbol + payload + metadata) keep the hash
+    // sensitive to AST-level content even when export/import spans repeat.
+    for (query_id, hits) in &module.captures {
+        hasher.update(query_id.as_bytes());
+        for hit in hits {
+            hasher.update(&hit.span.start_line.to_le_bytes());
+            hasher.update(&hit.span.start_col.to_le_bytes());
+            hasher.update(hit.symbol.as_deref().unwrap_or("").as_bytes());
+            hasher.update(hit.payload.as_deref().unwrap_or("").as_bytes());
+        }
+    }
+    hasher.update(&[u8::from(module.has_impl_bodies)]);
     blake3_hex(hasher.finalize().as_bytes())
 }
 const ZERO_BASELINED_DEBT_RULE_ID: &str = "rule-topology/zero-baselined-debt";
@@ -219,7 +243,16 @@ pub fn apply_baseline_ratchet(
         .iter()
         .filter_map(|entry| {
             let (owner, unit) = unit_of_path(snap, &entry.file)?;
-            let frozen_unit = phase_rank(&unit.manifest.phase).unwrap_or(0) >= 3;
+            // A unit is baseline-frozen only when its own effective PhaseSpec
+            // activates the freeze-baseline rule (Arch §3.1 P3 gate), not
+            // merely because its phase rank reached 3.
+            let frozen_unit = effective_phase_spec(snap, &unit.manifest.phase)
+                .map(|spec| {
+                    spec.rules
+                        .iter()
+                        .any(|rule| rule.rule_id.0 == "rule-topology/freeze-baseline")
+                })
+                .unwrap_or(false);
             frozen_unit.then(|| owner.0.clone())
         })
         .collect();
@@ -497,13 +530,10 @@ pub fn build_check_report(
     }
 }
 fn footer_token_estimate(footer: &kernel_ir::idl::telemetry::CheckStateFooter) -> u32 {
-    static BPE: std::sync::OnceLock<Option<tiktoken_rs::CoreBPE>> = std::sync::OnceLock::new();
+    // Tokenization lives in ctx-bpe (lang-profile aware); the footer only
+    // needs a deterministic size gate, so estimate from UTF-8 byte length.
     let body = serde_json::to_string(footer).unwrap_or_default();
-    let encoder = BPE.get_or_init(|| tiktoken_rs::cl100k_base().ok());
-    match encoder {
-        Some(bpe) => bpe.encode_with_special_tokens(&body).len() as u32,
-        None => (body.len() as u64 / 4).min(u64::from(u32::MAX)) as u32,
-    }
+    ((body.len() as u64 / 4).min(u64::from(u32::MAX))) as u32
 }
 fn diag_owner_id(snap: &WorkspaceSnapshot, diag: &Diagnostic) -> Option<String> {
     if let Some(unit) = diag.unit.as_deref() {

@@ -16,17 +16,15 @@ use serde_json::Value;
 
 pub struct LifecycleSddPlugin;
 
-impl LifecycleSddPlugin {
-    pub fn evaluate_target_phase_entry(
+impl LifecyclePlugin for LifecycleSddPlugin {
+    fn evaluate_target_phase_entry(
         &self,
         input: &LifecycleEvalInput<'_>,
         target: &PhaseId,
     ) -> Vec<Diagnostic> {
         flow::evaluate_target_entry(input, target)
     }
-}
 
-impl LifecyclePlugin for LifecycleSddPlugin {
     fn describe(&self, cfg: &Value) -> Result<LifecycleSchema, PluginErr> {
         flow::describe_schema(cfg)
     }

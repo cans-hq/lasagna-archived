@@ -1,12 +1,15 @@
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: purity rule suite; split detector families at P4, until: P4, approved_by: p3-boot-slice)
 use kernel_ir::idl::module_ir::ParsedModule;
-use kernel_ir::idl::telemetry::Diagnostic;
+use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use serde_json::Value;
 
-use super::context::{emit_with_code, find_def, hit_text, qid_hits, snippet_of, target_applies, RuleCtx};
+use super::context::{
+    emit_with_code, find_def, glob_match, hit_text, qid_hits, snippet_of, target_applies,
+    PLUGIN_LAYER, RuleCtx,
+};
 
-const STUB_MARKERS: [&str; 3] = ["todo!(", "unimplemented!(", "NotImplemented"];
+const STUB_MARKERS: [&str; 4] = ["todo!(", "unimplemented!(", "NotImplemented", "panic("];
 const BANNED_PURE_CALLS: [&str; 7] = [
     "std::fs", "std::net", "std::time", "std::env", "std::process", "std::thread", "static mut",
 ];
@@ -29,6 +32,12 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
         }
     }
 
+    // PhaseSpec.lexical_bans: banned tokens must not appear anywhere in the
+    // mapped file (capture payload, import specifier, symbol, pragma text).
+    if let Some(owner) = unit.as_ref() {
+        diags.extend(lexical_ban_violations(owner, module));
+    }
+
     for def in super::context::rule_defs() {
         if !def.per_module {
             continue;
@@ -45,7 +54,7 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
             | "rule-dag-purity/zero-stubs"
             | "rule-dag-purity/stub-only-impl"
             | "rule-dag-purity/max-stubs-per-file" => {
-                diags.extend(stub_rules(&ctx, module, def, unit.as_ref(), phase.as_deref(), layer));
+                diags.extend(stub_rules(&ctx, &active, module, def, unit.as_ref(), phase.as_deref(), layer));
             }
             "rule-dag-purity/no-silent-slop" => {
                 diags.extend(silent_slop(&ctx, module, def, unit.as_ref(), phase.as_deref()));
@@ -118,7 +127,7 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
                 diags.extend(contract_branching(module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-untyped-escape-hatches" => {
-                diags.extend(untyped_escape_hatches(module, def, unit.as_ref(), phase.as_deref()));
+                diags.extend(untyped_escape_hatches(&ctx, &active, module, def, unit.as_ref(), phase.as_deref()));
             }
             "rule-dag-purity/no-pre-ship-compat-shims" => {
                 diags.extend(compat_shims(module, def, unit.as_ref(), phase.as_deref()));
@@ -142,7 +151,7 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
         }
     }
     for d in &mut diags {
-        d.pipeline_layer = kernel_ir::idl::telemetry::PipelineLayer::L2;
+        d.pipeline_layer = kernel_ir::idl::telemetry::PipelineLayer::L3;
     }
     let mut seen = std::collections::BTreeSet::new();
     diags.retain(|d| {
@@ -158,6 +167,7 @@ pub fn evaluate_core_purity(module: &ParsedModule, cfg: &Value) -> Vec<Diagnosti
 
 fn stub_rules(
     ctx: &RuleCtx<'_>,
+    active: &super::context::ActiveRule,
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
     unit: Option<&super::context::UnitInfo>,
@@ -167,7 +177,11 @@ fn stub_rules(
     let stub_hits = qid_hits(m, &["stubs"]);
     let stub_count = stub_hits.len() as u32;
     let mut diags = Vec::new();
-    let is_stubbed_layer = matches!(layer, Some("core") | Some("adapters") | Some("routes") | Some("workers") | Some("wiring"));
+    // Layer membership follows the rule's configured `active.target` globs
+    // (e.g. "core/**|adapters/**|routes/**") instead of a hardcoded set.
+    let is_stubbed_layer = layer
+        .map(|l| active_target_covers(&active.target, l))
+        .unwrap_or(false);
     match def.kebab.as_str() {
         "rule-dag-purity/stubs-with-sentinels" => {
             for h in stub_hits {
@@ -279,6 +293,17 @@ fn stub_rules(
     diags
 }
 
+/// Does the rule's configured `active.target` glob list cover `layer`?
+fn active_target_covers(target: &str, layer: &str) -> bool {
+    target.split('|').any(|pattern| {
+        let pattern = pattern.trim();
+        pattern == layer
+            || pattern == format!("{layer}/**")
+            || pattern == format!("{layer}/*")
+            || pattern == "**"
+    })
+}
+
 fn stub_active(ctx: &RuleCtx<'_>, unit: Option<&super::context::UnitInfo>) -> super::context::ActiveRule {
     let fallback_target = "core/**|adapters/**|routes/**|workers/**|wiring/**".to_string();
     find_def("rule-dag-purity/max-stubs-per-file")
@@ -308,6 +333,21 @@ fn silent_slop(
         // Tail-literal slop (implicit return of a literal) carries @tail_lit
         // metadata from rust.scm: `pub fn charge() -> bool { true }`.
         if h.metadata.contains_key("tail_lit") {
+            // A tail literal behind branches/loops/returns is a fallback arm
+            // of real logic, not whole-body slop. The body metadata (not the
+            // first-line payload) carries the whole-body text.
+            let body_text = h
+                .metadata
+                .get("slop_body")
+                .or_else(|| h.metadata.get("body"))
+                .map(String::as_str)
+                .unwrap_or(trimmed);
+            let has_control_flow = ["if ", "if(", "match ", "while ", "loop ", "return ", "else"]
+                .iter()
+                .any(|kw| body_text.contains(kw));
+            if has_control_flow {
+                continue;
+            }
             diags.push(emit_with_code(
                 def,
                 "SILENT_SLOP_DETECTED".into(),
@@ -892,6 +932,8 @@ fn contract_branching(
 }
 
 fn untyped_escape_hatches(
+    ctx: &RuleCtx<'_>,
+    active: &super::context::ActiveRule,
     m: &ParsedModule,
     def: &'static super::context::RuleDef,
     unit: Option<&super::context::UnitInfo>,
@@ -903,23 +945,146 @@ fn untyped_escape_hatches(
     if !is_contract {
         return diags;
     }
+    // params.banned / params.allow drive the detector (Arch §4.9): defaults
+    // cover the classic Rust dyn Any plus TS `any`/`as any`, Python `Any`,
+    // and Go `any`/`interface{}` escapes.
+    let mut banned: Vec<String> = ["dyn Any", "Box<dyn Any>", "any", "as any", "Any", "interface{}"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    if let Some(list) = active.params.get("banned").and_then(Value::as_array) {
+        let configured: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if !configured.is_empty() {
+            banned = configured;
+        }
+    }
+    let allowed: Vec<String> = active
+        .params
+        .get("allow")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["serde_json::Value".to_string()]);
+    let _ = ctx;
     for h in qid_hits(m, &["primitives", "exports"]) {
         let text = hit_text(h);
-        if text.contains("dyn Any") || text.contains("Box<dyn Any>") {
-            diags.push(emit_with_code(
-                def,
-                "UNTYPED_ESCAPE_HATCH".into(),
-                format!("untyped escape hatch `{}` in contract", snippet_of(text)),
-                "use a typed enum or serde_json::Value (explicitly allowed)",
-                kernel_ir::idl::telemetry::Severity::Error,
-                &m.path,
-                Some(h.span),
-                m.domain.as_ref(),
-                unit.map(|u| u.id.as_str()),
-                phase,
-                h.symbol.clone(),
-                Some(snippet_of(text)),
-            ));
+        let hit = banned
+            .iter()
+            .find(|token| token_matches_token(&text, token))
+            .cloned();
+        let Some(token) = hit else { continue };
+        if allowed
+            .iter()
+            .any(|allow| token_matches_token(&text, allow))
+        {
+            continue;
+        }
+        diags.push(emit_with_code(
+            def,
+            "UNTYPED_ESCAPE_HATCH".into(),
+            format!("untyped escape hatch `{token}` in contract"),
+            "use a typed enum or an explicitly allowed carrier",
+            kernel_ir::idl::telemetry::Severity::Error,
+            &m.path,
+            Some(h.span),
+            m.domain.as_ref(),
+            unit.map(|u| u.id.as_str()),
+            phase,
+            h.symbol.clone(),
+            Some(snippet_of(text)),
+        ));
+    }
+    diags
+}
+
+/// Match a banned token inside capture text with word-ish boundaries so
+/// `any` does not match `company` but `interface{}` matches verbatim.
+fn token_matches_token(text: &str, token: &str) -> bool {
+    if token.contains(|c: char| !c.is_alphanumeric() && c != '_') {
+        return text.contains(token);
+    }
+    let lower = text.to_lowercase();
+    let token_lower = token.to_lowercase();
+    lower
+        .match_indices(&token_lower)
+        .any(|(idx, _)| {
+            let before = lower[..idx].chars().next_back();
+            let after = lower[idx + token_lower.len()..].chars().next();
+            let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            boundary(before) && boundary(after)
+        })
+}
+
+/// PhaseSpec.lexical_bans: `(target glob, banned tokens)` pairs carried on the
+/// unit entry; a banned token found in any lexical surface of the module is a
+/// hard failure.
+fn lexical_ban_violations(
+    owner: &super::context::UnitInfo,
+    m: &ParsedModule,
+) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    if owner.lexical_bans.is_empty() {
+        return diags;
+    }
+    let rel = m.path.to_string_lossy().replace('\\', "/");
+    let rel = rel.trim_start_matches("./");
+    for (target, banned) in &owner.lexical_bans {
+        if !glob_match(target, rel) {
+            continue;
+        }
+        let mut surfaces: Vec<String> = Vec::new();
+        for import in &m.raw_imports {
+            surfaces.push(import.specifier.clone());
+            for symbol in &import.imported_symbols {
+                surfaces.push(symbol.clone());
+            }
+        }
+        for export in &m.exports {
+            surfaces.push(export.name.clone());
+        }
+        for pragma in &m.pragmas {
+            surfaces.push(pragma.reason.clone());
+        }
+        for hits in m.captures.values() {
+            for hit in hits {
+                surfaces.extend(hit.symbol.iter().cloned());
+                surfaces.extend(hit.payload.iter().cloned());
+            }
+        }
+        for token in banned {
+            let hit = surfaces
+                .iter()
+                .find(|surface| token_matches_token(surface, token))
+                .cloned();
+            if let Some(surface) = hit {
+                diags.push(Diagnostic {
+                    rule_id: "rule-dag-purity/lexical-ban-violated".to_string(),
+                    severity: Severity::Error,
+                    domain: m.domain.clone(),
+                    file: m.path.clone(),
+                    span: None,
+                    message: format!(
+                        "LEXICAL_BAN_VIOLATED (`{token}` banned in {} by {})",
+                        target, owner.id
+                    ),
+                    agent_fix_hint: "remove the banned token or amend the PhaseSpec lexical_bans with a signed approval".to_string(),
+                    exit_code: 4,
+                    pipeline_layer: PLUGIN_LAYER,
+                    unit: Some(owner.id.clone()),
+                    phase: owner.phase.clone().map(kernel_ir::idl::lifecycle::PhaseId),
+                    symbol: None,
+                    snippet: Some(snippet_of(&surface)),
+                    actions: Vec::new(),
+                });
+            }
         }
     }
     diags
@@ -998,6 +1163,14 @@ fn proxy_hop(
         if !forwards_parameters_verbatim(params, args) {
             continue;
         }
+        // Only method-call hops on a forwarded receiver (`port.ping()`)
+        // are proxy slop; `core::evaluate(input)` path delegation is the
+        // sanctioned lib->flow->core binding mandated by the layer law.
+        let call = h.metadata.get("call").map(String::as_str).unwrap_or("");
+        let hop_head = call.split('(').next().unwrap_or("");
+        if !hop_head.contains('.') {
+            continue;
+        }
         diags.push(emit_with_code(
             def,
             "PROXY_HOP_SLOP".into(),
@@ -1025,6 +1198,8 @@ fn forwarded_names(list: &str) -> Vec<String> {
                 .unwrap_or("")
                 .trim()
                 .trim_start_matches("mut ")
+                .trim()
+                .trim_matches(|c| c == '(' || c == ')')
                 .trim()
                 .to_string()
         })
@@ -1654,8 +1829,14 @@ fn transparent_alias(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["exports"]) {
         let Some(decl) = h.metadata.get("decl") else { continue };
-        let trimmed = decl.trim();
-        if !trimmed.starts_with("type ") && !trimmed.starts_with("pub type ") {
+        // Normalize TS `export type` / Rust `pub type` down to `type ...`.
+        let mut trimmed = decl.trim();
+        for prefix in ["export ", "pub "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                trimmed = rest.trim_start();
+            }
+        }
+        if !trimmed.starts_with("type ") {
             continue;
         }
         let Some((_, rhs)) = trimmed.split_once('=') else { continue };
@@ -1663,7 +1844,7 @@ fn transparent_alias(
         if TRANSPARENT_ALIAS_RHS.iter().any(|p| rhs.eq_ignore_ascii_case(p)) {
             let name = trimmed
                 .split_whitespace()
-                .nth(if trimmed.starts_with("pub ") { 2 } else { 1 })
+                .nth(1)
                 .unwrap_or("?");
             diags.push(emit_with_code(
                 def,

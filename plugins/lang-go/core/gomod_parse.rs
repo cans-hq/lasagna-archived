@@ -1,4 +1,3 @@
-use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub(crate) struct GoRequire {

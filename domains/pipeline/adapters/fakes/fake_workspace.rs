@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
-use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, PluginErr, ScopeVerifyHook};
+use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, LanguagePlugin, PluginErr, ScopeVerifyHook};
 use crate::ports::workspace_io::{
     CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
 };
@@ -19,6 +19,9 @@ impl FakeWorkspaceReader {
     }
 }
 impl WorkspaceReaderPort for FakeWorkspaceReader {
+    fn read_text_file(&self, path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
     fn load_snapshot(&self, _root: &Path) -> Result<WorkspaceSnapshot, WorkspaceIoError> {
         Ok(self.snapshot.clone())
     }
@@ -67,6 +70,7 @@ impl CstPoolPort for FakeCstPool {
         &self,
         _snap: &WorkspaceSnapshot,
         _grammars: &[LanguageGrammar],
+        _langs: &[&dyn LanguagePlugin],
         _cache: Option<&dyn ModuleCacheHook>,
         _baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {

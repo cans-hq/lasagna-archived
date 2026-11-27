@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::Write;
+use std::process::Command;
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::workspace::{LockfileManifest, PluginIndex, SourceUri};
 use crate::core::abi_verifier::{hex_encode, sha256_digest, verify_digest_hex};
@@ -161,5 +162,104 @@ impl RemoteFetchPort for OfflineBlockedFetcher {
         _offline_enforced: bool,
     ) -> Result<Vec<[u8; 32]>, RegistryFault> {
         Err(RegistryFault::OfflineNetworkForbidden)
+    }
+}
+
+/// Real network fetcher for the `plugin fetch` / `preset fetch` network
+/// window (Arch §7.3): bounded `curl` downloads pinned to immutable HTTPS
+/// URIs, content-addressed by SHA-256. Verification commands keep the
+/// `OfflineBlockedFetcher` so the runtime stays offline.
+#[derive(Debug, Clone)]
+pub struct HttpsFetcher {
+    pub timeout_secs: u64,
+}
+impl HttpsFetcher {
+    pub fn new(timeout_secs: u64) -> Self {
+        Self { timeout_secs }
+    }
+    fn artifact_path(&self, download_dir: &Path, uri: &SourceUri) -> Result<PathBuf, RegistryFault> {
+        let name = match uri {
+            SourceUri::GitHub { org, repo, commit_sha, .. } => {
+                format!("{org}-{repo}-{}", hex_encode(commit_sha))
+            }
+            SourceUri::GitHttps { url, commit_sha, .. } => {
+                let host = url
+                    .split("//")
+                    .nth(1)
+                    .unwrap_or(url)
+                    .split('/')
+                    .next()
+                    .unwrap_or("git");
+                format!("{host}-{}", hex_encode(commit_sha))
+            }
+            SourceUri::Https { url, sha256 } => {
+                let stem = url.rsplit('/').next().unwrap_or("artifact");
+                format!("{stem}-{}", hex_encode(sha256))
+            }
+            SourceUri::Local { .. } => {
+                return Err(RegistryFault::IoFault(
+                    "local sources never travel through the remote fetcher".into(),
+                ))
+            }
+        };
+        Ok(download_dir.join(name))
+    }
+    fn url_of(uri: &SourceUri) -> String {
+        match uri {
+            SourceUri::GitHub { org, repo, commit_sha, .. } => {
+                format!("https://codeload.github.com/{org}/{repo}/tar.gz/{}", hex_encode(commit_sha))
+            }
+            SourceUri::GitHttps { url, .. } => url.clone(),
+            SourceUri::Https { url, .. } => url.clone(),
+            SourceUri::Local { path } => path.display().to_string(),
+        }
+    }
+}
+impl RemoteFetchPort for HttpsFetcher {
+    fn fetch_batch(
+        &self,
+        uris: &[SourceUri],
+        download_dir: &Path,
+        offline_enforced: bool,
+    ) -> Result<Vec<[u8; 32]>, RegistryFault> {
+        if offline_enforced {
+            return Err(RegistryFault::OfflineNetworkForbidden);
+        }
+        let curl = which::which("curl").map_err(|_| {
+            RegistryFault::IoFault("curl not found on PATH; plugin fetch unavailable".into())
+        })?;
+        std::fs::create_dir_all(download_dir)
+            .map_err(|err| RegistryFault::IoFault(format!("mkdir {}: {err}", download_dir.display())))?;
+        let mut digests = Vec::with_capacity(uris.len());
+        for uri in uris {
+            let target = self.artifact_path(download_dir, uri)?;
+            let url = Self::url_of(uri);
+            let output = Command::new(&curl)
+                .arg("-fsSL")
+                .arg("--max-time")
+                .arg(self.timeout_secs.to_string())
+                .arg("-o")
+                .arg(&target)
+                .arg(&url)
+                .output()
+                .map_err(|err| RegistryFault::IoFault(format!("curl spawn: {err}")))?;
+            if !output.status.success() {
+                return Err(RegistryFault::IoFault(format!(
+                    "curl fetch of `{url}` exited {}",
+                    output.status.code().unwrap_or(-1)
+                )));
+            }
+            let bytes = read_artifact(&target)?;
+            match bytes {
+                ArtifactRead::Bytes(bytes) => digests.push(sha256_digest(&bytes)),
+                ArtifactRead::Missing => {
+                    return Err(RegistryFault::IoFault(format!(
+                        "fetched artifact {} vanished before hashing",
+                        target.display()
+                    )))
+                }
+            }
+        }
+        Ok(digests)
     }
 }

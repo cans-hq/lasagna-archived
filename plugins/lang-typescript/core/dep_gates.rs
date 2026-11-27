@@ -3,7 +3,7 @@ use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::UnitState;
 use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
-use super::delegate::{module_in_unit, semantic_diag, semantic_diag_exit, phase_rank, is_ts};
+use super::delegate::{module_in_unit, semantic_diag_exit};
 use super::resolver::module_path_of;
 
 fn imports_package(spec: &str, dep: &str) -> bool {

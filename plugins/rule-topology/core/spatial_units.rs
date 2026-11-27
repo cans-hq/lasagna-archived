@@ -1,23 +1,18 @@
 
 use std::collections::BTreeMap;
-use std::path::Path;
-
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::UnitId;
 use serde_json::Value;
 
 use crate::core::whitelist::{
-    codegen_paths, diagnostic, diagnostic_exit, normalize_rel, str_list, topology_of, u32_of,
-    EXIT_TOPOLOGY,
+    diagnostic, diagnostic_exit, normalize_rel, str_list, topology_of, u32_of, EXIT_TOPOLOGY,
 };
 
 pub(crate) const KNOWN_LAYERS: [&str; 15] = [
     "flow", "core", "ports", "adapters", "assets", "tests", "idl", "gen", "routes", "workers",
     "wiring", "components", "hooks", "manifests", "charts",
 ];
-
-const TOKENS_PER_LOC: u64 = 9;
 
 #[derive(Debug, Clone)]
 pub(crate) enum LayoutSpec {
@@ -52,7 +47,7 @@ pub(crate) struct UnitCtx {
     pub(crate) id: UnitId,
     pub(crate) root: String,
     pub(crate) kind: Option<String>,
-    manifest_layout: Option<LayoutSpec>,
+    pub(crate) manifest_layout: Option<LayoutSpec>,
     allowed_layers: Option<Vec<String>>,
     kind_allowed_layers: Option<Vec<String>>,
     kind_layout: Option<LayoutSpec>,
@@ -62,6 +57,9 @@ pub(crate) struct UnitCtx {
     pub(crate) contract_mode: Option<String>,
     pub(crate) layers: BTreeMap<String, Vec<String>>,
     pub(crate) root_files: Vec<String>,
+    /// Phantom-ownership claims (owns_tables / owns_events / owns_routes /
+    /// owns_env) as (field, claim) pairs, for the zero-phantom-ownership rule.
+    pub(crate) phantom_claims: Vec<(String, String)>,
 }
 
 impl UnitCtx {
@@ -91,7 +89,7 @@ impl UnitCtx {
         None
     }
 
-    fn uniform_flat(&self) -> bool {
+    pub(crate) fn uniform_flat(&self) -> bool {
         if let Some(LayoutSpec::Uniform(style)) = &self.manifest_layout {
             return style == "flat";
         }
@@ -103,7 +101,7 @@ impl UnitCtx {
         false
     }
 
-    fn hysteresis_kind(&self) -> bool {
+    pub(crate) fn hysteresis_kind(&self) -> bool {
         !matches!(self.kind.as_deref(), Some("app") | Some("frontend"))
     }
 }
@@ -171,6 +169,22 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let phantom_claims = ["owns_tables", "owns_events", "owns_routes", "owns_env"]
+            .iter()
+            .flat_map(|field| {
+                manifest
+                    .and_then(|m| m.get(*field))
+                    .and_then(Value::as_array)
+                    .map(|claims| {
+                        claims
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(|claim| ((*field).to_string(), claim.to_string()))
+                            .collect::<Vec<(String, String)>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
         let kind_defaults = kind
             .as_deref()
             .and_then(|k| defaults.and_then(|d| d.get(k)));
@@ -201,6 +215,7 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
                 contract_mode,
                 layers,
                 root_files,
+                phantom_claims,
             });
     }
     let mut out = Vec::new();
@@ -210,143 +225,11 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
     out
 }
 
-pub(crate) struct SpatialLimits {
-    pub(crate) dir_min: Option<u32>,
-    pub(crate) dir_max: Option<u32>,
-    pub(crate) min_exempt: Vec<String>,
-    pub(crate) contract_max: Option<u32>,
-    pub(crate) tests_max: Option<u32>,
-    pub(crate) flat_max_loc: Option<u32>,
-    pub(crate) dir_required_loc: Option<u32>,
-    pub(crate) max_loc_per_unit: Option<u32>,
-    pub(crate) banned_filenames: Vec<String>,
-    pub(crate) root_allowlist: Vec<String>,
-    pub(crate) codegen: Option<Vec<String>>,
-    pub(crate) legacy_paths: Vec<String>,
-    pub(crate) barrel_policy: String,
-}
-
-pub(crate) fn spatial_limits(topo: Option<&Value>) -> SpatialLimits {
-    let file_limits = topo.and_then(|t| t.get("file_limits"));
-    let dir_layer = file_limits.and_then(|f| f.get("dir_layer"));
-    SpatialLimits {
-        dir_min: dir_layer.and_then(|d| u32_of(d.get("min"))),
-        dir_max: dir_layer.and_then(|d| u32_of(d.get("max"))),
-        min_exempt: dir_layer
-            .and_then(|d| d.get("min_exempt_layers"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
-        contract_max: file_limits.and_then(|f| u32_of(f.get("contract_max"))),
-        tests_max: file_limits.and_then(|f| u32_of(f.get("tests_max"))),
-        flat_max_loc: topo.and_then(|t| u32_of(t.get("flat_max_loc"))),
-        dir_required_loc: topo.and_then(|t| u32_of(t.get("dir_required_loc"))),
-        max_loc_per_unit: topo.and_then(|t| u32_of(t.get("max_loc_per_unit"))),
-        banned_filenames: topo
-            .and_then(|t| t.get("banned_filenames"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
-        root_allowlist: topo
-            .and_then(|t| t.get("root_allowlist"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
-        codegen: codegen_paths(topo),
-        legacy_paths: topo
-            .and_then(|t| t.get("legacy_paths"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
-        barrel_policy: topo
-            .and_then(|t| t.get("barrel_policy"))
-            .and_then(Value::as_str)
-            .unwrap_or("domain_root_only")
-            .to_string(),
-    }
-}
-
 pub(crate) fn reject_phantom_claims(cfg: &Value) -> bool {
-    cfg.get("namespaces")
+    super::whitelist::section(cfg, "namespaces")
         .and_then(|n| n.get("locks"))
         .and_then(|l| l.get("reject_phantom_claims"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }
 
-pub(crate) fn loc_budget_diagnostics(
-    batch: &[ParsedModule],
-    units: &[UnitCtx],
-    limits: &SpatialLimits,
-) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
-    let mut total_bpe: BTreeMap<String, u64> = BTreeMap::new();
-    for m in batch {
-        let rel = normalize_rel(&m.path);
-        if let Some(unit) = units
-            .iter()
-            .find(|u| rel == u.root.as_str() || rel.starts_with(&format!("{}/", u.root)))
-        {
-            *total_bpe.entry(unit.root.clone()).or_insert(0) += u64::from(m.bpe_tokens);
-        }
-    }
-    for unit in units {
-        let Some(bpe) = total_bpe.get(&unit.root) else { continue };
-        let est_loc = bpe / TOKENS_PER_LOC;
-        if !unit.hysteresis_kind() {
-            continue;
-        }
-        let unit_domain = kernel_ir::idl::workspace::DomainId(unit.id.0.clone());
-        let manifest_path = Path::new(&unit.root).join("manifest.yaml");
-        if let Some(cap) = limits.max_loc_per_unit {
-            if est_loc > u64::from(cap) {
-                diags.push(diagnostic(
-                    "rule-topology/strict-single-file-dir",
-                    "MAX_LOC_PER_UNIT",
-                    format!("unit {} carries ~{} LOC (max {})", unit.id.0, est_loc, cap),
-                    "partition the unit into smaller domains",
-                    &manifest_path,
-                    Some(&unit_domain),
-                ));
-            }
-        }
-        if unit.uniform_flat() {
-            if let Some(required) = limits.dir_required_loc {
-                if est_loc > u64::from(required) {
-                    diags.push(diagnostic(
-                        "rule-topology/strict-single-file-dir",
-                        "REQUIRES_DIR_LAYOUT",
-                        format!("flat unit {} carries ~{} LOC above dir_required_loc ({})", unit.id.0, est_loc, required),
-                        "migrate the unit to dir layout",
-                        &manifest_path,
-                        Some(&unit_domain),
-                    ));
-                } else if let Some(flat_min) = limits.flat_max_loc {
-                    if est_loc >= u64::from(flat_min) {
-                        diags.push(diagnostic_exit(
-                            "rule-topology/strict-single-file-dir",
-                            "RECOMMEND_DIR_LAYOUT",
-                            kernel_ir::idl::telemetry::Severity::Warning,
-                            EXIT_TOPOLOGY,
-                            format!("flat unit {} carries ~{} LOC; consider dir layout", unit.id.0, est_loc),
-                            "migrate the unit to dir layout before it exceeds dir_required_loc",
-                            &manifest_path,
-                            Some(&unit_domain),
-                            Some(unit.id.0.clone()),
-                        ));
-                    }
-                }
-            }
-        } else if unit.manifest_layout.is_none() {
-            if let Some(flat_min) = limits.flat_max_loc {
-                if est_loc < u64::from(flat_min) && !unit.layers.is_empty() {
-                    diags.push(diagnostic(
-                        "rule-topology/strict-single-file-dir",
-                        "FLAT_LAYOUT_REQUIRED",
-                        format!("layout-less unit {} carries ~{} LOC below flat_max_loc ({}) but declares layer directories", unit.id.0, est_loc, flat_min),
-                        "resolve the unit to flat layout or declare an explicit layout",
-                        &manifest_path,
-                        Some(&unit_domain),
-                    ));
-                }
-            }
-        }
-    }
-    diags
-}

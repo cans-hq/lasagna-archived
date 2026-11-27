@@ -9,8 +9,8 @@ layout: { flow: flat, core: dir, ports: flat, adapters: dir, assets: dir, tests:
 phase: P3
 owns: [strict-idl-codegen]
 depends_on:
-  - { contract_id: contracts.kernel-ir, pinned_abi_hash: "c441456f8c208b471e27be5c3f408ac52dfc201cd9dde7df7feccf95ca5dac47" }
-  - { contract_id: contracts.plugin-abi, pinned_abi_hash: "bb40bd7283a50f3183bd589b1a6a703521e75ea6143c209d48d0226983677210" }
+  - { contract_id: contracts.kernel-ir, pinned_abi_hash: "c14a63c83fedfefd99bf91b3fc41824fed64ba4a361d2e590b1bf700ecba8cfa" }
+  - { contract_id: contracts.plugin-abi, pinned_abi_hash: "26cf352034c1515c00db6303e857c80c29486fb9d08da965a44bd8376462c871" }
 quarantined_fakes: {}
 phase_anchors:
   P0: "3450c8da7d4124852db86bd42a0a898811323223"

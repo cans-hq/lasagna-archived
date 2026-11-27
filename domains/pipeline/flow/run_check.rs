@@ -18,9 +18,8 @@ use crate::core::report_plan::{
     build_repo_map_markdown, normalized_ast_hash, prune_resolved_baseline,
 };
 use crate::core::stage_plan::{
-    build_pragma_fault_diagnostics, build_token_budget_diagnostics, compute_affected_units,
-    filter_diagnostics_by_scope, lifecycle_describe_config, scoped_unit_ids,
-    validate_frozen_snapshot,
+    compute_affected_units, filter_diagnostics_by_scope, lifecycle_describe_config,
+    scoped_unit_ids, validate_frozen_snapshot,
 };
 use crate::flow::stage_dispatch::{
     collect_cst_modules, has_errors, layer_status_from, run_l0_integrity, run_l1_static,
@@ -173,12 +172,12 @@ fn persist_pass_artifacts(
     modules: &[ParsedModule],
     all_diags: &[Diagnostic],
     hooks: &HookBundle<'_>,
-    writer: Option<&dyn WorkspaceWriterPort>,
+    ports: &PipelinePorts<'_>,
     git_ref: Option<&str>,
     git_sha: Option<&str>,
 ) -> Result<(), PipelineError> {
     if ratchet_has_errors(all_diags, baseline, snap, &module_hashes_of(modules)) { return Ok(()); }
-    let Some(w) = writer else { return Ok(()); };
+    let Some(w) = ports.writer else { return Ok(()); };
     if opts.prune_baseline {
         w.write_baseline(root, &prune_resolved_baseline(baseline, all_diags))?;
         emit_prune_audit(hooks.telemetry, opts, git_sha.unwrap_or(""));
@@ -193,7 +192,7 @@ fn persist_pass_artifacts(
             let body = sync.render_fence(&RepoMapSummary { units, config: snap.config.clone() });
             let mut updates: Vec<(PathBuf, String)> = Vec::new();
             for path in sync.target_files(root) {
-                let existing = std::fs::read_to_string(&path).unwrap_or_default();
+                let existing = ports.reader.read_text_file(&path);
                 updates.push((path, sync.inject_fence(&existing, &body)));
             }
             w.write_harnesses(&updates)?;
@@ -269,11 +268,7 @@ fn run_l1_l2_stages(
     if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
         return Some(PipelineLayer::L1);
     }
-    let mut l2_diags = run_l2_static(hooks, light, snap);
-    l2_diags.extend(build_pragma_fault_diagnostics(light));
-    if opts.tokens {
-        l2_diags.extend(build_token_budget_diagnostics(snap, light));
-    }
+    let l2_diags = run_l2_static(hooks, light, snap);
     health[2] = layer_status_from(&l2_diags);
     all_diags.extend(l2_diags);
     if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
@@ -410,7 +405,7 @@ pub fn execute_check_full(
         )?;
     }
     if stop_layer.is_none() {
-        persist_pass_artifacts(root, opts, &snap, &baseline, &modules, &all_diags, hooks, ports.writer, git_ref.as_deref(), git_sha.as_deref())?;
+        persist_pass_artifacts(root, opts, &snap, &baseline, &modules, &all_diags, hooks, ports, git_ref.as_deref(), git_sha.as_deref())?;
     }
     let module_hashes = module_hashes_of(&modules);
     let report = finish_report(started, opts, Some(&snap), &scoped_units, Some(&baseline), &module_hashes, &modules, health, all_diags, git_ref, git_sha, cache_hit_pct, stop_layer);

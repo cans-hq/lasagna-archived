@@ -107,6 +107,7 @@ dependencies = [
  "platform-cache",
  "platform-telemetry",
  "plugin-abi",
+ "plugin-cmd-scaffolder",
  "plugin-codegen-idl",
  "plugin-ctx-bpe",
  "plugin-lang-go",
@@ -120,13 +121,32 @@ dependencies = [
  "saphyr-parser",
  "serde_json",
  "serde_yml",
+ "tempfile",
 ]
 
 [[package]]
 name = "app-mcp-server"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "domain-containment",
+ "domain-pipeline",
+ "domain-plugin-registry",
+ "kernel-ir",
+ "platform-cache",
+ "platform-telemetry",
+ "plugin-abi",
+ "plugin-cmd-scaffolder",
+ "plugin-ctx-bpe",
+ "plugin-lang-go",
+ "plugin-lang-python",
+ "plugin-lang-rust",
+ "plugin-lang-typescript",
+ "plugin-lifecycle-sdd",
+ "plugin-rule-dag-purity",
+ "plugin-rule-topology",
  "serde_json",
+ "serde_yml",
 ]
 
 [[package]]
@@ -446,19 +466,16 @@ name = "domain-pipeline"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "ignore",
  "kernel-ir",
  "platform-telemetry",
  "plugin-abi",
  "rayon",
+ "saphyr-parser",
  "serde_json",
+ "serde_yml",
  "tempfile",
- "tiktoken-rs",
  "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-language",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
  "which",
 ]
 
@@ -471,6 +488,7 @@ dependencies = [
  "serde_yml",
  "sha2",
  "tempfile",
+ "which",
 ]
 
 [[package]]
@@ -1627,6 +1645,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yml",
+ "tempfile",
 ]
 
 [[package]]
@@ -1706,6 +1725,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "memo-map"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5449c8c750f1a07ea702bbd212bd999fceece9b3d1508b17023b3e174583124b"
+
+[[package]]
+name = "minijinja"
+version = "2.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
+dependencies = [
+ "memo-map",
+ "serde",
 ]
 
 [[package]]
@@ -1818,18 +1853,24 @@ name = "plugin-abi"
 version = "0.1.0"
 dependencies = [
  "globset",
+ "ignore",
  "kernel-ir",
  "serde",
  "serde_json",
+ "serde_yml",
+ "tree-sitter",
 ]
 
 [[package]]
 name = "plugin-cmd-scaffolder"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "kernel-ir",
+ "minijinja",
  "plugin-abi",
  "serde_json",
+ "serde_yml",
 ]
 
 [[package]]
@@ -1859,6 +1900,9 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "serde_json",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-language",
 ]
 
 [[package]]
@@ -1868,6 +1912,9 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "serde_json",
+ "tree-sitter",
+ "tree-sitter-language",
+ "tree-sitter-python",
 ]
 
 [[package]]
@@ -1879,6 +1926,9 @@ dependencies = [
  "plugin-abi",
  "serde_json",
  "serde_yml",
+ "tree-sitter",
+ "tree-sitter-language",
+ "tree-sitter-rust",
 ]
 
 [[package]]
@@ -1888,6 +1938,9 @@ dependencies = [
  "kernel-ir",
  "plugin-abi",
  "serde_json",
+ "tree-sitter",
+ "tree-sitter-language",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::module_ir::{ModuleCacheHook, ParsedModule};
 use kernel_ir::idl::telemetry::Diagnostic;
-use kernel_ir::idl::workspace::{BaselineFile, WorkspaceSnapshot};
-use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar};
+use kernel_ir::idl::workspace::{BaselineFile, LockedPlugin, LockedPreset, WorkspaceSnapshot};
+use plugin_abi::idl::hooks::{CompilerSpec, LanguageGrammar, LanguagePlugin};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceIoError {
     #[allow(dead_code)]
@@ -18,6 +20,8 @@ pub trait WorkspaceReaderPort: Send + Sync {
     fn load_snapshot(&self, root: &Path) -> Result<WorkspaceSnapshot, WorkspaceIoError>;
     fn load_baseline(&self, root: &Path) -> Result<BaselineFile, WorkspaceIoError>;
     fn verify_l0_lockfiles(&self, root: &Path) -> Result<Vec<Diagnostic>, WorkspaceIoError>;
+    /// Bounded read of an existing UTF-8 file; empty string when unreadable.
+    fn read_text_file(&self, path: &Path) -> String;
     fn collect_modules(
         &self,
         snap: &WorkspaceSnapshot,
@@ -40,6 +44,7 @@ pub trait CstPoolPort: Send + Sync {
         &self,
         snap: &WorkspaceSnapshot,
         grammars: &[LanguageGrammar],
+        langs: &[&dyn LanguagePlugin],
         cache: Option<&dyn ModuleCacheHook>,
         baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError>;
@@ -54,4 +59,19 @@ pub trait WorkspaceWriterPort: Send + Sync {
     ) -> Result<(), WorkspaceIoError>;
     fn write_baseline(&self, root: &Path, baseline: &BaselineFile) -> Result<(), WorkspaceIoError>;
     fn write_harnesses(&self, updates: &[(PathBuf, String)]) -> Result<(), WorkspaceIoError>;
+}
+pub trait SnapshotAssemblerPort: Send + Sync {
+    /// Assemble the `WorkspaceSnapshot` from the worktree (units, contracts,
+    /// control files, unmapped inventory). Locked preset/plugin state is
+    /// passed in pre-parsed (the app owns the lockfile contract binding).
+    fn assemble_snapshot(
+        &self,
+        root: &Path,
+        cfg: &ResolvedGlobalConfig,
+        locked_presets: &BTreeMap<String, LockedPreset>,
+        locked_plugins: &BTreeMap<String, LockedPlugin>,
+    ) -> Result<WorkspaceSnapshot, WorkspaceIoError>;
+    /// Persist the snapshot cache atomically (`.tmp.{pid}` staging +
+    /// `sync_all` + rename, ARCH §9.2).
+    fn persist_snapshot(&self, root: &Path, snap: &WorkspaceSnapshot) -> Result<(), WorkspaceIoError>;
 }

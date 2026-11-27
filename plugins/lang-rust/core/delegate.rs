@@ -168,27 +168,68 @@ fn unused_dependency_gate(
     if rank < 4 {
         return Vec::new();
     }
-    input
-        .compiler_diagnostics
+    // Manifest parity with lang-go: declared [dependencies] cross-checked
+    // against the unit's real import roots, not only compiler noise.
+    let Some((manifest_name, text)) = input
+        .package_manifests
         .iter()
-        .filter(|d| {
-            let lowered = d.message.to_ascii_lowercase();
-            lowered.contains("unused dependency") || lowered.contains("unused crate dependency")
-        })
-        .map(|d| {
-            semantic_diag_exit(
-                "rule-dag-purity/zero-unused-deps",
-                Severity::Error,
-                3,
-                unit,
-                phase,
-                &d.file,
-                d.span,
-                format!("UNUSED_DEPENDENCY ({})", d.message.trim()),
-                "drop the dependency from the unit manifest or use it",
-            )
-        })
-        .collect()
+        .find(|(n, _)| n.ends_with("Cargo.toml"))
+    else {
+        return Vec::new();
+    };
+    let Ok(manifest) = cargo_toml::Manifest::from_str(text) else {
+        return Vec::new();
+    };
+    let mut declared: Vec<String> = manifest
+        .dependencies
+        .keys()
+        .map(|dep| dep.replace('-', "_"))
+        .collect();
+    declared.sort();
+    declared.dedup();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let mut used: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for module in input.modules {
+        if !module_in_unit(module, unit) {
+            continue;
+        }
+        for import in &module.raw_imports {
+            let first = import
+                .specifier
+                .split("::")
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !first.is_empty() {
+                used.insert(first.replace('-', "_"));
+            }
+        }
+    }
+    let mut diags = Vec::new();
+    for dep in declared {
+        if used.contains(&dep) {
+            continue;
+        }
+        // Compiler diagnostics keep the final word: a dependency referenced
+        // only through macros is flagged by cargo, not duplicated here.
+        if input.compiler_diagnostics.iter().any(|d| d.message.contains(&dep)) {
+            continue;
+        }
+        diags.push(semantic_diag_exit(
+            "rule-dag-purity/zero-unused-deps",
+            Severity::Error,
+            3,
+            unit,
+            phase,
+            &unit.root_dir.join(manifest_name),
+            None,
+            format!("UNUSED_DEPENDENCY ({dep})"),
+            "drop the dependency from Cargo.toml or use it",
+        ));
+    }
+    diags
 }
 
 fn unpinned_dependency_gate(

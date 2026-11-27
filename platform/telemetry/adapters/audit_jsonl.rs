@@ -175,6 +175,7 @@ impl JsonlTelemetrySink {
         command: &str,
         screen_id: ScreenId,
         format: &str,
+        taxonomies: &[String],
     ) -> Result<String, TelemetryError> {
         match normalize_format(format).as_str() {
             "tty" => Ok(crate::core::footer::render_tty_screen(payload)),
@@ -186,25 +187,7 @@ impl JsonlTelemetrySink {
             "sarif" => {
                 let envelope =
                     crate::core::footer::screen_to_envelope(payload, command, screen_id);
-                let envelope_value =
-                    serde_json::to_value(&envelope).unwrap_or(serde_json::Value::Null);
-                let mut results: Vec<serde_json::Value> = Vec::new();
-                collect_sarif_results(&envelope_value, &mut results);
-                Ok(serde_json::to_string_pretty(&serde_json::json!({
-                    "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-                    "version": "2.1.0",
-                    "runs": [{
-                        "tool": {
-                            "driver": {
-                                "name": "lasagna",
-                                "version": env!("CARGO_PKG_VERSION"),
-                            }
-                        },
-                        "results": results,
-                        "properties": { "envelope": envelope_value },
-                    }]
-                }))
-                .map_err(|e| TelemetryError::SerializationFault(e.to_string()))?)
+                crate::core::sarif::render_envelope_sarif_2_1_0(&envelope, taxonomies)
             }
             other => Err(TelemetryError::SerializationFault(format!(
                 "unsupported report format: {other}"
@@ -214,26 +197,12 @@ impl JsonlTelemetrySink {
     pub fn render_envelope_output(
         envelope: &LasagnaAgentScreenEnvelope,
         format: &str,
+        taxonomies: &[String],
     ) -> Result<String, TelemetryError> {
         match normalize_format(format).as_str() {
             "tty" => Ok(crate::core::footer::render_tty_envelope(envelope)),
             "agent-json" => crate::core::footer::render_agent_json(envelope),
-            "sarif" => {
-                let envelope_value =
-                    serde_json::to_value(envelope).unwrap_or(serde_json::Value::Null);
-                let mut results: Vec<serde_json::Value> = Vec::new();
-                collect_sarif_results(&envelope_value, &mut results);
-                Ok(serde_json::to_string_pretty(&serde_json::json!({
-                    "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-                    "version": "2.1.0",
-                    "runs": [{
-                        "tool": { "driver": { "name": "lasagna", "version": env!("CARGO_PKG_VERSION") } },
-                        "results": results,
-                        "properties": { "envelope": envelope_value },
-                    }]
-                }))
-                .map_err(|e| TelemetryError::SerializationFault(e.to_string()))?)
-            }
+            "sarif" => crate::core::sarif::render_envelope_sarif_2_1_0(envelope, taxonomies),
             other => Err(TelemetryError::SerializationFault(format!(
                 "unsupported report format: {other}"
             ))),
@@ -277,29 +246,3 @@ fn normalize_format(format: &str) -> String {
     format.trim().to_ascii_lowercase()
 }
 
-fn collect_sarif_results(value: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items {
-                collect_sarif_results(item, out);
-            }
-        }
-        serde_json::Value::Object(map) => {
-            if map.contains_key("rule_id") && map.contains_key("severity") {
-                out.push(serde_json::json!({
-                    "ruleId": map.get("rule_id").cloned().unwrap_or(serde_json::Value::Null),
-                    "level": match map.get("severity").and_then(|s| s.as_str()) {
-                        Some("error") => "error",
-                        Some("warning") => "warning",
-                        _ => "note",
-                    },
-                    "message": { "text": map.get("message").cloned().unwrap_or(serde_json::Value::Null) },
-                }));
-            }
-            for v in map.values() {
-                collect_sarif_results(v, out);
-            }
-        }
-        _ => {}
-    }
-}

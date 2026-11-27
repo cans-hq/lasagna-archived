@@ -9,10 +9,24 @@ use serde_json::Value;
 
 pub struct RuleTopologyPlugin;
 
+pub struct RuleTopologyCstPlugin;
+
 impl RulePlugin for RuleTopologyPlugin {
+    // Cheap FS/path checks run pre-CST on the light pass: they never touch
+    // capture data, so they stay usable when tree-sitter did not run yet.
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L1 }
 
     fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-        flow::evaluate_batch(batch, cfg)
+        flow::evaluate_path_batch(batch, cfg)
+    }
+}
+
+impl RulePlugin for RuleTopologyCstPlugin {
+    // Stem/clone/phantom/barrel/forbidden-target checks read captures and
+    // import edges, so they must run post-CST on parsed modules (WO-1.1.2).
+    fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
+
+    fn evaluate(&self, batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+        flow::evaluate_cst_batch(batch, cfg)
     }
 }

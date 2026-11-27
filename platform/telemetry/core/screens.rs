@@ -147,16 +147,9 @@ fn exit_box(exit_code: u8, reason: &str, actions: &[AgentAction]) -> Vec<String>
     ]
 }
 
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+pub(crate) use crate::core::footer::{exit_precedence_rank as exit_precedence_rank, hex_id};
 
-pub(crate) fn hex_id(bytes: &[u8; 16]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push(HEX_DIGITS[(b >> 4) as usize] as char);
-        s.push(HEX_DIGITS[(b & 0x0f) as usize] as char);
-    }
-    s
-}
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 fn short_hash(hash: Option<&str>) -> String {
     match hash {
@@ -192,20 +185,6 @@ fn layer_name(layer: PipelineLayer) -> &'static str {
         PipelineLayer::L4 => "L4",
         PipelineLayer::L5 => "L5",
         PipelineLayer::L6 => "L6",
-    }
-}
-
-fn exit_precedence_rank(exit_code: u8) -> u8 {
-    match exit_code {
-        7 => 0,
-        6 => 1,
-        3 => 2,
-        2 => 3,
-        1 => 4,
-        5 => 5,
-        4 => 6,
-        0 => 7,
-        _ => 8,
     }
 }
 

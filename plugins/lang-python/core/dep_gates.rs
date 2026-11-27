@@ -1,10 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
-use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::{Diagnostic, Severity};
-use kernel_ir::idl::workspace::{LayerKind, UnitState};
+use kernel_ir::idl::workspace::UnitState;
 use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
-use super::delegate::{module_in_unit, semantic_diag, semantic_diag_exit, phase_rank, is_python};
+use super::delegate::{module_in_unit, semantic_diag_exit};
 use super::toml_text::{array_string_items, gather_value, pyproject_of, table_field, unquote_toml_key, unquote_value, strip_toml_comment};
 
 #[derive(Debug, Clone)]

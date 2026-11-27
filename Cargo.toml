@@ -55,6 +55,7 @@ saphyr-parser = "0.4.1"
 sqlparser = { version = "0.64.0", features = ["visitor"] }
 cargo_toml = "1.0.1"
 wait-timeout = "0.2.0"
+minijinja = "2.13.0"
 
 [profile.min-res]
 inherits = "dev"

@@ -56,6 +56,16 @@ pub struct LifecycleSchema {
     pub phases: Vec<PhaseSpec>,
 }
 
+impl Default for LifecycleSchema {
+    fn default() -> Self {
+        Self {
+            plugin_id: String::new(),
+            initial_phase: PhaseId(String::new()),
+            phases: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhaseSpec {
