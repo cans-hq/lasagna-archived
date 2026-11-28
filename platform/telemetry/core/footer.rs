@@ -437,15 +437,21 @@ fn base_envelope(
     }
 }
 
-fn unit_scope(unit: &UnitId) -> ExecutionScope {
-    if unit.0.starts_with("apps.") {
-        ExecutionScope::App {
+/// ExecutionScope of the unit a transition report targets. Unit ids are
+/// bare (`cli`, `mcp-server`), so the retired `starts_with("apps.")` probe
+/// never matched a real id — every unit labeled `domain:*`. The kind comes
+/// from the report's own typed rows where they exist (demote impact rows
+/// carry the demoted unit's `UnitKind`; the promote report carries none —
+/// its scope label falls back to Domain until the kernel report carries
+/// the kind), and an App/Frontend kind maps to `ExecutionScope::App`.
+fn unit_scope(unit: &UnitId, kind: Option<UnitKind>) -> ExecutionScope {
+    match kind {
+        Some(UnitKind::App) | Some(UnitKind::Frontend) => ExecutionScope::App {
             target: unit.0.clone(),
-        }
-    } else {
-        ExecutionScope::Domain {
+        },
+        _ => ExecutionScope::Domain {
             target: unit.0.clone(),
-        }
+        },
     }
 }
 
@@ -508,13 +514,15 @@ fn promote_envelope(
     command: &str,
     screen_id: ScreenId,
 ) -> LasagnaAgentScreenEnvelope {
+    // PromoteReport carries no typed kind row: `Option::<UnitKind>::None`
+    // labels the scope Domain (never a string-prefix guess on the bare id).
     let mut env = base_envelope(
         command,
         screen_id,
         &r.trace_id,
         r.elapsed_ms,
         r.exit_code,
-        unit_scope(&r.unit),
+        unit_scope(&r.unit, None),
     );
     env.layer_health = Some(r.layer_health);
     let mut items: Vec<ScreenItem> = r
@@ -563,13 +571,20 @@ fn demote_envelope(
     command: &str,
     screen_id: ScreenId,
 ) -> LasagnaAgentScreenEnvelope {
+    // The demoted unit's own `UnitKind`, read off the report's typed impact
+    // row for that unit (an app unit demotes with `ExecutionScope::App`).
+    let kind = r
+        .impact_rows
+        .iter()
+        .find(|row| row.unit == r.unit)
+        .map(|row| row.kind);
     let mut env = base_envelope(
         command,
         screen_id,
         &r.trace_id,
         r.elapsed_ms,
         r.exit_code,
-        unit_scope(&r.unit),
+        unit_scope(&r.unit, kind),
     );
     let mut items: Vec<ScreenItem> = r
         .impact_rows

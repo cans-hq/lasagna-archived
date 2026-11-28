@@ -12,8 +12,21 @@ use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use plugin_abi::idl::hooks::{ContractDiffHook, RuleEvalInput, RulePlugin};
 use serde_json::Value;
 
+/// Per-module AST purity plugin (p3 workorder Agent 3, D1): the
+/// capture-driven detector family — stubs, slop, purity shapes, lexical
+/// bans, pragmas — evaluated module-by-module through `RuleCtx`, plus the
+/// structural `ContractDiffHook`. Every rule it runs is `per_module` in
+/// `assets/rules.json` and needs `ParsedModule.captures`.
 pub struct RuleDagPurityPlugin;
 
+/// Whole-batch DAG-law plugin (p3 workorder Agent 3, D1): the workspace
+/// graph rules — cross-domain imports, cycles, legacy contagion, dead
+/// exports, reachability, blast radius, consumer parity — evaluated once
+/// per batch over the snapshot's graph and import edges (never per
+/// module, never over captures). Both plugins legitimately live at L3
+/// (edges and captures both exist only post-parse); collapsing them into
+/// one evaluate call would break the apps' registered plugin lists, so
+/// the split is by input shape instead: captures vs graph.
 pub struct RuleDagPurityCstPlugin;
 
 use self::core::context::{Gate, RuleDef};

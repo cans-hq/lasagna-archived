@@ -7,7 +7,12 @@ use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use plugin_abi::idl::hooks::RuleEvalInput;
-use super::context::{glob_match, raw_emit, RuleCtx};
+use super::context::{glob_match, raw_emit, target_applies, RuleCtx};
+use crate::adapters::cst::structural_signature_drift;
+use plugin_abi::idl::abi_hash::{
+    abi_side_of, contract_abi_hash, normalize_contract_bytes, structural_exports_for,
+    ContractAbiSide,
+};
 pub fn has_domain_cycles(graph: &DomainGraph) -> bool {
     let index_of: BTreeMap<&str, usize> = graph
         .nodes
@@ -125,12 +130,19 @@ pub fn evaluate_batch(batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<
             return diags;
         };
         let unit = ctx.unit_of(&m.path);
-        let suppressible = !ctx
-            .non_suppressible
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case("CROSS_DOMAIN_IMPORT"));
-        let suppressed = suppressible && ctx.is_suppressed(m, def, unit.as_ref());
-        if suppressed {
+        // Same activation sequence as the per-module purity loop
+        // (active_for -> target_applies -> is_suppressed): a unit whose
+        // phase never schedules the rule, a path outside the rule's target
+        // glob, and a suppressed module all skip it — the old loop checked
+        // only suppression, so unscheduled units still fired
+        // CROSS_DOMAIN_IMPORT.
+        let Some(active) = ctx.active_for(def, unit.as_ref()) else {
+            continue;
+        };
+        if !target_applies(&active, &m.path, unit.as_ref()) {
+            continue;
+        }
+        if ctx.is_suppressed(m, def, unit.as_ref()) {
             continue;
         }
         diags.push(raw_emit(
@@ -652,16 +664,16 @@ pub fn compute_contract_diff(
     // the target's hash (the base side no longer sums every contract's
     // blobs). The line-aligned per-file delta still drives the
     // `ContractDiffEntry` output.
-    let old_sides: Vec<AbiSide> = blobs
+    let old_sides: Vec<ContractAbiSide> = blobs
         .iter()
         .map(|(path, blob)| abi_side_of(path, blob))
         .collect();
-    let new_sides: Vec<AbiSide> = contract_paths
+    let new_sides: Vec<ContractAbiSide> = contract_paths
         .iter()
         .filter_map(|p| live_map.get(p).map(|blob| abi_side_of(p, blob)))
         .collect();
-    let old_hash_bytes = abi_hash(&old_sides);
-    let new_hash_bytes = abi_hash(&new_sides);
+    let old_hash_bytes = contract_abi_hash(&old_sides);
+    let new_hash_bytes = contract_abi_hash(&new_sides);
     report.old_abi_hash = hex_encode(&old_hash_bytes);
     report.new_abi_hash = hex_encode(&new_hash_bytes);
     let changed = old_hash_bytes != new_hash_bytes;
@@ -929,384 +941,3 @@ fn aligned_delta(old: &[String], new: &[String]) -> (Vec<String>, usize) {
     (out, changed)
 }
 
-/// Whitespace/comment-normalized view of a contract source blob: `//` line
-/// comments and `/* */` block comments (nesting-aware, Rust-style) are
-/// stripped, string/char/template literals are copied verbatim, and every
-/// other whitespace run collapses to a single space. Whitespace-only and
-/// comment-only edits therefore normalize to identical bytes. `#` comments
-/// are deliberately NOT stripped: in Rust `#` starts attributes (`#[...]`).
-fn normalize_contract_bytes(bytes: &[u8]) -> Vec<u8> {
-    #[derive(PartialEq)]
-    enum State {
-        Normal,
-        LineComment,
-        BlockComment,
-        Str,
-        Char,
-        Template,
-    }
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut state = State::Normal;
-    let mut block_depth = 0usize;
-    let mut i = 0usize;
-    let mut pending_space = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        match state {
-            State::LineComment => {
-                if b == b'\n' {
-                    state = State::Normal;
-                    pending_space = true;
-                }
-                i += 1;
-            }
-            State::BlockComment => {
-                if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    block_depth += 1;
-                    i += 2;
-                } else if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                    block_depth -= 1;
-                    i += 2;
-                    if block_depth == 0 {
-                        state = State::Normal;
-                        pending_space = true;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            State::Str | State::Char | State::Template => {
-                if state == State::Str && b == b'\\' && i + 1 < bytes.len() {
-                    out.push(b);
-                    out.push(bytes[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if state == State::Char && b == b'\\' && i + 1 < bytes.len() {
-                    out.push(b);
-                    out.push(bytes[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                out.push(b);
-                i += 1;
-                let close = match state {
-                    State::Str => b == b'"',
-                    State::Char => b == b'\'',
-                    State::Template => b == b'`',
-                    _ => false,
-                };
-                if close {
-                    state = State::Normal;
-                }
-            }
-            State::Normal => {
-                if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                    state = State::LineComment;
-                    i += 2;
-                } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    state = State::BlockComment;
-                    block_depth = 1;
-                    i += 2;
-                } else if b == b'"' {
-                    state = State::Str;
-                    out.push(b);
-                    i += 1;
-                } else if b == b'\'' {
-                    state = State::Char;
-                    out.push(b);
-                    i += 1;
-                } else if b == b'`' {
-                    state = State::Template;
-                    out.push(b);
-                    i += 1;
-                } else if b.is_ascii_whitespace() {
-                    pending_space = true;
-                    i += 1;
-                } else {
-                    if pending_space && !out.is_empty() {
-                        out.push(b' ');
-                    }
-                    pending_space = false;
-                    out.push(b);
-                    i += 1;
-                }
-            }
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Structural (AST) contract comparison — WO A2 task 2
-// ---------------------------------------------------------------------------
-
-/// One structurally-extracted exported declaration from a contract blob:
-/// the same identity tuple `ParsedModule::exports` carries (name, kind,
-/// signature hash, transitive-type hash), so ABI drift is decided on
-/// structure instead of regex/token-splitting lines.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct StructExport {
-    name: String,
-    kind: &'static str,
-    sig_hash: u64,
-    type_hash: u64,
-}
-
-fn grammar_of(ext: &str) -> Option<tree_sitter::Language> {
-    match ext {
-        "rs" => Some(tree_sitter_rust::LANGUAGE.into()),
-        "ts" | "tsx" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
-        "go" => Some(tree_sitter_go::LANGUAGE.into()),
-        "py" => Some(tree_sitter_python::LANGUAGE.into()),
-        _ => None,
-    }
-}
-
-/// Declaration node kinds whose subtrees are exported contract surface.
-fn is_decl_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "function_item"
-            | "struct_item"
-            | "enum_item"
-            | "trait_item"
-            | "type_item"
-            | "const_item"
-            | "function_declaration"
-            | "class_declaration"
-            | "interface_declaration"
-            | "type_alias_declaration"
-            | "enum_declaration"
-            | "method_declaration"
-            | "type_specification"
-            | "function_definition"
-            | "class_definition"
-    )
-}
-
-fn struct_kind(kind: &str) -> &'static str {
-    match kind {
-        "function_item" | "function_declaration" | "function_definition" | "method_declaration" => "function",
-        "trait_item" | "interface_declaration" => "interface",
-        "const_item" => "constant",
-        _ => "type",
-    }
-}
-
-/// Is the declaration exported (visible outside the module)?
-fn is_exported_decl(node: tree_sitter::Node<'_>, source: &str, kind: &str) -> bool {
-    match kind {
-        // Rust: `pub`/`pub(crate)` visibility modifier on the item.
-        "function_item" | "struct_item" | "enum_item" | "trait_item" | "type_item"
-        | "const_item" => node
-            .child_by_field_name("visibility")
-            .is_some_and(|v| source[v.byte_range()].trim().starts_with("pub")),
-        // TypeScript: the declaration or an ancestor export_statement.
-        "function_declaration" | "class_declaration" | "interface_declaration"
-        | "type_alias_declaration" | "enum_declaration" => node.parent().is_some_and(|p| {
-            p.kind() == "export_statement" || p.kind() == "export_declaration"
-        }),
-        // Go: capitalized identifier.
-        "method_declaration" => node
-            .child_by_field_name("name")
-            .is_none_or(|n| {
-                source[n.byte_range()]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_uppercase())
-            }),
-        // Go type specs and Python: Go capitalization / Python
-        // non-underscore top level.
-        "type_specification" => node
-            .parent()
-            .and_then(|t| t.child_by_field_name("name"))
-            .is_some_and(|n| {
-                source[n.byte_range()]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_uppercase())
-            }),
-        "function_definition" | "class_definition" => node
-            .child_by_field_name("name")
-            .is_some_and(|n| {
-                source[n.byte_range()]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_uppercase() || c.is_ascii_alphabetic())
-            }),
-        _ => false,
-    }
-}
-
-/// Declared name of a declaration node (field `name`, or the first
-/// identifier in its header).
-fn decl_name<'a>(node: tree_sitter::Node<'a>, source: &'a str) -> Option<&'a str> {
-    if let Some(name_node) = node.child_by_field_name("name") {
-        return source.get(name_node.byte_range());
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind().contains("identifier") || child.kind().contains("type_identifier") {
-            return source.get(child.byte_range());
-        }
-    }
-    None
-}
-
-/// Signature text of a declaration: its header up to (excluding) the body
-/// block, whitespace-normalized — identifiers included, so the hash is
-/// sensitive to name/type/arity changes while ignoring formatting.
-fn decl_signature(node: tree_sitter::Node<'_>, source: &str, kind: &str) -> String {
-    let range = node.byte_range();
-    let text = &source[range.start..range.end];
-    let cut = match kind {
-        // Body-bearing kinds: cut at the first body brace.
-        "function_item" | "function_declaration" | "function_definition" | "method_declaration" => {
-            text.find('{').unwrap_or(text.len())
-        }
-        "class_declaration" | "interface_declaration" | "enum_declaration"
-        | "class_definition" => text.find('{').unwrap_or(text.len()),
-        _ => text.len(),
-    };
-    text[..cut].split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn hash_u64_of(text: &str) -> u64 {
-    let digest = blake3::hash(text.as_bytes());
-    let bytes = digest.as_bytes();
-    u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3],
-        bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
-}
-
-/// Structural export set of one contract blob, keyed by file extension:
-/// parse with the language's tree-sitter grammar, then collect every
-/// exported declaration's (name, kind, signature hash, type hash).
-/// `None` when the file has no grammar (YAML/Markdown control files) —
-/// callers fall back to the normalized-bytes view for those.
-fn structural_exports_for(ext: &str, bytes: &[u8]) -> Option<Vec<StructExport>> {
-    let language = grammar_of(ext)?;
-    let source = String::from_utf8(bytes.to_vec()).ok()?;
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&language).ok()?;
-    let tree = parser.parse(&source, None)?;
-    let mut out: Vec<StructExport> = Vec::new();
-    let mut cursor = tree.root_node().walk();
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
-        let kind = node.kind();
-        if is_decl_kind(kind) && is_exported_decl(node, &source, kind) {
-            if let Some(name) = decl_name(node, &source) {
-                let signature = decl_signature(node, &source, kind);
-                // Transitive type hash: the whole subtree's kind shape
-                // (depth + node kinds), identifier-free.
-                let mut shape = String::new();
-                collect_shape(node, &mut shape);
-                out.push(StructExport {
-                    name: name.to_string(),
-                    kind: struct_kind(kind),
-                    sig_hash: hash_u64_of(&signature),
-                    type_hash: hash_u64_of(&shape),
-                });
-            }
-        }
-        cursor.reset(node);
-        let mut child = node.children(&mut cursor);
-        while let Some(c) = child.next() {
-            stack.push(c);
-        }
-    }
-    out.sort();
-    Some(out)
-}
-
-/// Identifier-free subtree shape (node kinds only, depth-annotated): two
-/// declarations with the same structure but different names/types still
-/// collide here — used for the transitive-type-hash component.
-fn collect_shape(node: tree_sitter::Node<'_>, out: &mut String) {
-    let mut cursor = node.walk();
-    let mut stack: Vec<(tree_sitter::Node<'_>, usize)> = vec![(node, 0)];
-    while let Some((n, depth)) = stack.pop() {
-        out.push_str(&format!("{}:{};", depth, n.kind()));
-        cursor.reset(n);
-        let children: Vec<_> = n.children(&mut cursor).collect();
-        for child in children.into_iter().rev() {
-            stack.push((child, depth + 1));
-        }
-    }
-}
-
-/// ABI view of one side of a contract diff: structural export sets for
-/// parseable files, normalized bytes for the rest.
-enum AbiSide {
-    Structural(Vec<StructExport>),
-    Normalized(Vec<u8>),
-}
-
-fn abi_side_of(path: &Path, blob: &[u8]) -> AbiSide {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    match structural_exports_for(ext, blob) {
-        Some(exports) => AbiSide::Structural(exports),
-        None => AbiSide::Normalized(normalize_contract_bytes(blob)),
-    }
-}
-
-fn abi_hash(sides: &[AbiSide]) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    for side in sides {
-        match side {
-            AbiSide::Structural(exports) => {
-                for export in exports {
-                    hasher.update(b"S");
-                    hasher.update(export.name.as_bytes());
-                    hasher.update(b":");
-                    hasher.update(export.kind.as_bytes());
-                    hasher.update(&export.sig_hash.to_le_bytes());
-                    hasher.update(&export.type_hash.to_le_bytes());
-                }
-            }
-            AbiSide::Normalized(bytes) => {
-                hasher.update(b"N");
-                hasher.update(bytes);
-            }
-        }
-    }
-    *hasher.finalize().as_bytes()
-}
-
-/// Structural signature drift between two export sets: same-name symbols
-/// whose signature or type hash changed, plus added/removed symbols.
-/// Replaces the retired regex/token-splitting `symbol_signatures` walk
-/// (WO A2 task 2).
-fn structural_signature_drift(
-    old: &[StructExport],
-    new: &[StructExport],
-) -> Vec<String> {
-    let mut drifted: Vec<String> = Vec::new();
-    for export in new {
-        match old
-            .iter()
-            .find(|candidate| candidate.name == export.name)
-        {
-            Some(existing) if existing.sig_hash != export.sig_hash || existing.type_hash != export.type_hash => {
-                drifted.push(format!("{} (changed)", export.name))
-            }
-            None => drifted.push(format!("{} (added)", export.name)),
-            _ => {}
-        }
-    }
-    for export in old {
-        if !new.iter().any(|candidate| candidate.name == export.name) {
-            drifted.push(format!("{} (removed)", export.name));
-        }
-    }
-    drifted.sort();
-    drifted.dedup();
-    drifted.truncate(8);
-    drifted
-}

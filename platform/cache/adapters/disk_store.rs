@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::lifecycle::LifecycleSchema;
-use kernel_ir::idl::module_ir::{CacheError, ModuleCacheKey, ParsedModule};
+use kernel_ir::idl::module_ir::{hex_encode, CacheError, ModuleCacheKey, ParsedModule};
 use kernel_ir::idl::workspace::DomainId;
 use bincode::Options as _;
 
@@ -23,10 +23,6 @@ const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
 /// Deserialization allocation limit: bounds the vec/string allocations
 /// bincode performs while reading a (possibly corrupt) entry.
 const MAX_DECODE_BYTES: u64 = 32 * 1024 * 1024;
-
-fn entry_hex(key: &[u8; 32]) -> String {
-    kernel_ir::idl::module_ir::hex_encode(key)
-}
 
 fn disk_fault(context: &str, path: &Path, err: impl std::fmt::Display) -> CacheError {
     CacheError::IoFault(format!("disk cache {context} {}: {err}", path.display()))
@@ -60,11 +56,11 @@ impl DiskCacheStore {
     }
 
     fn module_path(&self, key: &[u8; 32]) -> PathBuf {
-        self.modules_dir.join(format!("{}.bin", entry_hex(key)))
+        self.modules_dir.join(format!("{}.bin", hex_encode(key)))
     }
 
     fn lifecycle_path(&self, key: &[u8; 32]) -> PathBuf {
-        self.lifecycle_dir.join(format!("{}.bin", entry_hex(key)))
+        self.lifecycle_dir.join(format!("{}.bin", hex_encode(key)))
     }
 
     /// Read one entry with both bounds: the metadata size gate rejects
@@ -98,7 +94,14 @@ impl DiskCacheStore {
         }
     }
 
-    /// Atomically persist one entry (tempfile + rename, sync_all).
+    /// Atomically persist one entry (tempfile + rename, sync_all): the
+    /// same atomic-write semantics as `platform/telemetry`'s
+    /// `adapters/atomic_io.rs` (stage next to the target, flush + sync,
+    /// `persist` into place, retry with exponential backoff when a
+    /// Windows AV/indexer lock races the rename). The two crates each
+    /// keep one private copy because a platform -> platform dependency
+    /// would be a CROSS_DOMAIN_IMPORT under the workspace DAG law; the
+    /// shared hex spelling is the kernel-ir `hex_encode` both use.
     fn write_entry(
         &self,
         path: &Path,
@@ -112,16 +115,31 @@ impl DiskCacheStore {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        let mut tmp = tempfile::NamedTempFile::new_in(&parent)
-            .map_err(|err| disk_fault("stage", path, err))?;
-        use std::io::Write;
-        tmp.write_all(&body)
-            .and_then(|()| tmp.flush())
-            .and_then(|()| tmp.as_file().sync_all())
-            .map_err(|err| disk_fault("stage-write", path, err))?;
-        tmp.persist(path)
-            .map(|_| ())
-            .map_err(|err| disk_fault("persist", path, err.error))
+        const MAX_RETRIES: u32 = 6;
+        let mut attempt: u32 = 0;
+        loop {
+            let staged = (|| -> Result<(), std::io::Error> {
+                use std::io::Write;
+                let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+                tmp.write_all(&body)?;
+                tmp.flush()?;
+                tmp.as_file().sync_all()?;
+                tmp.persist(path).map_err(|err| err.error)?;
+                Ok(())
+            })();
+            match staged {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    attempt += 1;
+                    if attempt > MAX_RETRIES || !cfg!(windows) {
+                        return Err(disk_fault("persist", path, err));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        1 << (attempt - 1).min(5),
+                    ));
+                }
+            }
+        }
     }
 }
 

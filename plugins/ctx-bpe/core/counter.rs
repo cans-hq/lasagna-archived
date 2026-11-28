@@ -3,16 +3,28 @@ use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
 const RULE_ID: &str = "ctx-bpe/token-budget";
 const EXIT_TOKEN_BUDGET: u8 = 4;
 const EXIT_CONFIG_RELAXATION: u8 = 1;
-fn bpe_for(tokenizer: &str) -> Result<tiktoken_rs::CoreBPE, String> {
-    match tokenizer {
+/// Tokenizer singleton per spelling: the BPE rank table is expensive to
+/// build (multi-MB merge walks), so one process-global instance per
+/// tokenizer serves every count — the packer counts dozens of texts per
+/// run and previously rebuilt the table per call.
+fn bpe_for(tokenizer: &str) -> Option<&'static tiktoken_rs::CoreBPE> {
+    static CL100K: std::sync::OnceLock<Result<tiktoken_rs::CoreBPE, String>> = std::sync::OnceLock::new();
+    static O200K: std::sync::OnceLock<Result<tiktoken_rs::CoreBPE, String>> = std::sync::OnceLock::new();
+    let cell = match tokenizer {
+        "o200k_base" => &O200K,
+        _ => &CL100K,
+    };
+    cell.get_or_init(|| match tokenizer {
         "o200k_base" => tiktoken_rs::o200k_base().map_err(|err| err.to_string()),
         _ => tiktoken_rs::cl100k_base().map_err(|err| err.to_string()),
-    }
+    })
+    .as_ref()
+    .ok()
 }
 pub fn count_bpe_tokens(tokenizer: &str, text: &str) -> u32 {
     match bpe_for(tokenizer) {
-        Ok(bpe) => u32::try_from(bpe.encode_ordinary(text).len()).unwrap_or(u32::MAX),
-        Err(_) => 0,
+        Some(bpe) => u32::try_from(bpe.encode_ordinary(text).len()).unwrap_or(u32::MAX),
+        None => 0,
     }
 }
 pub fn evaluate_token_budgets(

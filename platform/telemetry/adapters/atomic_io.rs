@@ -3,7 +3,11 @@
 //! backoff, shared by `platform/telemetry`'s report writer and (through the
 //! sanctioned `domains/pipeline -> platform/telemetry` dependency)
 //! `domains/pipeline`'s `file_stage::atomic_write` — the two previously
-//! each carried their own copy.
+//! each carried their own copy. `platform/cache`'s
+//! `DiskCacheStore::write_entry` mirrors these semantics privately: a
+//! platform -> platform dependency would be a CROSS_DOMAIN_IMPORT under
+//! the workspace DAG law, so the hex spelling both crates share lives in
+//! kernel-ir's `hex_encode`.
 
 use std::fs;
 use std::io::Write;
