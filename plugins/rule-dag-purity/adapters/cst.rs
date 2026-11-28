@@ -18,35 +18,3 @@
 //! not edit under the p3 parallel file-scope law.
 
 use plugin_abi::idl::abi_hash::AbiExport;
-
-/// Structural signature drift between two export sets: same-name symbols
-/// whose signature or type hash changed, plus added/removed symbols.
-/// Replaces the retired regex/token-splitting `symbol_signatures` walk
-/// (WO A2 task 2).
-pub(crate) fn structural_signature_drift(
-    old: &[AbiExport],
-    new: &[AbiExport],
-) -> Vec<String> {
-    let mut drifted: Vec<String> = Vec::new();
-    for export in new {
-        match old
-            .iter()
-            .find(|candidate| candidate.name == export.name)
-        {
-            Some(existing) if existing.sig_hash != export.sig_hash || existing.type_hash != export.type_hash => {
-                drifted.push(format!("{} (changed)", export.name))
-            }
-            None => drifted.push(format!("{} (added)", export.name)),
-            _ => {}
-        }
-    }
-    for export in old {
-        if !new.iter().any(|candidate| candidate.name == export.name) {
-            drifted.push(format!("{} (removed)", export.name));
-        }
-    }
-    drifted.sort();
-    drifted.dedup();
-    drifted.truncate(8);
-    drifted
-}

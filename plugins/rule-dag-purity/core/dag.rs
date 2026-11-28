@@ -6,9 +6,40 @@ use kernel_ir::idl::module_ir::{DomainGraph, ParsedModule, hex_encode};
 use kernel_ir::idl::reports::ContractDiffReport;
 use kernel_ir::idl::telemetry::Diagnostic;
 use kernel_ir::idl::workspace::WorkspaceSnapshot;
+use plugin_abi::idl::abi_hash::AbiExport;
 use plugin_abi::idl::hooks::RuleEvalInput;
 use super::context::{glob_match, raw_emit, target_applies, RuleCtx};
-use crate::adapters::cst::structural_signature_drift;
+
+/// p3 finish: structural drift over typed `AbiExport` sets is pure
+/// comparison logic (the tree-sitter extraction stays in adapters/cst) —
+/// core-local so dag never imports adapters.
+pub(crate) fn structural_signature_drift(
+    old: &[AbiExport],
+    new: &[AbiExport],
+) -> Vec<String> {
+    let mut drifted: Vec<String> = Vec::new();
+    for export in new {
+        match old
+            .iter()
+            .find(|candidate| candidate.name == export.name)
+        {
+            Some(existing) if existing.sig_hash != export.sig_hash || existing.type_hash != export.type_hash => {
+                drifted.push(format!("{} (changed)", export.name))
+            }
+            None => drifted.push(format!("{} (added)", export.name)),
+            _ => {}
+        }
+    }
+    for export in old {
+        if !new.iter().any(|candidate| candidate.name == export.name) {
+            drifted.push(format!("{} (removed)", export.name));
+        }
+    }
+    drifted.sort();
+    drifted.dedup();
+    drifted.truncate(8);
+    drifted
+}
 use plugin_abi::idl::abi_hash::{
     abi_side_of, contract_abi_hash, normalize_contract_bytes, structural_exports_for,
     ContractAbiSide,

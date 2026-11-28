@@ -37,8 +37,13 @@ pub(crate) const EXIT_FAULT: u8 = 7;
 /// Embedded built-in rule registries (WO Agent 4 task 1): the `taxonomies`
 /// fields of `plugins/*/assets/rules.json` feed the SARIF `tool.driver.taxa`
 /// and per-finding `results[].taxa` descriptors for `--format sarif`.
-const RULES_REGISTRY_JSONS: [&str; 3] = [
+const RULES_REGISTRY_JSONS: [&str; 4] = [
     include_str!("../../plugins/rule-dag-purity/assets/rules.json"),
+    // p3 finish: rule-dag-purity's taxonomy descriptors live in their own
+    // asset (the plugin registry reads only the enforcement fields; the
+    // SARIF taxa feed the CLI report sink) so each asset stays under the
+    // per-file BPE warn line.
+    include_str!("../../plugins/rule-dag-purity/assets/taxonomies.json"),
     include_str!("../../plugins/rule-topology/assets/rules.json"),
     include_str!("../../plugins/lifecycle-sdd/assets/rules.json"),
 ];

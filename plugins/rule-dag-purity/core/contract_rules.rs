@@ -14,7 +14,7 @@ use super::context::{
 };
 use super::namespace_rules::sql_statements;
 use super::stub_rules::call_text;
-use crate::adapters::lex::{code_tokens, has_as_alias, has_top_level_as_alias};
+use super::context::{code_tokens, has_as_alias, has_top_level_as_alias};
 
 pub(crate) fn pure_only(
     ctx: &RuleCtx<'_>,
