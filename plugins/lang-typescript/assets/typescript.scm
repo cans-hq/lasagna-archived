@@ -72,6 +72,23 @@
   name: (identifier) @flow_fn
   body: (statement_block (expression_statement (binary_expression left: (_) "%" right: (_)) @flow_math)))
 
+; arithmetic inside else blocks, switch cases and arrow-function bodies
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (if_statement alternative: (else_clause (statement_block (expression_statement (binary_expression) @flow_math))))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (switch_statement body: (switch_body
+    (switch_case body: (expression_statement (binary_expression) @flow_math))))))
+(arrow_function
+  body: (statement_block (expression_statement (binary_expression) @flow_math)))
+(arrow_function
+  body: (binary_expression) @flow_math)
+; augmented assignments anywhere in a declaration body
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (statement_block (expression_statement (augmented_assignment_expression) @flow_math)))
+
 ; @lasagna-query loop_io
 ; any member call inside a loop body — not just the hardcoded `ports`
 (for_statement body: (statement_block (expression_statement (call_expression function: (member_expression) @loop_recv) @loop_io)))
@@ -97,7 +114,6 @@
 (type_annotation (predefined_type) @type) @primitives
 (as_expression (predefined_type) @type) @primitives
 (type_alias_declaration value: (predefined_type) @type) @primitives
-(type_alias_declaration) @primitives
 
 ; @lasagna-query slop
 ; Only a whole-body literal return is slop: `function f() { return false; }`.
@@ -114,7 +130,7 @@
   parameters: (formal_parameters) @params
   body: (statement_block
     . (return_statement . [(true) (false) (number) (string) (template_string) (null)] @tail_lit .) .)) @slop
-(catch_clause body: (statement_block) @slop (#eq? @slop "{}"))
+
 (function_declaration name: (identifier) @fn parameters: (formal_parameters) @params body: (statement_block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
 
 
@@ -129,7 +145,7 @@
 
 ; @lasagna-query erasure
 ; Swallowed errors: empty `catch {}` and `.catch(() => {})` handlers.
-(catch_clause body: (statement_block) @erased_block (#eq? @erased_block "{}")) @erasure
+(catch_clause body: (statement_block) @erased_block (#match? @erased_block "^\\{\\s*(?:/\\*[\\s\\S]*\\*/|//[^\\n]*\\s*)*\\s*\\}$")) @erasure
 (call_expression
   function: (member_expression property: (property_identifier) @erased_prop (#eq? @erased_prop "catch"))
-  arguments: (arguments (arrow_function body: (statement_block) @erased_block (#eq? @erased_block "{}")))) @erasure
+  arguments: (arguments (arrow_function body: (statement_block) @erased_block (#match? @erased_block "^\\{\\s*(?:/\\*[\\s\\S]*\\*/|//[^\\n]*\\s*)*\\s*\\}$")))) @erasure

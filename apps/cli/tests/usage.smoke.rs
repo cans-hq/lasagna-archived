@@ -31,16 +31,12 @@ fn no_args_exits_usage_with_hint() {
 
 #[test]
 fn plugin_command_retired() {
-    // codegendrop: the plugin registry crate is unwired from the app —
-    // `lasagna plugin ...` is no longer a subcommand. The external-
-    // subcommand catch-all owns unknown verbs, so the refusal surfaces as
-    // the usage error (`unknown command`, EXIT 1) instead of clap's
-    // exit-2 subcommand error.
-    // The codegen verb and the `x` dispatch stub retired with the
-    // codegen-idl / plugin-registry crates; every retired surface must
-    // fail as usage (exit 1), never silently no-op.
-    let retired: [&[&str]; 3] = [
-        &["plugin", "doctor"],
+    // codegendrop: the codegen verb and the `x` dispatch stub retired with
+    // the codegen-idl / plugin-registry crates; every retired surface must
+    // fail as usage (exit 1), never silently no-op. `lasagna plugin` itself
+    // is wired again (p3stab A4-T4: list|doctor|fetch|add|update|remove) —
+    // only the still-retired verbs stay pinned here.
+    let retired: [&[&str]; 2] = [
         &["contract", "codegen", "kernel-ir"],
         &["x", "scaffold"],
     ];
@@ -53,6 +49,52 @@ fn plugin_command_retired() {
         let code = out.status.code().unwrap_or(-1);
         assert_eq!(code, 1, "{args:?} must exit 1 as retired usage, got {code}");
     }
+}
+
+#[test]
+fn plugin_list_and_doctor_are_wired() {
+    // p3stab A4-T4: `lasagna plugin list|doctor` runs against the self-host
+    // control plane — built-ins list as statically linked and the doctor is
+    // green (no plugin ledger on this lockfile, so no pin faults).
+    let (code, stdout, stderr) = run_repo(&["plugin", "list"]);
+    assert_eq!(code, 0, "plugin list must exit 0: {stderr}");
+    assert!(
+        stdout.contains("lang-rust") && stdout.contains("builtin"),
+        "plugin list names the built-ins: {stdout}"
+    );
+    let (code, _stdout, stderr) = run_repo(&["plugin", "doctor"]);
+    assert_eq!(code, 0, "plugin doctor must exit 0 on the self-host repo: {stderr}");
+}
+
+#[test]
+fn plugin_remote_verb_enforces_offline_pins() {
+    // p3stab A4-T4: the remote verbs refuse networked mutation offline
+    // (Exit 7), and a floating `--source` / zero `--sha256` is a pin fault
+    // (Exit 7) reported before the refusal.
+    let (code, _stdout, stderr) = run_repo(&["plugin", "fetch", "--source", "github:org/repo"]);
+    assert_eq!(code, 7, "floating source must exit 7: {stderr}");
+    assert!(
+        stderr.contains("floating") || stderr.contains("immutable"),
+        "floating source fault names the pin rule: {stderr}"
+    );
+    let (code, _stdout, stderr) = run_repo(&[
+        "plugin", "add", "probe",
+        "--source", "github:org/repo#0000000000000000000000000000000000000000",
+    ]);
+    assert_eq!(code, 7, "add without --sha256 must exit 7: {stderr}");
+}
+
+fn run_repo(args: &[&str]) -> (i32, String, String) {
+    let out = binary()
+        .current_dir(repo_root())
+        .args(args)
+        .output()
+        .expect("spawn lasagna");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 #[test]

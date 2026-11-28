@@ -1,11 +1,16 @@
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::module_ir::{ImportEdge, ParsedModule};
 use kernel_ir::idl::workspace::{DomainId, LayerKind};
 use plugin_abi::idl::workspace_index::{layer_for_file, WorkspaceIndex};
-use super::tsconfig_parse::{Tsconfig, alias_base_dir, alias_resolve, import_target_of, subpath_resolve, tsconfig_of, unquote};
+use super::tsconfig_parse::{
+    Tsconfig, alias_base_dir, alias_capture, alias_expand, alias_resolve, export_target_of,
+    import_target_of, resolve_extends, subpath_resolve, tsconfig_of, unquote,
+};
+use super::ts_paths::ts_path_for;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PackageEntry {
@@ -13,6 +18,7 @@ pub(crate) struct PackageEntry {
     pub(crate) domain: Option<String>,
     pub(crate) tsconfig: Tsconfig,
     pub(crate) imports: BTreeMap<String, String>,
+    pub(crate) exports: BTreeMap<String, String>,
 }
 
 pub fn module_path_of(specifier: &str) -> Option<String> {
@@ -25,38 +31,6 @@ pub fn module_path_of(specifier: &str) -> Option<String> {
         return unquote(tail);
     }
     unquote(text)
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-pub(crate) fn with_ts_extension(path: &str) -> String {
-    if path.ends_with(".ts") || path.ends_with(".tsx") {
-        return path.to_string();
-    }
-    let tsx = path.ends_with(".jsx");
-    let stem = path
-        .strip_suffix(".jsx")
-        .or_else(|| path.strip_suffix(".js"))
-        .or_else(|| path.strip_suffix(".mjs"))
-        .or_else(|| path.strip_suffix(".cjs"))
-        .unwrap_or(path);
-    if tsx {
-        format!("{stem}.tsx")
-    } else {
-        format!("{stem}.ts")
-    }
 }
 
 fn entry_domain(index: &WorkspaceIndex, dir: &Path) -> Option<String> {
@@ -136,27 +110,47 @@ fn contextual_target(
     }
 }
 
+/// Map an import subpath through a package's `exports` map: the exact
+/// subpath first, the root `.` entry for bare names, then star patterns.
+fn exports_resolve(exports: &BTreeMap<String, String>, subpath: &str) -> Option<String> {
+    if subpath.is_empty() {
+        return exports.get(".").cloned();
+    }
+    let key = format!("./{subpath}");
+    if let Some(target) = exports.get(&key) {
+        return Some(target.clone());
+    }
+    for (pattern, target) in exports {
+        if let Some(star) = alias_capture(pattern, &key) {
+            return Some(alias_expand(target, &star));
+        }
+    }
+    None
+}
+
 fn resolve_specifier(
     by_name: &BTreeMap<String, PackageEntry>,
     src_entry: &PackageEntry,
     src_file: &Path,
     spec: &str,
+    known: &BTreeSet<PathBuf>,
 ) -> Option<Resolved> {
     let pkg_dir = src_entry.dir.clone();
     if spec.starts_with("./") || spec.starts_with("../") {
         let dir = src_file.parent().unwrap_or(Path::new(""));
-        let dst = normalize(&dir.join(with_ts_extension(spec)));
+        let dst = ts_path_for(dir, spec, known);
         let (dst_domain, dst_layer) = contextual_target(by_name, &pkg_dir, &dst);
         return Some((dst, dst_domain, dst_layer));
     }
     if spec.starts_with('#') {
         let mapped = subpath_resolve(&src_entry.imports, spec)?;
-        let dst = normalize(&pkg_dir.join(with_ts_extension(mapped.trim_start_matches("./"))));
+        let dst = ts_path_for(&pkg_dir, &mapped, known);
         let (dst_domain, dst_layer) = contextual_target(by_name, &pkg_dir, &dst);
         return Some((dst, dst_domain, dst_layer));
     }
-    if let Some(dst) = alias_resolve(&src_entry.tsconfig, &alias_base_dir(src_entry), spec) {
-        let dst = normalize(&dst);
+    let base_dir = alias_base_dir(src_entry);
+    if let Some(rel) = alias_resolve(&src_entry.tsconfig, spec) {
+        let dst = ts_path_for(&base_dir, &rel, known);
         let (dst_domain, dst_layer) = contextual_target(by_name, &pkg_dir, &dst);
         return Some((dst, dst_domain, dst_layer));
     }
@@ -170,16 +164,28 @@ fn resolve_specifier(
         return None;
     }
     if !self_ref {
-        if let Some(dst) = alias_resolve(&src_entry.tsconfig, &alias_base_dir(src_entry), rest) {
-            let dst = normalize(&dst);
+        if let Some(rel) = alias_resolve(&src_entry.tsconfig, rest) {
+            let dst = ts_path_for(&base_dir, &rel, known);
             let (dst_domain, dst_layer) = contextual_target(by_name, &pkg_dir, &dst);
             return Some((dst, dst_domain, dst_layer));
         }
     }
+    // The owning package's `exports` map is the authoritative boundary for
+    // subpath imports: `pkg/internal` resolves where `exports` says, not
+    // where a sibling file happens to sit.
+    if let Some(target) = exports_resolve(&entry.exports, rest) {
+        let dst = ts_path_for(&entry.dir, target.trim_start_matches("./"), known);
+        if self_ref {
+            let layer = layer_for_file(&pkg_dir, &dst);
+            return Some((dst, None, layer));
+        }
+        let (dst_domain, dst_layer) = contextual_target(by_name, &pkg_dir, &dst);
+        return Some((dst, dst_domain, dst_layer));
+    }
     let dst = if rest.is_empty() {
-        entry.dir.join("index.ts")
+        ts_path_for(&entry.dir, "index", known)
     } else {
-        normalize(&entry.dir.join(with_ts_extension(rest)))
+        ts_path_for(&entry.dir, rest, known)
     };
     if self_ref {
         let layer = layer_for_file(&pkg_dir, &dst);
@@ -214,6 +220,7 @@ pub fn resolve_tsconfig_imports(
                     domain: entry_domain(index, &dir),
                     tsconfig: Tsconfig::default(),
                     imports: BTreeMap::new(),
+                    exports: BTreeMap::new(),
                 };
                 if let Some(imports) = value.get("imports").and_then(|i| i.as_object()) {
                     for (key, spec) in imports {
@@ -222,10 +229,32 @@ pub fn resolve_tsconfig_imports(
                         }
                     }
                 }
+                if let Some(exports) = value.get("exports") {
+                    match exports {
+                        serde_json::Value::String(_) => {
+                            if let Some(target) = export_target_of(exports) {
+                                entry.exports.insert(".".to_string(), target);
+                            }
+                        }
+                        serde_json::Value::Object(map) => {
+                            for (key, spec) in map {
+                                if let Some(target) = export_target_of(spec) {
+                                    let subpath = if key.starts_with('.') {
+                                        key.clone()
+                                    } else {
+                                        format!("./{key}")
+                                    };
+                                    entry.exports.insert(subpath, target);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 by_name.insert(name.to_string(), entry);
             }
             Some("tsconfig.json") => {
-                let tsconfig = tsconfig_of(contents);
+                let tsconfig = resolve_extends(tsconfig_of(contents), &dir, contents, manifests);
                 match by_name.values_mut().find(|entry| entry.dir == dir) {
                     Some(entry) => entry.tsconfig = tsconfig,
                     None => {
@@ -245,6 +274,7 @@ pub fn resolve_tsconfig_imports(
                                     domain,
                                     tsconfig,
                                     imports: BTreeMap::new(),
+                                    exports: BTreeMap::new(),
                                 },
                             );
                         }
@@ -255,6 +285,7 @@ pub fn resolve_tsconfig_imports(
         }
     }
 
+    let known: BTreeSet<PathBuf> = modules.iter().map(|module| module.path.clone()).collect();
     let mut edges: Vec<ImportEdge> = Vec::new();
     for module in modules {
         let src_entry = match package_entry_for(&by_name, &module.path) {
@@ -266,6 +297,7 @@ pub fn resolve_tsconfig_imports(
                 domain: None,
                 tsconfig: Tsconfig::default(),
                 imports: BTreeMap::new(),
+                exports: BTreeMap::new(),
             },
         };
         for import in &module.raw_imports {
@@ -273,7 +305,7 @@ pub fn resolve_tsconfig_imports(
                 continue;
             };
             let Some((dst_file, dst_domain, dst_layer)) =
-                resolve_specifier(&by_name, &src_entry, &module.path, &spec)
+                resolve_specifier(&by_name, &src_entry, &module.path, &spec, &known)
             else {
                 continue;
             };

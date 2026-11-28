@@ -4,7 +4,7 @@ use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
 use plugin_abi::idl::workspace_index::semantic_diag;
 use super::delegate::module_in_unit;
-use super::toml_text::{array_string_items, gather_value, pyproject_of, table_field, unquote_toml_key, unquote_value, strip_toml_comment};
+use super::toml_text::{array_string_items, gather_value, pyproject_of, strip_env_marker, table_field, unquote_toml_key, unquote_value, strip_toml_comment};
 
 #[derive(Debug, Clone)]
 struct DepRow {
@@ -15,7 +15,7 @@ struct DepRow {
 }
 
 fn dep_name_of(req: &str) -> String {
-    let trimmed = req.trim();
+    let trimmed = strip_env_marker(req).trim();
     let len = trimmed
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
         .unwrap_or(trimmed.len());
@@ -92,7 +92,7 @@ fn has_version_specifier(spec: &str) -> bool {
 }
 
 fn pep508_unpinned(req: &str) -> Option<&'static str> {
-    let s = req.trim();
+    let s = strip_env_marker(req).trim();
     let lowered = s.to_ascii_lowercase();
     if ["@ master", "@master", "@ main", "@main", "@ head", "@head"]
         .iter()

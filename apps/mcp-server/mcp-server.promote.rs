@@ -1,17 +1,22 @@
-//! MCP `lasagna_promote`: target-phase promotion behind the same shared
-//! verification the CLI runs (domains/pipeline flow), plus the manifest
-//! commit with harness + REPO_MAP.md sync. Split out of `workers.rs`:
-//! the token-budget rule caps one file at 4200 BPE tokens.
+//! MCP `lasagna_promote` / `lasagna_demote`: target-phase transitions
+//! behind the same shared verification the CLI runs (domains/pipeline
+//! flow), plus the manifest commit with harness + REPO_MAP.md sync. Split
+//! out of `workers.rs`: the token-budget rule caps one file at 4200 BPE
+//! tokens. p3stab A4-T3: wave verification runs the canonical single-pass
+//! `verify_wave_target_phase` (no O(N) per-unit loop), with the CLI's
+//! `current_complete_blocker` parity on the failing unit; prepare() now
+//! verifies L0 first, so the shared verify paths run with
+//! `l0_verified = true` exactly like `cli.workers.rs`.
 
 use std::path::Path;
 
 use domain_containment::adapters::gix_worktree::{DetachedSignerAdapter, GixWorktreeAdapter};
 use domain_containment::flow::guard_scope::ContainmentPorts;
-use domain_containment::flow::transition::{execute_promote, execute_promote_wave};
+use domain_containment::flow::transition::{execute_demote, execute_promote, execute_promote_wave, PromoteOutcome};
 use domain_containment::ContainmentScopeHook;
 use platform_cache::adapters::memory_store::MemoryCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
-use plugin_abi::idl::hooks::PromoteOpts;
+use plugin_abi::idl::hooks::{DemoteMode, DemoteOpts, PromoteOpts};
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_sync_harnesses::SyncHarnessesPlugin;
 use serde_json::{json, Value};
@@ -22,8 +27,9 @@ use super::workers::{
 
 /// Target-phase verification, shared with the CLI through the
 /// domains/pipeline flow (one implementation, not two copies). MCP
-/// `prepare` runs no L0, so the pipeline's own L0 run stays enabled here
-/// (unlike the CLI, whose prepare already verified L0 once).
+/// `prepare` verifies L0 first (p3stab A4-T3), so the shared verify runs
+/// with `l0_verified = true` — the same posture `cli.workers.rs` passes
+/// after its own prepare.
 fn verify_unit_before_promote(
     root: &Path,
     prepared: &Prepared,
@@ -44,16 +50,19 @@ fn verify_unit_before_promote(
         Some(&scope_hook),
         Some(&cache),
         &LifecycleSddPlugin,
-        false,
+        true,
         JsonlTelemetrySink::new_trace_id(),
     ) {
         Ok(report) if report.blockers.is_empty() => Ok(()),
         Ok(report) => {
-            let blockers: Vec<String> = report
-                .blockers
-                .iter()
-                .map(|diag| format!("{}: {}", diag.rule_id, diag.message))
-                .collect();
+            let mut blockers =
+                vec![current_complete_blocker(unit, target, report.blockers.len())];
+            blockers.extend(
+                report
+                    .blockers
+                    .iter()
+                    .map(|diag| format!("{}: {}", diag.rule_id, diag.message)),
+            );
             Err((
                 USAGE_FAULT,
                 format!(
@@ -66,6 +75,99 @@ fn verify_unit_before_promote(
             ))
         }
         Err(message) => Err(fault(message)),
+    }
+}
+
+/// p3stab A4-T3 parity with `cli.workers.rs::current_complete_blocker`:
+/// the synthesized `PROMOTE_REQUIRES_CURRENT_COMPLETE` blocker rides on
+/// top of the wave/per-unit report blockers.
+fn current_complete_blocker(
+    unit: &kernel_ir::idl::workspace::UnitState,
+    target: &kernel_ir::idl::lifecycle::PhaseId,
+    errors: usize,
+) -> String {
+    format!(
+        "PROMOTE_REQUIRES_CURRENT_COMPLETE: unit `{}` must complete phase {} before entering {} ({} blocking error(s))",
+        unit.manifest.id.0,
+        unit.manifest.phase.0,
+        target.0,
+        errors
+    )
+}
+
+/// Single-pass wave verification (p3stab A4-T3): the canonical
+/// `verify_wave_target_phase` consolidation (domains/pipeline) replaces the
+/// former O(N) per-unit loop — one global pass over the simulated
+/// target-phase snapshot, blockers reported with the failing unit.
+fn verify_wave_before_promote(
+    root: &Path,
+    prepared: &Prepared,
+    target: &kernel_ir::idl::lifecycle::PhaseId,
+) -> Result<(), (i64, String)> {
+    let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
+    let cache = MemoryCacheStore::default();
+    let scope_hook = ContainmentScopeHook;
+    let hooks = mounted_hooks(Some(&telemetry));
+    match domain_pipeline::flow::verify_promote::verify_wave_target_phase(
+        root,
+        &prepared.cfg,
+        &prepared.snap,
+        target,
+        &hooks,
+        Some(&scope_hook),
+        Some(&cache),
+        &LifecycleSddPlugin,
+        JsonlTelemetrySink::new_trace_id(),
+    ) {
+        Ok(report) if report.blockers.is_empty() => Ok(()),
+        Ok(report) => {
+            let failing_unit = report
+                .blockers
+                .iter()
+                .find_map(|diag| diag.unit.clone())
+                .filter(|uid| {
+                    prepared
+                        .snap
+                        .units
+                        .get(&kernel_ir::idl::workspace::UnitId(uid.clone()))
+                        .is_some_and(|unit| {
+                            prepared
+                                .snap
+                                .lifecycle_schema
+                                .phase_rank(&unit.manifest.phase)
+                                .is_some_and(|rank| {
+                                    rank < prepared
+                                        .snap
+                                        .lifecycle_schema
+                                        .phase_rank(target)
+                                        .unwrap_or(u32::MAX)
+                                })
+                        })
+                })
+                .unwrap_or_default();
+            let mut blockers =
+                vec![format!(
+                    "PROMOTE_REQUIRES_CURRENT_COMPLETE: unit `{failing_unit}` must complete its current phase before entering {} ({} blocking error(s))",
+                    target.0,
+                    report.blockers.len()
+                )];
+            blockers.extend(
+                report
+                    .blockers
+                    .iter()
+                    .map(|diag| format!("{}: {}", diag.rule_id, diag.message)),
+            );
+            Err((
+                USAGE_FAULT,
+                format!(
+                    "wave promote verification to `{}` failed ({} blocker(s)): {}",
+                    target.0,
+                    blockers.len(),
+                    blockers.join(" | ")
+                ),
+            ))
+        }
+        Err(message) => Err(fault(format!("wave verification fault: {message}"))),
     }
 }
 
@@ -138,10 +240,10 @@ pub fn tool_promote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let sign = arg_bool(args, "sign");
     let sig = arg_str(args, "sig");
 
-    // Wave promotions (`wave` argument): every unit below the target rank
-    // verifies through the shared per-unit pipeline flow first — the
-    // canonical single-pass `verify_wave_target_phase` consolidation lives
-    // in domains/pipeline (Agent 2 scope) — then one wave execution.
+    // Wave promotions (`wave` argument): the canonical single-pass
+    // verification (domains/pipeline `verify_wave_target_phase`) runs
+    // once over the simulated target-phase snapshot (p3stab A4-T3), then
+    // one wave execution.
     if let Some(wave) = arg_str(args, "wave") {
         let target = kernel_ir::idl::lifecycle::PhaseId(wave);
         let target_rank = prepared
@@ -168,9 +270,7 @@ pub fn tool_promote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
                 target.0
             )));
         }
-        for unit in &wave_units {
-            verify_unit_before_promote(root, &prepared, unit, &target)?;
-        }
+        verify_wave_before_promote(root, &prepared, &target)?;
         let opts = PromoteOpts { wave: Some(target.clone()), dry_run };
         return match execute_promote_wave(
             root,
@@ -271,5 +371,108 @@ fn signature_denied_diag(
         symbol: None,
         snippet: None,
         actions: Vec::new(),
+    }
+}
+
+/// Structured demotion plan JSON (p3stab A4-T3 MCP tool parity):
+/// the plan (with its `restore_anchor_sha` signal when the target phase is
+/// anchored) plus blockers on refusal.
+fn demote_plan_json(plan: &plugin_abi::idl::hooks::DemotionPlan, blockers: &[kernel_ir::idl::telemetry::Diagnostic], exit_code: u8) -> Value {
+    json!({
+        "blocked": !blockers.is_empty(),
+        "exit_code": exit_code,
+        "plan": {
+            "unit": plan.unit.0,
+            "from_phase": plan.from_phase.0,
+            "to_phase": plan.to_phase.0,
+            "approval_label": plan.approval_label,
+            "cascaded_domains": plan.cascaded_domains.iter().map(|d| d.0.clone()).collect::<Vec<_>>(),
+            "restore_anchor_sha": plan.restore_anchor_sha,
+            "requires_signature": plan.requires_signature,
+        },
+        "blockers": blockers,
+    })
+}
+
+/// `lasagna_demote` (p3stab A4-T3): soft demotion through the same shared
+/// containment flow the CLI runs. `restore: true` mirrors the CLI's
+/// `--restore`: an unanchored target phase is ANCHOR_MISSING (exit 2
+/// semantics), an anchored target carries the recorded phase anchor SHA on
+/// the plan.
+pub fn tool_demote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
+    let prepared = prepare(root)?;
+    let Some(unit_id) = arg_str(args, "unit") else {
+        return Err(usage("lasagna_demote requires a `unit` argument"));
+    };
+    let Some(phase) = arg_str(args, "phase") else {
+        return Err(usage("lasagna_demote requires a `phase` argument"));
+    };
+    let reason = arg_str(args, "reason").unwrap_or_default();
+    let target = kernel_ir::idl::lifecycle::PhaseId(phase);
+    let unit = prepared
+        .snap
+        .units
+        .get(&kernel_ir::idl::workspace::UnitId(unit_id.clone()))
+        .cloned()
+        .ok_or_else(|| usage(format!("unit `{unit_id}` not found")))?;
+    if arg_bool(args, "restore") && !unit.manifest.phase_anchors.contains_key(&target) {
+        let blocker = plugin_lifecycle_sdd::restore_anchor_missing_diag(&unit, &target);
+        return Err((
+            USAGE_FAULT,
+            format!("ANCHOR_MISSING (exit {}): {}", blocker.exit_code, blocker.message),
+        ));
+    }
+    let lock_path = root.join(".lasagna/.lock");
+    let graph = graph_of(&prepared.snap);
+    let worktree = GixWorktreeAdapter;
+    let signer = DetachedSignerAdapter;
+    let ports = ContainmentPorts::new(&worktree, &signer);
+    let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
+    let opts = DemoteOpts {
+        mode: DemoteMode::Soft { cascade: arg_bool(args, "cascade") },
+        reason,
+    };
+    match execute_demote(
+        root,
+        &lock_path,
+        &unit,
+        &target,
+        &opts,
+        arg_bool(args, "sign"),
+        arg_str(args, "sig").as_deref().map(Path::new),
+        &LifecycleSddPlugin,
+        &graph,
+        &prepared.snap,
+        &ports,
+        Some(&telemetry),
+        None,
+    ) {
+        Ok(plan) => Ok(json!({
+            "exit_code": 0,
+            "demoted": [demote_plan_json(&plan, &[], 0)],
+        })),
+        Err(domain_containment::flow::guard_scope::ContainmentError::DemoteGateBlocked { plan, blockers, exit_code }) => {
+            Ok(demote_plan_json(&plan, &blockers, exit_code))
+        }
+        Err(domain_containment::flow::guard_scope::ContainmentError::DemoteSignatureDenied { plan, reason }) => {
+            let blocker = kernel_ir::idl::telemetry::Diagnostic {
+                rule_id: "MISSING_CRYPTO_SIGNATURE".to_string(),
+                severity: kernel_ir::idl::telemetry::Severity::Error,
+                domain: None,
+                file: unit.root_dir.join("manifest.yaml"),
+                span: None,
+                message: reason,
+                agent_fix_hint: "re-run with `sign` matching `.lasagna/allowed_signers`".to_string(),
+                exit_code: 2,
+                pipeline_layer: kernel_ir::idl::telemetry::PipelineLayer::L6,
+                unit: Some(unit.manifest.id.0.clone()),
+                phase: Some(plan.from_phase.clone()),
+                symbol: None,
+                snippet: None,
+                actions: Vec::new(),
+            };
+            Ok(demote_plan_json(&plan, &[blocker], 2))
+        }
+        Err(err) => Err(fault(format!("demote fault: {err:?}"))),
     }
 }

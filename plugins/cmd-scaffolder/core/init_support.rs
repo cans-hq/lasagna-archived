@@ -1,6 +1,155 @@
 use std::path::PathBuf;
 
+use kernel_ir::idl::config::UnitRootRule;
 use kernel_ir::idl::workspace::{BaselineEntry, BaselineFile, ContractMode, UnitKind, UnitState, WorkspaceSnapshot};
+
+/// p3stab A4-T2: the `lasagna init` topology flags (`--unit-root`, `--allow`,
+/// `--legacy`, `--adopt`), parsed once and applied to both the augmented
+/// `WorkspaceSnapshot` plan and the synthesized control plane so they stop
+/// being silently ignored after validation.
+#[derive(Debug, Clone, Default)]
+pub struct InitFlagPlan {
+    /// Extra `topology.units.unit_roots` glob keys (`--unit-root <glob>`).
+    pub unit_roots: Vec<String>,
+    /// Extra `topology.root_allowlist` entries (`--allow <path>`).
+    pub allow: Vec<String>,
+    /// Extra `topology.legacy_paths` entries (`--legacy <dir>`).
+    pub legacy: Vec<String>,
+    /// `--adopt`: explicit acknowledgment that existing snapshot units are
+    /// adopted at their snapshot phases (day-1 posture stays truthful).
+    pub adopt: bool,
+}
+
+impl InitFlagPlan {
+    pub fn is_default(&self) -> bool {
+        self.unit_roots.is_empty() && self.allow.is_empty() && self.legacy.is_empty() && !self.adopt
+    }
+}
+
+/// Parse the topology flags off a raw `lasagna init` argv (comma lists and
+/// repeated occurrences both accumulate; every flag already passed the
+/// unknown-flag whitelist in `build_init_report`).
+pub fn parse_init_flag_plan(args: &[String]) -> Result<InitFlagPlan, PluginErr> {
+    let collect = |flag: &str| -> Result<Vec<String>, PluginErr> {
+        let mut out = Vec::new();
+        let mut idx = 0;
+        while idx < args.len() {
+            if args[idx] == flag {
+                let Some(value) = args.get(idx + 1) else {
+                    return Err(PluginErr {
+                        code: "SCAFFOLD_USAGE".into(),
+                        message: format!("`{flag}` requires a value"),
+                    });
+                };
+                for part in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !out.contains(&part.to_string()) {
+                        out.push(part.to_string());
+                    }
+                }
+                idx += 2;
+                continue;
+            }
+            idx += 1;
+        }
+        Ok(out)
+    };
+    Ok(InitFlagPlan {
+        unit_roots: collect("--unit-root")?,
+        allow: collect("--allow")?,
+        legacy: collect("--legacy")?,
+        adopt: args.iter().any(|arg| arg == "--adopt"),
+    })
+}
+
+/// Normalize a `--unit-root` glob into a `unit_roots` map key: a bare root
+/// (`services`) gains the `/*` suffix; an already-globbed key passes through.
+fn normalize_unit_root_key(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.contains('*') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/*")
+    }
+}
+
+/// Apply the flag plan to a snapshot clone: the augmented snapshot (REPO_MAP,
+/// day-1 baseline, posture) and the scaffold planner then see the exact
+/// topology the flags requested instead of the silent no-op.
+pub fn apply_init_flags_to_snapshot(
+    snapshot: &WorkspaceSnapshot,
+    plan: &InitFlagPlan,
+) -> WorkspaceSnapshot {
+    let mut flagged = snapshot.clone();
+    for entry in &plan.allow {
+        if !flagged.config.topology.root_allowlist.contains(entry) {
+            flagged.config.topology.root_allowlist.push(entry.clone());
+        }
+    }
+    for dir in &plan.legacy {
+        if !flagged.config.topology.legacy_paths.contains(dir) {
+            flagged.config.topology.legacy_paths.push(dir.clone());
+        }
+    }
+    for glob in &plan.unit_roots {
+        flagged
+            .config
+            .topology
+            .units
+            .unit_roots
+            .entry(normalize_unit_root_key(glob))
+            .or_insert_with(|| UnitRootRule { kind: None, from_manifest: true });
+    }
+    flagged
+}
+
+/// Splice the flag plan into a control-plane YAML (the bootstrap synthesis
+/// writes this text as `lasagna.yaml`): `root_allowlist` gains the `--allow`
+/// entries, `legacy_paths` the `--legacy` dirs, and `unit_roots` the
+/// `--unit-root` globs (as `from_manifest: true` rules). A default plan
+/// returns the template untouched.
+pub fn apply_init_flags_to_control_plane(raw: &str, plan: &InitFlagPlan) -> String {
+    if plan.is_default() {
+        return raw.to_string();
+    }
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_allowlist = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("- \"") && in_allowlist {
+            out_lines.push(line.to_string());
+            // Insert extra allowlist entries after the last list item of the
+            // block: the template's root_allowlist ends with `- "docs/**"`.
+            if trimmed == "- \"docs/**\"" {
+                for entry in &plan.allow {
+                    out_lines.push(format!("    - \"{entry}\""));
+                }
+            }
+            continue;
+        }
+        in_allowlist = line.trim_start().starts_with("root_allowlist:");
+        if line.trim_start() == "legacy_paths: []" {
+            let quoted: Vec<String> = plan.legacy.iter().map(|d| format!("\"{d}\"")).collect();
+            let indent = line[..line.find("legacy_paths").unwrap_or(0)].to_string();
+            out_lines.push(format!("{indent}legacy_paths: [{}]", quoted.join(", ")));
+            continue;
+        }
+        if trimmed.starts_with("\"infra/*\":") {
+            out_lines.push(line.to_string());
+            for glob in &plan.unit_roots {
+                let key = normalize_unit_root_key(glob);
+                out_lines.push(format!("      \"{key}\": {{ from_manifest: true }}"));
+            }
+            continue;
+        }
+        out_lines.push(line.to_string());
+    }
+    let mut out = out_lines.join("\n");
+    if raw.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 
 /// Day-1 baseline entries from in-memory L1–L3 static checks over the
 /// snapshot (no pipeline binding: `cmd-scaffolder` cannot call

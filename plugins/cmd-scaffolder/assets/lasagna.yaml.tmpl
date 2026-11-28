@@ -191,13 +191,10 @@ containment:
       - "**/temp.*"
 plugins:
   lockfile: lasagna.lock
-  index_cache: .lasagna/plugins.idx
-  remote:
-    allowed_schemes: [github, git+https, https]
-    require_immutable_rev: true
-    enforce_offline_runtime: true
-    timeout_ms: 15000
-    download_dir: .lasagna/cache/sources
+  # p3stab A4: `index_cache` / `remote` stay out — the frozen
+  # `PluginsConfig` contract (deny_unknown_fields) accepts `lockfile` +
+  # `builtin_enabled` only; a template key the schema rejects would make
+  # `default_control_plane()` fail and bootstrap `lasagna init` unloadable.
   builtin_enabled:
     - lang-rust
     - lang-typescript

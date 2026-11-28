@@ -176,6 +176,12 @@ fn unpinned_dependency_gate(
             continue;
         }
         for req in require_entries(text) {
+            // Transitive `// indirect` requirements are go's bookkeeping for
+            // the module graph, not a pin this unit chose: consistent with
+            // unused_dependency_gate, they are exempt from the pin audit.
+            if req.indirect {
+                continue;
+            }
             if req.version == "master" || req.version == "main" || req.version == "latest" {
                 diags.push(semantic_diag(
                     "rule-dag-purity/require-pinned-dependencies",

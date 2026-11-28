@@ -6,26 +6,7 @@ use crate::ports::RustWorkspacePort;
 pub struct FsCargoAdapter;
 
 fn package_name_of(manifest: &str) -> Option<String> {
-    let mut in_package_table = false;
-    for raw_line in manifest.lines() {
-        let line = raw_line.trim();
-        if let Some(header) = line.strip_prefix('[') {
-            let header = header.strip_suffix(']').unwrap_or(header);
-            in_package_table = header.trim() == "package";
-            continue;
-        }
-        if !in_package_table || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if key.trim() == "name" {
-            let trimmed = value.trim();
-            let inner = trimmed.strip_prefix('"').unwrap_or(trimmed);
-            let inner = inner.strip_suffix('"').unwrap_or(inner);
-            return Some(inner.to_string());
-        }
-    }
-    None
+    crate::core::resolver::package_name_of(manifest)
 }
 
 impl RustWorkspacePort for FsCargoAdapter {

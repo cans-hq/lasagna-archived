@@ -49,34 +49,21 @@
 (macro_invocation macro: (identifier) @purity_macro (#match? @purity_macro "^debug_assert")) @purity
 
 ; @lasagna-query flow_math
+; Binary arithmetic at every body position: top-level, let/return/statement,
+; if/while/for/loop tails, match arms, else blocks, closures, nested blocks,
+; compound assignments.
 (function_item
   name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "+") @flow_math))
-(function_item
-  name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "-") @flow_math))
-(function_item
-  name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "*") @flow_math))
-(function_item
-  name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "/") @flow_math))
-(function_item
-  name: (identifier) @flow_fn
-  body: (block (binary_expression operator: "%") @flow_math))
-; arithmetic bound into let declarations: `let x = a + b;`
+  body: (block (binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math))
 (function_item
   name: (identifier) @flow_fn
   body: (block (let_declaration value: (binary_expression) @flow_math)))
-; arithmetic in return statements
 (function_item
   name: (identifier) @flow_fn
   body: (block (return_expression (binary_expression) @flow_math)))
-; arithmetic as expression statements
 (function_item
   name: (identifier) @flow_fn
   body: (block (expression_statement (binary_expression) @flow_math)))
-; tail expressions of if/while/for/loop blocks
 (function_item
   name: (identifier) @flow_fn
   body: (block (if_expression consequence: (block (binary_expression) @flow_math))))
@@ -89,36 +76,62 @@
 (function_item
   name: (identifier) @flow_fn
   body: (block (loop_expression body: (block (binary_expression) @flow_math))))
-; nested operands of a top-level binary expression: `a + b * c`
 (function_item
   name: (identifier) @flow_fn
   body: (block (binary_expression left: (binary_expression) @flow_math)))
 (function_item
   name: (identifier) @flow_fn
   body: (block (binary_expression right: (binary_expression) @flow_math)))
+(match_arm
+  value: (binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math)
+(else_clause
+  (block (binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math))
+(closure_expression
+  body: (binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math)
+(block
+  (block (binary_expression operator: ["+" "-" "*" "/" "%"]) @flow_math))
+(function_item
+  name: (identifier) @flow_fn
+  body: (block (expression_statement (compound_assignment_expr operator: ["+=" "-=" "*=" "/=" "%="]) @flow_math)))
 
 ; @lasagna-query loop_io
-; any port/adapter/client call (method call on a `self.<field>` receiver,
-; direct or chained) inside a loop body, in statement, let, return or tail
-; position — not just the hardcoded identifier `ports`.
-(for_expression body: (block
-  [(expression_statement (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (let_declaration value: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (return_expression (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (assignment_expression right: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io]))
-(while_expression body: (block
-  [(expression_statement (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (let_declaration value: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (return_expression (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (assignment_expression right: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io]))
-(loop_expression body: (block
-  [(expression_statement (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (let_declaration value: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (return_expression (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (assignment_expression right: (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io)
-   (call_expression function: [(field_expression value: (self)) (field_expression value: (field_expression value: (self)))] @loop_recv) @loop_io]))
+; I/O calls inside loop bodies: `self.<field>` port receivers (direct or
+; chained) and I/O-shaped callees (local-receiver methods, free functions,
+; module paths), plus `.map`/`.for_each` closures performing calls. Pure
+; collection calls (`push`, `insert`) never match the callee shapes.
+(for_expression
+  body: (block
+  [   (expression_statement (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io)
+   (let_declaration value: (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io)
+   (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io
+  ]
+  )
+  (#match? @loop_fn "^(self\\.[a-z_0-9.:]*|(?:[a-z_0-9:]*[.:])?(?:read|write|open|send|recv|fetch|flush|sync|commit|persist|save|load)[a-z_0-9]*)"))
+(while_expression
+  body: (block
+  [   (expression_statement (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io)
+   (let_declaration value: (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io)
+   (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io
+  ]
+  )
+  (#match? @loop_fn "^(self\\.[a-z_0-9.:]*|(?:[a-z_0-9:]*[.:])?(?:read|write|open|send|recv|fetch|flush|sync|commit|persist|save|load)[a-z_0-9]*)"))
+(loop_expression
+  body: (block
+  [   (expression_statement (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io)
+   (let_declaration value: (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io)
+   (call_expression function: [(identifier) (scoped_identifier) (field_expression)] @loop_fn) @loop_io
+  ]
+  )
+  (#match? @loop_fn "^(self\\.[a-z_0-9.:]*|(?:[a-z_0-9:]*[.:])?(?:read|write|open|send|recv|fetch|flush|sync|commit|persist|save|load)[a-z_0-9]*)"))
+; iterator closures performing I/O-shaped or port-receiver calls
+(call_expression
+  function: (field_expression field: (field_identifier) @loop_iter (#any-of? @loop_iter "map" "for_each"))
+  arguments: (arguments (closure_expression body: (call_expression function: (field_expression value: [(self) (identifier)] field: (field_identifier) @loop_fn))))
+  (#match? @loop_fn "^(self\\.[a-z_0-9.:]*|(?:[a-z_0-9:]*[.:])?(?:read|write|open|send|recv|fetch|flush|sync|commit|persist|save|load)[a-z_0-9]*)")) @loop_io
+(call_expression
+  function: (field_expression field: (field_identifier) @loop_iter (#any-of? @loop_iter "map" "for_each"))
+  arguments: (arguments (closure_expression body: (call_expression function: [(identifier) (scoped_identifier)] @loop_fn)))
+  (#match? @loop_fn "^(self\\.[a-z_0-9.:]*|(?:[a-z_0-9:]*[.:])?(?:read|write|open|send|recv|fetch|flush|sync|commit|persist|save|load)[a-z_0-9]*)")) @loop_io
 
 ; @lasagna-query primitives
 (field_declaration name: (field_identifier) @field type: (type_identifier) @type) @primitives
@@ -126,15 +139,23 @@
 (function_item parameters: (parameters (parameter pattern: (identifier) @field type: (type_identifier) @type))) @primitives
 
 ; @lasagna-query slop
-; early `return <literal>;` arms are ordinary control flow and stay legal;
-; the slop shape is a whole-body literal, captured below.
-; implicit tail-expression returns: `fn f() -> bool { true }`
+; Slop shapes: whole-body literals (implicit or explicit `return <lit>;`)
+; and dummy carriers (`Ok(())`, `Ok(true)`, `Some(<lit>)`) as the whole body.
 (function_item
   return_type: (_) @ret_ty
   body: (block
     [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)] @tail_lit) @slop_body) @slop
+(function_item
+  return_type: (_) @ret_ty
+  body: (block
+    . (expression_statement (return_expression . [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal)] @tail_lit .)) .) @slop_body) @slop
+(function_item
+  return_type: (_) @ret_ty
+  body: (block
+    . (call_expression
+        function: (identifier) @carrier (#any-of? @carrier "Ok" "Some")
+        arguments: (arguments . [(boolean_literal) (integer_literal) (float_literal) (string_literal) (char_literal) (unit_expression)] .)) .) @slop_body) @slop
 (function_item name: (identifier) @fn parameters: (parameters) @params body: (block (expression_statement (call_expression arguments: (arguments) @args) @call))) @slop
-; tail-expression call hops: `{ port.submit(id, qty) }` without a `;`
 (function_item
   name: (identifier) @fn
   parameters: (parameters) @params
@@ -152,8 +173,8 @@
 (mod_item name: (identifier) @stems)
 
 ; @lasagna-query erasure
-; enclosing let bindings of fallible-looking calls: `let _ = fs::read(...)`,
-; `let _count = sink.write_all(..)` — the whole statement is captured so the
-; underscore-binding erasure detectors see the binding shape.
+; enclosing let bindings of fallible-looking calls: `let _ = fs::read(..)`,
+; `let _c = sink.write_all(..)` — the binding shape stays visible to the
+; erasure detectors.
 (let_declaration value: (call_expression) @erased_call) @erasure
 (let_declaration value: (try_expression) @erased_call) @erasure

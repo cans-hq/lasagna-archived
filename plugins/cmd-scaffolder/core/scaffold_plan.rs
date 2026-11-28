@@ -210,7 +210,16 @@ pub fn flag_value(args: &[String], flag: &str) -> Result<Option<String>, PluginE
 }
 
 pub(crate) fn lang_flag(args: &[String]) -> Result<Option<String>, PluginErr> {
-    flag_value(args, "--language").or_else(|_| flag_value(args, "--lang"))
+    // p3stab A4-T2: `--language` was an undocumented alias — rejected
+    // loudly (never silently ignored) in favor of the canonical `--lang`
+    // (no smoke test pins the old spelling).
+    if args.iter().any(|arg| arg == "--language") {
+        return Err(PluginErr {
+            code: "SCAFFOLD_USAGE".into(),
+            message: "`--language` is retired; pass `--lang <l>`".into(),
+        });
+    }
+    flag_value(args, "--lang")
 }
 
 /// `lasagna scaffold <kind> <id> [--language <l>]`: P0 skeleton writes.

@@ -5,14 +5,14 @@ use kernel_ir::idl::lifecycle::ApprovalPolicy;
 use kernel_ir::idl::telemetry::{
     AgentAction, AgentActionKind, Diagnostic, LayerStatus,
 };
-use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::workspace::{ContractMode, UnitKind, WorkspaceSnapshot};
-use plugin_abi::idl::hooks::PluginErr;
+use kernel_ir::idl::workspace::{UnitId, UnitKind, WorkspaceSnapshot};
+use plugin_abi::idl::hooks::{PluginErr, RepoMapSummary, RepoMapUnitEntry};
 
 use super::scaffold_plan::manifest_yaml_for;
 use super::scaffold_plan::{
     augment_snapshot, schema_rank, BANNED_ID_SUFFIXES, BASELINE_REL, LOCKFILE_REL, REPO_MAP_REL,
 };
+use super::init_support::InitFlagPlan;
 
 /// Scaffold mass floor below which `init` emits the low-mass ROI warning
 /// (ARCH §8.6: repos under 5,000 LOC).
@@ -20,65 +20,56 @@ pub const LOW_MASS_LOC_FLOOR: u64 = 5_000;
 
 /// Render `REPO_MAP.md` from a `WorkspaceSnapshot`.
 ///
-/// Byte-identical to `domains/pipeline`'s `build_repo_map_markdown`: the
-/// strict parity check in the writer port compares the on-disk map against
-/// that renderer, so both must agree line-for-line (both are pure functions
-/// over the same IR; `cmd-scaffolder` cannot bind `domains/*` per the DAG
-/// law, so the table format is mirrored here).
+/// Byte-identical to `sync-harnesses`' `render_repo_map_markdown` (p3stab
+/// A4-T2: one canonical 3-column schema — `| Unit | Phase | Depends On |`
+/// — so `init`/`domain add`/`contract` and `check`/`promote` emit the
+/// exact same `REPO_MAP.md`). Both are pure functions over the same IR;
+/// `cmd-scaffolder` cannot bind `plugins/sync-harnesses` or `domains/*`
+/// per the DAG law, so the table format is mirrored here.
 pub fn render_repo_map(snapshot: &WorkspaceSnapshot) -> String {
-    let mut title_phase = snapshot
-        .lifecycle_schema
-        .phases
-        .first()
-        .map(|spec| spec.id.0.clone())
-        .unwrap_or_else(|| snapshot.lifecycle_schema.initial_phase.0.clone());
-    let mut rows: Vec<(String, &'static str, String, &'static str, String)> = Vec::new();
-    for (uid, unit) in &snapshot.units {
-        let phase = unit.manifest.phase.0.clone();
-        if schema_rank(snapshot, &unit.manifest.phase)
-            > schema_rank(snapshot, &PhaseId(title_phase.clone()))
-        {
-            title_phase = phase.clone();
-        }
-        let mode = match unit.manifest.contract_mode {
-            ContractMode::Owned => "owned",
-            ContractMode::Consumer => "consumer",
-        };
-        let deps = if unit.manifest.depends_on.is_empty() {
-            "—".to_string()
-        } else {
-            unit.manifest
-                .depends_on
-                .iter()
-                .map(|pin| pin.contract_id.0.clone())
-                .collect::<Vec<String>>()
-                .join(", ")
-        };
-        rows.push((uid.0.clone(), kind_str(unit.manifest.kind), phase, mode, deps));
-    }
-    rows.sort();
-    let mut out = String::new();
-    out.push_str(&format!("# REPO_MAP.md (Phase: {title_phase})\n\n"));
-    out.push_str("| Unit | Kind | Phase | Mode | Depends On |\n");
-    out.push_str("|---|---|---|---|---|\n");
-    for (unit, kind, phase, mode, deps) in rows {
-        out.push_str(&format!("| `{unit}` | `{kind}` | `{phase}` | `{mode}` | {deps} |\n"));
-    }
-    out
+    let units: Vec<RepoMapUnitEntry> = snapshot
+        .units
+        .values()
+        .map(|unit| RepoMapUnitEntry {
+            unit: UnitId(unit.manifest.id.0.clone()),
+            phase: unit.manifest.phase.clone(),
+            depends_on: unit.manifest.depends_on.iter().map(|pin| pin.contract_id.clone()).collect(),
+        })
+        .collect();
+    render_repo_map_markdown(&RepoMapSummary { units, config: snapshot.config.clone() })
 }
 
-fn kind_str(kind: Option<UnitKind>) -> &'static str {
-    match kind {
-        Some(UnitKind::Domain) | None => "domain",
-        Some(UnitKind::Kernel) => "kernel",
-        Some(UnitKind::Plugin) => "plugin",
-        Some(UnitKind::Contract) => "contract",
-        Some(UnitKind::App) => "app",
-        Some(UnitKind::Frontend) => "frontend",
-        Some(UnitKind::Platform) => "platform",
-        Some(UnitKind::Package) => "package",
-        Some(UnitKind::Infra) => "infra",
+/// Mirror of `sync-harnesses/core/fence_render::render_repo_map_markdown`
+/// (byte-identical output; the sync plugin is the canonical renderer the
+/// pipeline and containment write through — p3stab A4-T2 parity).
+fn render_repo_map_markdown(map: &RepoMapSummary) -> String {
+    let top = map
+        .units
+        .iter()
+        .map(|u| u.phase.0.as_str())
+        .max()
+        .unwrap_or("P0");
+    let mut lines: Vec<String> = vec![
+        format!("# REPO_MAP.md (Phase: {top})"),
+        String::new(),
+        "| Unit | Phase | Depends On |".to_string(),
+        "|---|---|---|".to_string(),
+    ];
+    for unit in &map.units {
+        let deps: Vec<String> = unit
+            .depends_on
+            .iter()
+            .map(|d| format!("`{}`", d.0))
+            .collect();
+        lines.push(format!(
+            "| `{}` | `{}` | {} |",
+            unit.unit.0,
+            unit.phase.0,
+            if deps.is_empty() { "—".to_string() } else { deps.join(", ") }
+        ));
     }
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 fn parse_init_flag_value(args: &[String], flag: &str) -> Result<Option<String>, PluginErr> {
@@ -118,7 +109,12 @@ pub fn build_init_report(
     args: &[String],
     snapshot: &WorkspaceSnapshot,
     sniffed: &[String],
-) -> Result<(InitReport, Vec<(PathBuf, String)>), PluginErr> {
+) -> Result<(InitReport, Vec<(PathBuf, String)>, InitFlagPlan), PluginErr> {
+    // p3stab A4-T2: the topology flags are applied to the snapshot the plan
+    // is built from (and its synthesized control plane downstream) instead
+    // of being silently ignored after validation.
+    let flags = super::init_support::parse_init_flag_plan(args)?;
+    let snapshot = &super::init_support::apply_init_flags_to_snapshot(snapshot, &flags);
     let cfg = &snapshot.config;
     let domains = parse_init_flag_list(args, "--domain")?;
     let preset_override = parse_init_flag_value(args, "--preset")?;
@@ -177,10 +173,23 @@ pub fn build_init_report(
         .count() as u32;
     let mut commit_steps = vec![
         format!("Pinned preset `{preset_ref}` + {} plugins → lasagna.lock", augmented.locked_plugins.len()),
-        format!("Adopted {existing_units} existing unit(s) at their snapshot phases ({posture})"),
+        format!(
+            "Adopted {existing_units} existing unit(s) at their snapshot phases ({posture}){}",
+            if flags.adopt { " (--adopt acknowledged)" } else { "" }
+        ),
         format!("Wrote day-1 baseline (.lasagna/baseline.json; {} real L1–L3 entries; existing baselines are never clobbered by the adapter)", baseline_entries.len()),
         "Synced REPO_MAP.md from the workspace snapshot".into(),
     ];
+    // p3stab A4-T2: flag effects are reported, never silently dropped.
+    for entry in &flags.allow {
+        commit_steps.push(format!("Allowlisted `{entry}` (topology.root_allowlist)"));
+    }
+    for dir in &flags.legacy {
+        commit_steps.push(format!("Marked `{dir}` legacy (topology.legacy_paths)"));
+    }
+    for glob in &flags.unit_roots {
+        commit_steps.push(format!("Declared unit root `{glob}` (topology.units.unit_roots)"));
+    }
     if !sniffed.is_empty() {
         commit_steps.push(format!("Auto-sniffed build manifests: {}", sniffed.join(", ")));
     }
@@ -255,7 +264,7 @@ pub fn build_init_report(
             },
         ],
     };
-    Ok((report, writes))
+    Ok((report, writes, flags))
 }
 
 fn trace_id_of(snapshot: &WorkspaceSnapshot) -> [u8; 16] {

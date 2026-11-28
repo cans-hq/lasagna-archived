@@ -19,6 +19,24 @@ pub fn default_control_plane() -> Result<kernel_ir::idl::config::ResolvedGlobalC
     core::init_support::default_control_plane()
 }
 
+/// p3stab A4-T2: parse the `lasagna init` topology flags off a raw argv
+/// (`--unit-root`/`--allow`/`--legacy`/`--adopt`) so the CLI bootstrap path
+/// can synthesize a flag-aware control plane with the same pure plan the
+/// scaffolder core applies.
+pub fn parse_init_flag_plan(argv: &[String]) -> Result<core::init_support::InitFlagPlan, String> {
+    core::init_support::parse_init_flag_plan(argv)
+        .map_err(|err| err.message)
+}
+
+/// p3stab A4-T2: splice the flag plan into control-plane YAML text (the
+/// pure transform the scaffolder flow applies to the bootstrap synthesis).
+pub fn apply_init_flags_to_control_plane(
+    raw: &str,
+    plan: &core::init_support::InitFlagPlan,
+) -> String {
+    core::init_support::apply_init_flags_to_control_plane(raw, plan)
+}
+
 impl CommandPlugin for CmdScaffolderPlugin {
     fn spec(&self) -> CommandSpec { flow::spec() }
     fn run(

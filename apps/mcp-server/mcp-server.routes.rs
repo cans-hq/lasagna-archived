@@ -107,6 +107,12 @@ fn next_session_id() -> String {
     format!("{n:x}-{nanos:x}")
 }
 
+/// Maximum accepted HTTP body (`Content-Length`) per request — a bigger
+/// declared length is refused before any allocation (p3stab A4-T3 DoS
+/// fix: HTTP 413 Payload Too Large, never a `vec![0u8; N]` of
+/// attacker-controlled N).
+const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+
 /// Minimal HTTP/1.1 request read: request line + headers + `Content-Length`
 /// body. Returns `(method, target, body)`.
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
@@ -139,6 +145,20 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)
                 content_length = value.trim().parse().unwrap_or(0);
             }
         }
+    }
+    // Bound the allocation BEFORE `vec![0u8; content_length]` (p3stab
+    // A4-T3): an oversized declared length is answered with HTTP 413 on
+    // the same connection and the request read aborts.
+    if content_length > MAX_BODY_BYTES {
+        let body = b"{\"error\":\"payload too large\"}";
+        let head = format!(
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body);
+        let _ = stream.flush();
+        return None;
     }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {

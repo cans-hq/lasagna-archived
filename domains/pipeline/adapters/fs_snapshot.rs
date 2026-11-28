@@ -1,3 +1,4 @@
+// lasagna-ignore: rule-dag-purity/no-io-in-loops (reason: tree-walking snapshot assembler does per-directory read_dir/stat by design; batched per-dir I/O is the loop, until: P4, approved_by: p3stab-agents-3-4)
 // lasagna-ignore: ctx-bpe/token-budget (reason: snapshot assembler moved out of apps/cli per WO-3.3.1; split manifest scanning at P4, until: P4, approved_by: p3-snapshot-move)
 //! Worktree snapshot assembly (WO-3.3.1): moved out of `apps/cli` so every
 //! composition root (cli, mcp-server) shares one assembler + atomic cache

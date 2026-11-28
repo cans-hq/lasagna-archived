@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use kernel_ir::idl::audit::TelemetrySink;
-use kernel_ir::idl::telemetry::{CheckOptions, ExecutionScope};
+use kernel_ir::idl::telemetry::{CheckOptions, ExecutionScope, Severity};
 use serde_json::{json, Value};
 
 use domain_containment::adapters::gix_worktree::{DetachedSignerAdapter, GixWorktreeAdapter};
@@ -63,11 +63,75 @@ pub(crate) fn arg_bool(args: &Value, key: &str) -> bool {
 }
 
 pub(crate) fn prepare(root: &Path) -> Result<Prepared, (i64, String)> {
+    // L0 tamper check runs BEFORE parsing lasagna.yaml (p3stab A4-T3,
+    // matching apps/cli/cli.wiring.rs::prepare_inner): a tampered control
+    // plane must surface the L0 tamper (HARD_LOCK_TAMPER, exit 6
+    // semantics) instead of a downstream parse fault, and nothing reads
+    // `lasagna.yaml` before L0 is clean.
+    let scope_hook = ContainmentScopeHook;
+    let default_locks = [
+        ".git/**".to_string(),
+        ".lasagna/**".to_string(),
+        "lasagna.yaml".to_string(),
+        "lasagna.lock".to_string(),
+        "AGENTS.md".to_string(),
+    ];
+    let l0_probe = scope_hook
+        .verify_l0_hard_locks(root, &default_locks)
+        .map_err(|err| fault(format!("L0 scope fault: {}", err.message)))?;
     let raw = std::fs::read_to_string(root.join("lasagna.yaml"))
         .map_err(|err| fault(format!("cannot read lasagna.yaml ({}): {err}", root.display())))?;
     enforce_yaml_strict(&raw, "lasagna.yaml").map_err(fault)?;
-    let cfg: kernel_ir::idl::config::ResolvedGlobalConfig = serde_yml::from_str(&raw)
-        .map_err(|err| usage(format!("lasagna.yaml failed schema validation: {err}")))?;
+    let cfg: kernel_ir::idl::config::ResolvedGlobalConfig = match serde_yml::from_str(&raw) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            // Tamper precedence: when L0 already flagged a HARD_LOCK_TAMPER
+            // (exit 6), the tampered `lasagna.yaml` may no longer parse —
+            // the tamper is the primary fault, not the parse error.
+            if let Some(tamper) = l0_probe
+                .iter()
+                .find(|diag| diag.severity == Severity::Error && diag.exit_code == 6)
+            {
+                return Err(fault(format!(
+                    "HARD_LOCK_TAMPER (L0, exit {}): {}",
+                    tamper.exit_code, tamper.message
+                )));
+            }
+            return Err(usage(format!("lasagna.yaml failed schema validation: {err}")));
+        }
+    };
+    // Configured locks beyond the defaults are verified once more (the
+    // pre-config probe already covered the default list).
+    let extra_locks: Vec<String> = cfg
+        .containment
+        .hard_control_locks
+        .iter()
+        .filter(|lock| !default_locks.contains(lock))
+        .cloned()
+        .collect();
+    let reader = FsWorkspaceReader;
+    let l0_extra = if extra_locks.is_empty() {
+        Vec::new()
+    } else {
+        scope_hook
+            .verify_l0_hard_locks(root, &extra_locks)
+            .map_err(|err| fault(format!("L0 scope fault: {}", err.message)))?
+    };
+    let l0_files = reader
+        .verify_l0_lockfiles(root)
+        .map_err(|err| fault(format!("L0 lockfile fault: {err:?}")))?;
+    if l0_probe.iter().chain(l0_extra.iter()).chain(l0_files.iter()).any(|diag| diag.severity == Severity::Error) {
+        let first = l0_probe
+            .iter()
+            .chain(l0_extra.iter())
+            .chain(l0_files.iter())
+            .find(|diag| diag.severity == Severity::Error)
+            .expect("error diagnostic present");
+        return Err(fault(format!(
+            "L0 integrity fault (exit {}): {}",
+            first.exit_code, first.message
+        )));
+    }
     let (presets, plugins) = super::wiring::locked_state_of(root, &cfg).map_err(usage)?;
     let mut snap = FsSnapshotAssembler
         .assemble_snapshot(root, &cfg, &presets, &plugins)
@@ -226,4 +290,125 @@ pub fn tool_sweep(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     .map_err(|err| fault(format!("sweep fault: {err:?}")))?;
     let exit_code = u32::from(report.exit_code);
     Ok(json!({ "exit_code": exit_code, "quarantine_id": report.quarantine_id, "report": serde_json::to_value(&report).unwrap_or(Value::Null) }))
+}
+
+/// `lasagna_domain_add` (p3stab A4-T3 MCP tool parity): the scaffolder's
+/// `domain add` flow through the shared composition (the CLI routes the same
+/// CmdScaffolderPlugin; the 2PC commit rides the scaffolder's IO port).
+pub fn tool_domain_add(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
+    let prepared = prepare(root)?;
+    let Some(id) = arg_str(args, "id") else {
+        return Err(usage("lasagna_domain_add requires an `id` argument"));
+    };
+    let mut argv = vec!["domain".to_string(), "add".to_string(), id];
+    if let Some(lang) = arg_str(args, "lang") {
+        argv.push("--lang".to_string());
+        argv.push(lang);
+    }
+    if let Some(layout) = arg_str(args, "layout") {
+        argv.push("--layout".to_string());
+        argv.push(layout);
+    }
+    let exit = plugin_abi::idl::hooks::CommandPlugin::run(
+        &plugin_cmd_scaffolder::CmdScaffolderPlugin,
+        &argv,
+        Some(&prepared.snap),
+        None,
+        None,
+    );
+    let code = exit.0;
+    if code == 0 {
+        Ok(json!({
+            "exit_code": code,
+            "domain": argv[2],
+            "committed": ["manifest.yaml", "AGENT.md", "REPO_MAP.md"],
+        }))
+    } else {
+        Err((USAGE_FAULT, format!("domain add failed (exit {code})")))
+    }
+}
+
+/// `lasagna_preset` (p3stab A4-T3 MCP tool parity): preset list / validate
+/// / pin through the scaffolder flow.
+pub fn tool_preset(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
+    let prepared = prepare(root)?;
+    let verb = arg_str(args, "verb").unwrap_or_else(|| "list".to_string());
+    let mut argv = vec!["preset".to_string(), verb.clone()];
+    if let Some(preset) = arg_str(args, "preset") {
+        argv.push(preset);
+    }
+    let exit = plugin_abi::idl::hooks::CommandPlugin::run(
+        &plugin_cmd_scaffolder::CmdScaffolderPlugin,
+        &argv,
+        Some(&prepared.snap),
+        None,
+        None,
+    );
+    let code = exit.0;
+    if code == 0 {
+        Ok(json!({
+            "exit_code": code,
+            "verb": verb,
+            "locked_presets": prepared.snap.locked_presets.keys().cloned().collect::<Vec<_>>(),
+        }))
+    } else {
+        Err((USAGE_FAULT, format!("preset `{verb}` failed (exit {code})")))
+    }
+}
+
+/// `lasagna_plugin` (p3stab A4-T3 MCP tool parity): `list` (built-ins +
+/// locked plugin ledger) or `doctor` (offline/immutable pin health; a zero
+/// sha256 digest on a locked entry is a fault).
+pub fn tool_plugin(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
+    let prepared = prepare(root)?;
+    let verb = arg_str(args, "verb").unwrap_or_else(|| "list".to_string());
+    match verb.as_str() {
+        "list" => {
+            let builtins: Vec<String> = prepared.cfg.plugins.builtin_enabled.clone();
+            let locked: Vec<Value> = prepared
+                .snap
+                .locked_plugins
+                .values()
+                .map(|plugin| json!({
+                    "id": plugin.id,
+                    "sha256": hex::encode(plugin.sha256),
+                    "hooks": plugin.hooks.iter().map(|h| format!("{h:?}")).collect::<Vec<_>>(),
+                }))
+                .collect();
+            Ok(json!({ "exit_code": 0, "builtin": builtins, "locked": locked }))
+        }
+        "doctor" => {
+            let mut rows: Vec<Value> = prepared
+                .cfg
+                .plugins
+                .builtin_enabled
+                .iter()
+                .map(|id| json!({ "id": id, "runtime": "builtin", "passed": true, "diagnostic": "statically linked, built-in enabled" }))
+                .collect();
+            let mut faults: Vec<String> = Vec::new();
+            for plugin in prepared.snap.locked_plugins.values() {
+                let zero_digest = plugin.sha256.iter().all(|byte| *byte == 0);
+                if zero_digest {
+                    faults.push(format!("plugin `{}`: zero sha256 digest (unpinned)", plugin.id));
+                }
+                rows.push(json!({
+                    "id": plugin.id,
+                    "runtime": "locked",
+                    "passed": !zero_digest,
+                    "diagnostic": if zero_digest { "zero sha256 digest (unpinned)" } else { "immutable pin ok" },
+                }));
+            }
+            let exit_code = if faults.is_empty() { 0 } else { 7 };
+            Ok(json!({
+                "exit_code": exit_code,
+                "lockfile": prepared.cfg.plugins.lockfile,
+                "offline": true,
+                "rows": rows,
+                "faults": faults,
+            }))
+        }
+        other => Err(usage(format!(
+            "unknown plugin verb `{other}` (list|doctor)"
+        ))),
+    }
 }

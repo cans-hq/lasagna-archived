@@ -10,7 +10,7 @@ use super::scaffold_plan::{
     REPO_MAP_REL,
 };
 
-/// `lasagna contract add <ids>... [--language <l>] [--idl <type>]`: batch-scaffold owned
+/// `lasagna contract add <ids>... [--lang <l>] [--idl <type>]`: batch-scaffold owned
 /// contract units (ARCH §4.1); `extract` plans the P1 contract + the owner
 /// re-pin (splice targets resolved by the flow via the IO port).
 pub fn plan_contract_cmd(args: &[String], snapshot: &WorkspaceSnapshot) -> Result<Vec<(PathBuf, String)>, ExitCode> {
@@ -26,7 +26,7 @@ pub fn plan_contract_cmd(args: &[String], snapshot: &WorkspaceSnapshot) -> Resul
                     skip_next = false;
                     continue;
                 }
-                if matches!(arg.as_str(), "--language" | "--lang" | "--idl") {
+                if matches!(arg.as_str(), "--lang" | "--idl") {
                     skip_next = true;
                     continue;
                 }

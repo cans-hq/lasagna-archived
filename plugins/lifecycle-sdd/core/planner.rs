@@ -824,6 +824,29 @@ fn cascade_consumers(snap: &WorkspaceSnapshot, root: &DomainId) -> BTreeSet<Doma
     }
     seen
 }
+/// `ANCHOR_MISSING` (p3stab A4-T1): a `--restore` demote whose target phase
+/// carries no recorded `phase_anchors` entry has nothing to rewind to — the
+/// caller (CLI/MCP demote path) emits this blocker instead of executing a
+/// silent soft-only demotion under a restore request. The frozen
+/// `DemoteMode` ABI has no `Restore` variant, so the request arrives as a
+/// CLI-side flag validated before `plan_demote_unit` runs.
+pub fn restore_anchor_missing_diag(
+    unit: &UnitState,
+    target: &PhaseId,
+) -> Diagnostic {
+    lifecycle_diag(
+        "lifecycle-sdd/anchor-missing",
+        Severity::Error,
+        unit,
+        &unit.manifest.phase,
+        format!(
+            "restore to phase {} refused: unit `{}` has no phase anchor for the target phase (ANCHOR_MISSING)",
+            target.0, unit.manifest.id.0
+        ),
+        "restore needs an anchored target: pick a phase the unit recorded an anchor for, or demote --soft",
+    )
+}
+
 pub fn plan_demote_unit(
     unit: &UnitState,
     target: &PhaseId,
@@ -881,21 +904,13 @@ pub fn plan_demote_unit(
         ));
     }
     let cascade = matches!(opts.mode, DemoteMode::Soft { cascade: true });
-    // Demotions are soft phase/anchor transitions only (codegendrop: the
-    // destructive `--restore` code-wiping path is retired; a restore-shaped
-    // mode is treated as a plain soft demotion, and the historical
-    // `restore_anchor_sha` stays unpopulated on the plan).
-    if !matches!(opts.mode, DemoteMode::Soft { cascade: _ }) {
-        blockers.push(lifecycle_diag(
-            "lifecycle-sdd/demote-noop",
-            Severity::Error,
-            unit,
-            current,
-            format!("demote mode {:?} is not supported; demotions are --soft phase transitions", opts.mode),
-            "re-run with --soft (optionally --cascade)",
-        ));
-    }
-    let restore_anchor_sha: Option<String> = None;
+    // A demote to a phase the unit previously left is restore-eligible: the
+    // plan carries that phase's recorded `phase_anchors` SHA so containment
+    // can rewind the unit tree to it; an unanchored target stays soft-only
+    // (`None`). The destructive code-wiping itself is containment-side; the
+    // frozen `DemoteMode` ABI (codegendrop) has no `Restore` variant, so the
+    // plan signal is the anchor SHA, not a mode flag.
+    let restore_anchor_sha: Option<String> = unit.manifest.phase_anchors.get(target).cloned();
     if let Some(spec) = target_spec {
         let (_, mount_blockers) = app_mount_gates(unit, target, spec, snap);
         blockers.extend(mount_blockers);

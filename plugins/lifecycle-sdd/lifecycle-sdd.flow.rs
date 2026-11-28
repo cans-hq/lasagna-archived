@@ -44,6 +44,10 @@ pub fn plan_demote(
     planner::plan_demote_unit(unit, target, opts, graph, snap)
 }
 
+pub fn restore_anchor_missing(unit: &UnitState, target: &PhaseId) -> Diagnostic {
+    planner::restore_anchor_missing_diag(unit, target)
+}
+
 pub fn build_manifests(
     unit: &UnitState, target: &PhaseId, anchor_sha: &str, cascaded: &[DomainId], cascade: bool, snap: &WorkspaceSnapshot,
 ) -> Vec<(PathBuf, DomainManifest)> {

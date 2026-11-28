@@ -3,32 +3,21 @@
 mod harness;
 
 use harness::*;
-/// `merged_phase_spec` union semantics: a phase override whose `rules` list
-/// carries only one rule must MERGE with (not overwrite) the preset defaults,
-/// so `zero-stubs` still fires on P3 cores.
+/// `merged_phase_spec` union semantics, preset-only form (p3stab A4-T5):
+/// root `lasagna.yaml` carries `phase_overrides: {}`, so the sdd-5 preset's
+/// P3 rules are authoritative directly — a P3 stub core still fires
+/// `zero-stubs` without any override to merge on top.
 #[test]
-fn phase_overrides_merge_union_keeps_default_rules() {
+fn preset_rules_stay_active_without_overrides() {
     let fixture = Fixture::new();
-    let root = fixture.root();
-    let yaml = std::fs::read_to_string(root.join("lasagna.yaml")).expect("yaml");
-    let start_marker = "        - { rule_id: \"rule-dag-purity/zero-stubs\", target: \"flow/**|core/**|adapters/**|routes/**|workers/**|wiring/**\" }\n";
-    let end_marker = "        - { rule_id: \"rule-topology/freeze-baseline\", target: \"**\" }\n";
-    let start = yaml.find(start_marker).expect("P3 rules head");
-    let end = yaml.find(end_marker).expect("P3 rules tail") + end_marker.len();
-    let patched = format!(
-        "{}        - {{ rule_id: \"rule-topology/rule-of-three-clones\", target: \"core/**\" }}\n{}",
-        &yaml[..start],
-        &yaml[end..]
-    );
-    std::fs::write(root.join("lasagna.yaml"), patched).expect("patch yaml");
     fixture.write_unit("merge-probe", "P3", "pub fn later() -> i32 {\n    todo!()\n}\n");
     fixture.commit_all();
     let (code, stdout, stderr) = fixture.run(&["check", "--scope", "global"]);
     let output = format!("{stdout}{stderr}");
-    assert_eq!(code, 2, "union merge keeps the P3 stub gate active (exit 2): {output}");
+    assert_eq!(code, 2, "preset P3 stub gate active (exit 2): {output}");
     assert!(
         output.contains("stub sentinel") || output.contains("zero-stubs"),
-        "the surviving default rule is reported: {output}"
+        "the preset's P3 rules are reported: {output}"
     );
 }
 
@@ -69,20 +58,69 @@ fn l0_lockfile_presence_gate() {
     );
 }
 
-/// The lockfile is presets-only now (codegendrop A1): a stale `plugins:`
-/// ledger from the removed plugin registry must fail strict YAML parsing
-/// honestly instead of being silently ignored.
+/// The lockfile plugin ledger is wired again (p3stab A4-T4): a valid
+/// `plugins:` entry parses into locked state (check stays green), while a
+/// malformed entry (bad sha256 pin) still fails the strict parse loudly.
 #[test]
-fn lockfile_rejects_the_removed_plugins_ledger() {
+fn lockfile_plugin_ledger_parses_and_faults() {
     let fixture = Fixture::new();
-    let (code, _stdout, _stderr) = fixture.run(&["check", "--strict"]);
-    assert_eq!(code, 0, "clean lockfile passes: strict check must be green");
     let lock = fixture.root().join("lasagna.lock");
-    let patched = std::fs::read_to_string(&lock)
-        .expect("lock")
-        .replace("presets:", "plugins: {}\npresets:");
-    std::fs::write(&lock, patched).expect("tamper lock");
+    let base = std::fs::read_to_string(&lock).expect("lock");
+    let with_ledger = format!(
+        "{base}\nplugins:\n  probe-plugin:\n    source: \"local:../../plugins/probe\"\n    sha256: \"{}\"\n    hooks:\n      - RulePlugin\n",
+        "a".repeat(64)
+    );
+    std::fs::write(&lock, with_ledger).expect("write ledger lock");
     fixture.commit_all();
     let (code, _stdout, stderr) = fixture.run(&["check", "--strict"]);
-    assert_ne!(code, 0, "stale plugins ledger must fail the parse: {stderr}");
+    assert_eq!(code, 0, "valid plugins ledger must parse: {stderr}");
+    let (code, _stdout, stderr) = fixture.run(&["plugin", "list"]);
+    assert_eq!(code, 0, "plugin list reads the ledger: {stderr}");
+    let (_, stdout, _stderr) = fixture.run(&["plugin", "list"]);
+    assert!(stdout.contains("probe-plugin"), "ledger entry is listed: {stdout}");
+
+    let bad = format!(
+        "{base}\nplugins:\n  probe-plugin:\n    source: \"local:../../plugins/probe\"\n    sha256: \"not-hex\"\n"
+    );
+    std::fs::write(&lock, bad).expect("write malformed ledger");
+    fixture.commit_all();
+    let (code, _stdout, stderr) = fixture.run(&["check", "--strict"]);
+    assert_ne!(code, 0, "malformed plugin entry must fail the parse: {stderr}");
+}
+
+/// `demote --restore` unlock (p3stab A4-T1): a target phase with no
+/// recorded anchor is ANCHOR_MISSING (exit 2, lifecycle); a target phase
+/// the manifest carries an anchor for proceeds past the restore gate (the
+/// plan carries that phase's anchor SHA).
+#[test]
+fn demote_restore_anchor_gate() {
+    let fixture = Fixture::new();
+    fixture.write_unit("restore-probe", "P3", "pub fn pure() -> i32 {\n    7\n}\n");
+    let manifest = fixture.root().join("plugins/restore-probe/manifest.yaml");
+    let (code, _stdout, stderr) = fixture.run(&[
+        "demote", "restore-probe", "P2", "--reason", "probe", "--restore",
+    ]);
+    let output = stderr.to_lowercase();
+    assert_eq!(code, 2, "unanchored restore must exit 2 (lifecycle): {stderr}");
+    assert!(
+        output.contains("anchor_missing"),
+        "the unanchored restore names ANCHOR_MISSING: {stderr}"
+    );
+
+    // Same unit, anchored target: the manifest records a P2 anchor, so the
+    // restore request passes the gate (the planner carries the SHA on the
+    // plan; any downstream exit is not an ANCHOR_MISSING refusal).
+    let mut yaml = std::fs::read_to_string(&manifest).expect("manifest");
+    yaml.push_str("phase_anchors:\n  P2: \"3450c8da7d4124852db86bd42a0a898811323223\"\n");
+    std::fs::write(&manifest, yaml).expect("anchored manifest");
+    fixture.commit_all();
+    let (code, _stdout, stderr) = fixture.run(&[
+        "demote", "restore-probe", "P2", "--reason", "probe", "--restore",
+    ]);
+    let output = stderr.to_lowercase();
+    assert_ne!(
+        output.contains("anchor_missing"),
+        true,
+        "anchored target proceeds past the restore gate: {stderr} (exit {code})"
+    );
 }

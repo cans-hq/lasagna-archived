@@ -54,8 +54,8 @@ fn run_init_flow(
     // The wall clock lives in the flow layer (core/ stays pure — no
     // std::time): time the report build and stamp elapsed_ms here.
     let started = Instant::now();
-    let (mut report, mut writes) = match repo_map::build_init_report(args, snap, &sniffed) {
-        Ok(pair) => pair,
+    let (mut report, mut writes, flags) = match repo_map::build_init_report(args, snap, &sniffed) {
+        Ok(triple) => triple,
         Err(err) => return plan_die(&err.message),
     };
     // Bootstrap synthesis (ARCH §8.7 step 3): on a repo with no prior
@@ -64,7 +64,14 @@ fn run_init_flow(
     // exactly this case (codegendrop Agent 4), so `lasagna init` leaves
     // behind a loadable `lasagna.yaml` + `lasagna.lock` + day-1 baseline.
     if port.read_text(&snap.repo_root.join("lasagna.yaml")).is_err() {
-        writes.insert(0, (PathBuf::from("lasagna.yaml"), crate::core::init_support::default_control_plane_yaml().to_string()));
+        // p3stab A4-T2: the synthesized control plane carries the parsed
+        // topology flags (`--unit-root`/`--allow`/`--legacy`) so bootstrap
+        // init leaves behind a flag-aware, loadable `lasagna.yaml`.
+        let plane = crate::core::init_support::apply_init_flags_to_control_plane(
+            crate::core::init_support::default_control_plane_yaml(),
+            &flags,
+        );
+        writes.insert(0, (PathBuf::from("lasagna.yaml"), plane));
         report.commit_steps.insert(
             2,
             "Synthesized lasagna.yaml from the default control-plane template".into(),

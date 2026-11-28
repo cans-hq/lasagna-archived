@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use super::resolver::{PackageEntry, with_ts_extension};
+use super::resolver::PackageEntry;
+use super::ts_paths;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tsconfig {
     pub base_url: Option<String>,
     pub paths: Vec<(String, Vec<String>)>,
-    pub imports: BTreeMap<String, String>,
 }
 
 pub(crate) fn unquote(value: &str) -> Option<String> {
@@ -94,6 +94,119 @@ pub(crate) fn import_target_of(spec: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Local relative `extends` targets of a raw tsconfig text (string or array
+/// form): bare package specifiers such as `@tsconfig/node18` are not local
+/// files and are skipped — only walked configs can be resolved here.
+pub(crate) fn extends_targets_of(text: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&lenient_json(text)) else {
+        return Vec::new();
+    };
+    let targets: Vec<String> = match value.get("extends") {
+        Some(serde_json::Value::String(single)) => vec![single.clone()],
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    targets
+        .into_iter()
+        .filter(|target| target.starts_with("./") || target.starts_with("../"))
+        .collect()
+}
+
+/// Flatten one `package.json` `exports` value to a concrete target: a plain
+/// string wins, an array yields its first string, and conditional objects
+/// prefer the `default` key before any other entry (depth-bounded).
+pub(crate) fn export_target_of(spec: &serde_json::Value) -> Option<String> {
+    export_target_at(spec, 0)
+}
+
+fn export_target_at(spec: &serde_json::Value, depth: usize) -> Option<String> {
+    if depth > 2 {
+        return None;
+    }
+    match spec {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .find_map(|item| item.as_str())
+            .map(str::to_string),
+        serde_json::Value::Object(map) => map
+            .get("default")
+            .and_then(|inner| export_target_at(inner, depth + 1))
+            .or_else(|| {
+                map.values()
+                    .find_map(|inner| export_target_at(inner, depth + 1))
+            }),
+        _ => None,
+    }
+}
+
+/// Merge an extended base config under the extending child: the child keeps
+/// its own `baseUrl` and path patterns; base values only fill the gaps.
+pub(crate) fn merge_tsconfig(mut child: Tsconfig, base: Tsconfig) -> Tsconfig {
+    if child.base_url.is_none() {
+        child.base_url = base.base_url;
+    }
+    for (pattern, targets) in base.paths {
+        if !child.paths.iter().any(|(own, _)| own == &pattern) {
+            child.paths.push((pattern, targets));
+        }
+    }
+    child
+}
+
+/// Resolve one local `extends` target through the walked manifest set; the
+/// base config's own extends chain resolves recursively (bounded, cycle-safe).
+fn extends_config_at(
+    dir: &Path,
+    target: &str,
+    manifests: &[(PathBuf, String)],
+    depth: usize,
+    seen: &[PathBuf],
+) -> Option<Tsconfig> {
+    if depth > 8 {
+        return None;
+    }
+    let path = ts_paths::normalize(&dir.join(target));
+    if seen.contains(&path) {
+        return None;
+    }
+    let (base_path, base_text) = manifests
+        .iter()
+        .find(|(manifest_path, _)| *manifest_path == path)?;
+    let mut trail = seen.to_vec();
+    trail.push(path);
+    let base_dir = base_path.parent().unwrap_or(Path::new(""));
+    let mut config = tsconfig_of(base_text);
+    for sub_target in extends_targets_of(base_text) {
+        if let Some(base) = extends_config_at(base_dir, &sub_target, manifests, depth + 1, &trail) {
+            config = merge_tsconfig(config, base);
+        }
+    }
+    Some(config)
+}
+
+/// Attach an `extends` chain to a child tsconfig: later array entries take
+/// precedence over earlier ones (matching TypeScript), and the extending
+/// config itself always wins.
+pub(crate) fn resolve_extends(
+    mut tsconfig: Tsconfig,
+    dir: &Path,
+    contents: &str,
+    manifests: &[(PathBuf, String)],
+) -> Tsconfig {
+    let targets = extends_targets_of(contents);
+    for target in targets.iter().rev() {
+        if let Some(base) = extends_config_at(dir, target, manifests, 0, &Vec::new()) {
+            tsconfig = merge_tsconfig(tsconfig, base);
+        }
+    }
+    tsconfig
+}
+
 pub(crate) fn tsconfig_of(text: &str) -> Tsconfig {
     let mut tsconfig = Tsconfig::default();
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&lenient_json(text)) else {
@@ -148,13 +261,14 @@ pub(crate) fn alias_base_dir(entry: &PackageEntry) -> PathBuf {
     }
 }
 
-pub(crate) fn alias_resolve(tsconfig: &Tsconfig, base_dir: &Path, spec: &str) -> Option<PathBuf> {
+/// Expanded `paths` target for a matched alias, still relative to the base
+/// dir; the caller resolves it against the staged module set.
+pub(crate) fn alias_resolve(tsconfig: &Tsconfig, spec: &str) -> Option<String> {
     for (pattern, targets) in &tsconfig.paths {
         if let Some(star) = alias_capture(pattern, spec) {
             if let Some(target) = targets.first() {
                 let expanded = alias_expand(target, &star);
-                let rel = expanded.trim_start_matches("./");
-                return Some(base_dir.join(with_ts_extension(rel)));
+                return Some(expanded.trim_start_matches("./").to_string());
             }
         }
     }

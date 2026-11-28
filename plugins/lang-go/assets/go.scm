@@ -52,6 +52,30 @@
   name: (identifier) @flow_fn
   body: (block (expression_statement (binary_expression left: (_) "%" right: (_)) @flow_math)))
 
+; arithmetic inside else blocks, else-if arms, switch/select cases
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (if_statement alternative: (block (expression_statement (binary_expression) @flow_math)))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (if_statement alternative: (if_statement consequence: (block (expression_statement (binary_expression) @flow_math))))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (expression_switch_statement (expression_case (return_statement (expression_list (binary_expression) @flow_math))))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (expression_switch_statement (expression_case (expression_statement (binary_expression) @flow_math)))))
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (select_statement (communication_case (expression_statement (binary_expression) @flow_math)))))
+; compound assignments (+=, -=, *=, /=, %=) in declaration bodies and cases
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (assignment_statement operator: ["+=" "-=" "*=" "/=" "%="] @flow_math_op))) @flow_math
+(function_declaration
+  name: (identifier) @flow_fn
+  body: (block (select_statement (communication_case (assignment_statement operator: ["+=" "-=" "*=" "/=" "%="] @flow_math_op))))) @flow_math
+
 ; @lasagna-query loop_io
 ; any method call (selector call on a chained receiver such as `s.ports.Submit`
 ; or `c.client.Do`) inside a loop body — not just the hardcoded `ports`.
@@ -102,4 +126,4 @@
   right: (expression_list (call_expression) @erased_call)) @erasure
 (if_statement
   condition: (_) @erased_cond (#match? @erased_cond "err")
-  consequence: (block) @erased_block (#eq? @erased_block "{}")) @erasure
+  consequence: (block) @erased_block (#match? @erased_block "^\\{\\s*(?:/\\*[\\s\\S]*\\*/|//[^\\n]*\\s*)*\\s*\\}$")) @erasure

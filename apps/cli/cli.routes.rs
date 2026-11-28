@@ -1,5 +1,8 @@
 #[path = "cli.wiring.rs"]
 mod wiring;
+#[path = "cli.workers.rs"]
+mod workers;
+use workers::run_check_command;
 use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use kernel_ir::idl::telemetry::ExecutionScope;
@@ -95,6 +98,11 @@ enum Commands {
         soft: bool,
         #[arg(long)]
         cascade: bool,
+        /// p3stab A4-T1: demote to a previously-anchored phase, rewinding
+        /// the unit tree to that phase anchor (refused with ANCHOR_MISSING
+        /// when the target phase has no recorded anchor).
+        #[arg(long)]
+        restore: bool,
         #[arg(long)]
         sign: bool,
         #[arg(long)]
@@ -137,6 +145,12 @@ enum Commands {
         #[arg(trailing_var_arg = true)]
         args: Vec<String>,
     },
+    /// Plugin control surface (p3stab A4-T4): `list` / `doctor` are local;
+    /// `fetch` / `add` / `update` / `remove` enforce offline/immutable pins.
+    Plugin {
+        #[arg(trailing_var_arg = true)]
+        args: Vec<String>,
+    },
     Mcp {
         #[arg(long)]
         stdio: bool,
@@ -175,39 +189,40 @@ fn main() -> ExitCode {
         Commands::Check {
             no_fail_fast, strict, base, affected, tokens, prune_baseline, reason,
             no_sync, frozen, all, units_page,
-        } => wiring::run_check_command(
+        } => run_check_command(
             &root, scope, !no_fail_fast, strict, base, tokens, prune_baseline,
             reason, no_sync, frozen, all, units_page, format, output, allow_out,
             page, limit, affected,
         ),
-        Commands::Sweep { restore, force, reason } => wiring::run_sweep_command(
+        Commands::Sweep { restore, force, reason } => workers::run_sweep_command(
             &root, scope, restore.as_deref(), force, reason.as_deref(), format, output, allow_out,
         ),
-        Commands::Promote { unit, phase, wave, dry_run, sign, sig } => wiring::run_promote_command(
+        Commands::Promote { unit, phase, wave, dry_run, sign, sig } => workers::run_promote_command(
             &root, unit.as_deref(), phase.as_deref(), wave.as_deref(), dry_run, sign,
             sig.as_deref(), format, output, allow_out, page, limit,
         ),
-        Commands::Demote { unit, phase, reason, soft, cascade, sign, sig } => {
-            wiring::run_demote_command(
-                &root, &unit, &phase, &reason, soft, cascade, sign, sig.as_deref(),
+        Commands::Demote { unit, phase, reason, soft, cascade, restore, sign, sig } => {
+            workers::run_demote_command(
+                &root, &unit, &phase, &reason, soft, cascade, restore, sign, sig.as_deref(),
                 format, output, allow_out, page, limit,
             )
         }
         Commands::Ctx { dom, contracts_all, app, layer, tier, budget, cursor } => {
-            wiring::run_ctx_command(
+            workers::run_ctx_command(
                 &root, dom.as_deref(), contracts_all, app.as_deref(), layer.as_deref(), &tier,
                 budget, cursor.as_deref(), format, output, allow_out,
             )
         }
         Commands::Init { args, yes } => {
             let is_tty = true;
-            wiring::run_init_command(&root, &args, yes, is_tty, format, output, allow_out)
+            workers::run_init_command(&root, &args, yes, is_tty, format, output, allow_out)
         }
-        Commands::Scaffold { args } => wiring::run_scaffold_command(&root, &args, format, output, allow_out),
-        Commands::Domain { args } => wiring::run_domain_command(&root, &args, format, output, allow_out),
-        Commands::Preset { args } => wiring::run_preset_command(&root, &args, format, output, allow_out, page, limit),
-        Commands::Contract { args } => wiring::run_contract_command(&root, &args, format, output, allow_out, page, limit),
-        Commands::Mcp { stdio, sse } => wiring::run_mcp_command(stdio, sse.as_deref()),
-        Commands::External(args) => wiring::run_external_command(&root, &args, scope, output),
+        Commands::Scaffold { args } => workers::run_scaffold_command(&root, &args, format, output, allow_out),
+        Commands::Domain { args } => workers::run_domain_command(&root, &args, format, output, allow_out),
+        Commands::Preset { args } => workers::run_preset_command(&root, &args, format, output, allow_out, page, limit),
+        Commands::Contract { args } => workers::run_contract_command(&root, &args, format, output, allow_out, page, limit),
+        Commands::Plugin { args } => workers::run_plugin_command(&root, &args, format, output, allow_out, page, limit),
+        Commands::Mcp { stdio, sse } => workers::run_mcp_command(stdio, sse.as_deref()),
+        Commands::External(args) => workers::run_external_command(&root, &args, scope, output),
     }
 }

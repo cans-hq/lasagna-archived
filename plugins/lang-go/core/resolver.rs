@@ -253,17 +253,25 @@ pub fn resolve_gomod_imports(
                 if path.starts_with("./") || path.starts_with("../") {
                     let Some(dir) = module.path.parent() else { continue };
                     let joined = normalize(&dir.join(path.trim_end_matches('/')));
-                    let dst = PathBuf::from(format!("{}.go", joined.display()));
-                    if dst == module.path {
-                        continue;
+                    // A relative import also names a package directory: edge
+                    // to every staged `.go` file in it; the legacy single
+                    // `{dir}.go` form is only the no-match fallback.
+                    let mut targets = module_go_files(&joined, "", modules);
+                    if targets.is_empty() {
+                        targets.push(PathBuf::from(format!("{}.go", joined.display())));
                     }
-                    let layer = src_entry.and_then(|entry| layer_for_file(&entry.dir, &dst));
-                    edges.push(ImportEdge {
-                        src_file: module.path.clone(),
-                        dst_file: dst,
-                        dst_domain: None,
-                        dst_layer: layer,
-                    });
+                    for dst in targets {
+                        if dst == module.path {
+                            continue;
+                        }
+                        let layer = src_entry.and_then(|entry| layer_for_file(&entry.dir, &dst));
+                        edges.push(ImportEdge {
+                            src_file: module.path.clone(),
+                            dst_file: dst,
+                            dst_domain: None,
+                            dst_layer: layer,
+                        });
+                    }
                     continue;
                 }
                 for (dst_file, dst_domain, dst_layer) in

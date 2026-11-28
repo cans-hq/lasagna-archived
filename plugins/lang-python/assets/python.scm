@@ -50,6 +50,33 @@
   name: (identifier) @flow_fn
   body: (block (while_statement body: (block (binary_operator) @flow_math))))
 
+; arithmetic inside elif/else arms, match cases and comprehensions
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (if_statement alternative: (elif_clause consequence: (block (return_statement (binary_operator) @flow_math))))))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (if_statement alternative: (elif_clause consequence: (block (expression_statement (assignment right: (binary_operator) @flow_math)))))))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (if_statement alternative: (else_clause body: (block (return_statement (binary_operator) @flow_math))))))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (if_statement alternative: (else_clause body: (block (expression_statement (assignment right: (binary_operator) @flow_math)))))))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (match_statement body: (block (case_clause consequence: (block (return_statement (binary_operator) @flow_math)))))))
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (match_statement body: (block (case_clause consequence: (block (expression_statement (assignment right: (binary_operator) @flow_math))))))))
+(list_comprehension body: (binary_operator) @flow_math)
+(dictionary_comprehension body: (pair value: (binary_operator) @flow_math))
+(set_comprehension body: (binary_operator) @flow_math)
+; augmented assignments (+=, -=, *=, /=, //=, %=, **=) in function bodies
+(function_definition
+  name: (identifier) @flow_fn
+  body: (block (expression_statement (augmented_assignment) @flow_math)))
+
 ; @lasagna-query loop_io
 ; any attribute/method call inside a loop body — not just the hardcoded `ports`
 (for_statement body: (block (expression_statement (call function: (attribute) @loop_recv) @loop_io)))
@@ -90,3 +117,4 @@
 ; Swallowed errors: `except ...: pass` discards the exception without
 ; handling it.
 (except_clause (block . (pass_statement) @erased_pass .)) @erasure
+(except_clause (block . (expression_statement (ellipsis) @erased_dots .))) @erasure

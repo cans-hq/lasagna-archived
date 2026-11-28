@@ -55,3 +55,13 @@ impl LifecyclePlugin for LifecycleSddPlugin {
         flow::on_transitioned(event)
     }
 }
+
+/// p3stab A4-T1: `ANCHOR_MISSING` diagnostic for a `--restore` demote whose
+/// target phase carries no recorded anchor (the frozen `DemoteMode` ABI has
+/// no `Restore` variant, so restore requests are validated caller-side).
+pub fn restore_anchor_missing_diag(
+    unit: &UnitState,
+    target: &PhaseId,
+) -> Diagnostic {
+    flow::restore_anchor_missing(unit, target)
+}

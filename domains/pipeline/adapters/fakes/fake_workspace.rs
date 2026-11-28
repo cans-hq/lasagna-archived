@@ -138,16 +138,26 @@ impl ScopeVerifyHook for FakeScopeVerify {
             .unwrap_or_else(|| ("refs/heads/main".to_string(), "0".repeat(40))))
     }
 }
+/// Recording fake (WO p3stab): the writer records every write it accepted
+/// instead of a hollow `Ok(())` body — a no-op fake is indistinguishable
+/// from a dropped write at the call site, so the double now leaves evidence.
 #[derive(Default)]
-pub struct FakeWorkspaceWriter;
+pub struct FakeWorkspaceWriter {
+    pub repo_map_writes: std::sync::atomic::AtomicUsize,
+    pub baseline_writes: std::sync::atomic::AtomicUsize,
+    pub harness_write_batches: std::sync::atomic::AtomicUsize,
+}
 impl WorkspaceWriterPort for FakeWorkspaceWriter {
     fn write_repo_map(&self, _root: &Path, _content: &str, _strict: bool, _main_worktree: bool) -> Result<(), WorkspaceIoError> {
+        self.repo_map_writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
     fn write_baseline(&self, _root: &Path, _baseline: &BaselineFile) -> Result<(), WorkspaceIoError> {
+        self.baseline_writes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
     fn write_harnesses(&self, _updates: &[(PathBuf, String)]) -> Result<(), WorkspaceIoError> {
+        self.harness_write_batches.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 }

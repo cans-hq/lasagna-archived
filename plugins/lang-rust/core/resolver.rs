@@ -15,35 +15,15 @@ struct CrateEntry {
     domain: Option<String>,
 }
 
+/// Package name via the real Cargo manifest parser (WO p3stab): a
+/// hand-rolled line scanner mishandles workspace inheritance
+/// (`name.workspace` false-positives, dotted profiles, inline tables), so
+/// resolve through `cargo_toml::Manifest` like every other manifest reader.
 pub fn package_name_of(manifest: &str) -> Option<String> {
-    let mut in_package_table = false;
-    for raw_line in manifest.lines() {
-        let line = raw_line.trim();
-        if let Some(header) = line.strip_prefix('[') {
-            let header = header.strip_suffix(']').unwrap_or(header);
-            in_package_table = header.trim() == "package";
-            continue;
-        }
-        if !in_package_table || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if key.trim() == "name" {
-            return unquote(value);
-        }
-    }
-    None
-}
-
-fn unquote(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    let inner = trimmed.strip_prefix('"').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('"').unwrap_or(inner);
-    if inner.is_empty() {
-        None
-    } else {
-        Some(inner.to_string())
-    }
+    cargo_toml::Manifest::from_str(manifest)
+        .ok()
+        .and_then(|parsed| parsed.package.map(|p| p.name))
+        .filter(|name| !name.is_empty())
 }
 
 fn normalize_crate(name: &str) -> String {
@@ -121,22 +101,57 @@ fn is_symbol_segment(segment: &str) -> bool {
     segment.chars().next().is_some_and(|c| c.is_uppercase())
 }
 
-fn module_file(dir: &Path, segments: &[&str]) -> PathBuf {
-    let mut segs: Vec<&str> = segments.to_vec();
-    while segs.last().is_some_and(|s| is_symbol_segment(s)) {
-        segs.pop();
-    }
-    if segs.is_empty() {
-        return dir.join("lib.rs");
-    }
-    if segs.len() == 1 && layer_of_segment(segs[0]).is_some() {
-        return dir.join(segs[0]).join("mod.rs");
+/// File form of a module path prefix: `dir/a/b.rs` for `[a, b]`, or the
+/// `mod.rs` form for a bare layer segment.
+fn prefix_file(dir: &Path, segments: &[&str]) -> Option<PathBuf> {
+    let last = segments.last()?;
+    if segments.len() == 1 && layer_of_segment(last).is_some() {
+        return Some(dir.join(last).join("mod.rs"));
     }
     let mut path = dir.to_path_buf();
-    for seg in &segs[..segs.len() - 1] {
+    for seg in &segments[..segments.len() - 1] {
         path = path.join(seg);
     }
-    path.join(format!("{}.rs", segs[segs.len() - 1]))
+    Some(path.join(format!("{}.rs", last)))
+}
+
+/// Longest-known-prefix module resolution: an import path may end in a
+/// function or associated item living INSIDE a module file —
+/// `crate::core::my_fn` resolves to `core.rs` when `core/my_fn.rs` does not
+/// exist, and `crate::Type::assoc_fn` keeps its path root by resolving to
+/// the type's own module file instead of collapsing to `assoc_fn.rs`.
+/// Only when no known prefix file matches does the trailing-symbol heuristic
+/// (pop uppercase segments) keep its say.
+fn module_file(dir: &Path, segments: &[&str], known: &std::collections::BTreeSet<PathBuf>) -> PathBuf {
+    for end in (1..=segments.len()).rev() {
+        if let Some(file) = prefix_file(dir, &segments[..end]) {
+            if known.contains(&file) {
+                return file;
+            }
+        }
+    }
+    if segments.is_empty() || known.is_empty() {
+        // No staged module matches any prefix: fall back to the deterministic
+        // module-file form (upper-case trailing segments are types/items).
+        let mut segs: Vec<&str> = segments.to_vec();
+        while segs.last().is_some_and(|s| is_symbol_segment(s)) {
+            segs.pop();
+        }
+        if segs.is_empty() {
+            return dir.join("lib.rs");
+        }
+        if segs.len() == 1 && layer_of_segment(segs[0]).is_some() {
+            return dir.join(segs[0]).join("mod.rs");
+        }
+        let mut path = dir.to_path_buf();
+        for seg in &segs[..segs.len() - 1] {
+            path = path.join(seg);
+        }
+        return path.join(format!("{}.rs", segs[segs.len() - 1]));
+    }
+    // Known modules exist but none matches this specifier: the import lands
+    // in the crate root module rather than a fabricated deeper path.
+    dir.join("lib.rs")
 }
 
 fn super_dir(dir: &Path, crate_dir: &Path) -> PathBuf {
@@ -184,6 +199,7 @@ fn resolve_specifier(
     src_entry: &CrateEntry,
     src_file: &Path,
     spec: &str,
+    known: &std::collections::BTreeSet<std::path::PathBuf>,
 ) -> Option<Resolved> {
     let crate_dir = src_entry.dir.clone();
     let mut dir = src_file.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -210,7 +226,7 @@ fn resolve_specifier(
             return None;
         }
         let segments: Vec<&str> = rest.split("::").collect();
-        let dst = module_file(&dir, &segments);
+        let dst = module_file(&dir, &segments, known);
         let layer = layer_for_file(&crate_dir, &dst);
         return Some((dst, None, layer));
     }
@@ -226,12 +242,12 @@ fn resolve_specifier(
         if rest.is_empty() {
             return None;
         }
-        let dst = module_file(&crate_dir, &rest);
+        let dst = module_file(&crate_dir, &rest, known);
         let layer = layer_for_file(&crate_dir, &dst);
         return Some((dst, None, layer));
     }
     let entry = by_name.get(&first_norm)?;
-    let dst = module_file(&entry.dir, &rest);
+    let dst = module_file(&entry.dir, &rest, known);
     let domain = entry.domain.clone().map(DomainId);
     let layer = rest.first().and_then(|seg| layer_of_segment(seg));
     Some((dst, domain, layer))
@@ -278,7 +294,7 @@ pub fn resolve_cargo_imports(
                     continue;
                 }
                 let Some((dst_file, dst_domain, dst_layer)) =
-                    resolve_specifier(&by_name, src_entry, &module.path, &spec)
+                    resolve_specifier(&by_name, src_entry, &module.path, &spec, &known)
                 else {
                     continue;
                 };

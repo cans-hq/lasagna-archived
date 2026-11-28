@@ -147,92 +147,21 @@ plugins_config:
   lang-rust:
     token_multiplier: 1.4
     stub_sentinels: ["todo!()", "unimplemented!()", "Err(NotImplemented)"]
-    purity_banned_in_core: ["std::fs", "std::net", "std::time", "std::env", "unwrap(", "expect(", "unsafe ", "static mut"]
+    # p3stab A4-T5: `purity_banned_in_core` intentionally absent — the
+    # structural default (BANNED_PURE_CALLS) in rule-dag-purity is the
+    # canonical ban list per lasagna.yaml.tmpl.
 lifecycle:
   plugin: lifecycle-sdd
   preset: "local:builtin/sdd-5"
   enforce_monotonic_tightening: true
   inherit_lower_phase_rules: true
   promote_requires_full_completion: true
-  phase_overrides:
-    P0:
-      approval: Auto
-      escalate_signed_if: [SchemaChanged]
-      write_rules:
-        - { target: "{unit_root}/manifest.yaml|{unit_root}/AGENT.md", access: Writable }
-        - { target: "**", access: Forbidden }
-      rules:
-        - { rule_id: "rule-dag-purity/zero-cross-domain-imports", target: "**" }
-        - { rule_id: "rule-dag-purity/no-pre-ship-compat-shims", target: "**" }
-        - { rule_id: "rule-dag-purity/no-wire-aliases", target: "**" }
-      ci_plan: { stages: [0, 1, 2, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
-    P1:
-      approval: Signed
-      write_rules:
-        - { target: "contracts/{unit}/**", access: Writable }
-        - { target: "Cargo.toml", access: Writable }
-        - { target: "domains/**|apps/**|plugins/**", access: Forbidden }
-      rules:
-        - { rule_id: "rule-dag-purity/no-function-bodies", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
-        - { rule_id: "rule-dag-purity/no-branching-or-defaults", target: "contracts/**", exclude: "contracts/*/gen/**", non_inheritable: true }
-        - { rule_id: "rule-dag-purity/no-untyped-escape-hatches", target: "contracts/**", exclude: "contracts/*/gen/**", params: { banned: ["dyn Any", "Box<dyn Any>"], allow: ["serde_json::Value"] } }
-      quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: Forbidden, strict: false }
-    P2:
-      approval: Auto
-      write_rules:
-        - { target: "contracts/{unit}/**", access: AdditiveContractOnly }
-        - { target: "{unit_root}/**", access: Writable }
-        - { target: "apps/**", access: Writable }
-      rules:
-        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/max-cognitive-complexity", target: "flow/**", params: { max: 8 } }
-        - { rule_id: "rule-dag-purity/no-error-erasure", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/no-io-in-loops", target: "flow/**" }
-        - { rule_id: "rule-dag-purity/no-silent-slop", target: "**" }
-      quarantine: { min_upstream_phase: P1, allow_fake_fallback: true }
-      ci_plan: { stages: [0, 1, 2, 3, 4, 6], test_globs: [], app_mount_policy: DevFlagged, strict: false }
-    P3:
-      approval: Auto
-      escalate_signed_if: [SchemaChanged]
-      write_rules:
-        - { target: "contracts/{unit}/**", access: Writable }
-        - { target: "{unit_root}/**", access: Writable }
-        - { target: "apps/**", access: Writable }
-      rules:
-        - { rule_id: "rule-dag-purity/zero-stubs", target: "flow/**|core/**|adapters/**|routes/**|workers/**|wiring/**" }
-        - { rule_id: "rule-dag-purity/pure-only", target: "core/**" }
-        - { rule_id: "rule-dag-purity/require-pure-value-signatures", target: "core/**" }
-        - { rule_id: "rule-dag-purity/no-premature-caching", target: "core/**" }
-        - { rule_id: "rule-dag-purity/no-lossy-primitives", target: "core/**" }
-        - { rule_id: "rule-dag-purity/require-valid-port-boundaries", target: "ports/**" }
-        - { rule_id: "rule-dag-purity/enforce-namespace-ownership", target: "adapters/**" }
-        - { rule_id: "rule-dag-purity/no-io-in-loops", target: "adapters/**" }
-        - { rule_id: "rule-dag-purity/no-debug-noise", target: "adapters/**|core/**|routes/**|workers/**|wiring/**" }
-        - { rule_id: "rule-dag-purity/no-shared-mutable-test-state", target: "tests/**" }
-        - { rule_id: "rule-dag-purity/require-behavioral-contract-pass", target: "**" }
-        - { rule_id: "rule-topology/freeze-baseline", target: "**" }
-      quarantine: { min_upstream_phase: P3, allow_fake_fallback: false }
-      ci_plan: { stages: [0, 1, 2, 3, 4, 5, 6], test_globs: ["contracts/*/tests/**", "*.smoke.*"], app_mount_policy: Staging, strict: false }
-    P4:
-      approval: Signed
-      write_rules:
-        - { target: "contracts/**|Cargo.toml|Cargo.lock", access: Locked }
-        - { target: "{unit_root}/**", access: Writable }
-        - { target: "apps/**|tests/**", access: Writable }
-      rules:
-        - { rule_id: "rule-dag-purity/zero-stubs", target: "**" }
-        - { rule_id: "rule-dag-purity/require-reachability-bfs", target: "**" }
-        - { rule_id: "rule-dag-purity/enforce-expand-and-contract-ddl", target: "adapters/**|infra/**" }
-        - { rule_id: "rule-dag-purity/zero-dead-exports", target: "**" }
-        - { rule_id: "rule-dag-purity/zero-unused-deps", target: "**" }
-        - { rule_id: "rule-topology/zero-baselined-debt", target: "{unit_root}/**" }
-        - { rule_id: "rule-topology/max-pragmas-per-unit", target: "{unit_root}/**", params: { max: 3 } }
-        - { rule_id: "rule-topology/zero-phantom-ownership", target: "**" }
-        - { rule_id: "rule-dag-purity/no-stale-feature-flags", target: "**" }
-        - { rule_id: "rule-topology/strict-single-file-dir", target: "**" }
-      quarantine: { min_upstream_phase: P4, allow_fake_fallback: false }
-      ci_plan: { stages: [1, 2, 3, 4, 5, 6], test_globs: ["*"], app_mount_policy: Production, strict: true }
+  # p3stab A4-T5: preset-driven — the lifecycle-sdd `sdd-5` canonical matrix
+  # carries every phase's rules/write_rules/ci_plan; overrides stay empty so
+  # the preset is authoritative and stops dropping `stub-only-impl`,
+  # `no-premature-tests`, `rule-of-three-clones`, `require-pinned-dependencies`.
+  phase_overrides: {}
+
 containment:
   isolation:
     env_scrub: ["LD_*", "DYLD_*", "NODE_OPTIONS", "PYTHONPATH", "RUSTFLAGS"]
@@ -276,7 +205,8 @@ plugins:
     - cmd-scaffolder
 pipeline:
   fail_fast: true
-  l4_l5_max_workers: "1"
+  # p3stab A4-T5: workers bound to half the CPUs instead of the hardcoded "1".
+  l4_l5_max_workers: "num_cpus/2"
   affected_pruning: true
   baseline_ratchet: .lasagna/baseline.json
 platform:
