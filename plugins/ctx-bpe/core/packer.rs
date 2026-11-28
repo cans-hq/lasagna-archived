@@ -196,14 +196,16 @@ fn module_signature_text(module: &ParsedModule, strip_private: bool) -> String {
     lines.join("\n")
 }
 
-/// Tier C stripping for one export declaration: replace a trailing brace
-/// body with the empty-block no-op sentinel (`{}`) and verify the result
-/// still parses with tree-sitter. Python colon-indented bodies get the
-/// same treatment with `pass` as the no-op sentinel (codegendrop: no
-/// Tier-B fallback just because `{` is absent). Returns `None` — caller
+/// Tier C stripping for one export declaration: replace the trailing brace
+/// body with the empty-block no-op sentinel (`{}`) — or, for Python
+/// colon-shaped bodies, `pass` — and verify the candidate structurally
+/// with a balanced-delimiter check (comments, string/char/template literals
+/// excluded) instead of re-parsing with a bundled tree-sitter grammar:
+/// the lang plugins already parsed the declaration once, so a
+/// signature-shaped candidate only has to prove that every bracket it
+/// opens is closed and no brace body remains. Returns `None` — caller
 /// falls back to Tier B — when the body is neither brace nor Python
-/// colon-shaped, the language has no linked grammar, or the re-parse
-/// reports a syntax error.
+/// colon-shaped or the candidate fails the balance check.
 fn tier_c_signature(decl: &str, body: &str, ext: &str) -> Option<String> {
     let head = decl[..decl.len() - body.len()].trim_end();
     if head.is_empty() {
@@ -223,14 +225,88 @@ fn tier_c_signature(decl: &str, body: &str, ext: &str) -> Option<String> {
     } else {
         return None;
     };
-    let language = grammar_for(ext)?;
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&language).ok()?;
-    let tree = parser.parse(&candidate, None)?;
-    if tree.root_node().has_error() {
+    if !delimiters_balanced(&candidate) {
         return None;
     }
     Some(candidate)
+}
+
+/// Balanced-delimiter gate for Tier C candidates: every `(`/`[`/`{`
+/// opened outside comments and literals must be closed by its matching
+/// closer, in order, before the text ends. Rust lifetime ticks (`'a`) and
+/// Python/TS quote runs that never close on the same logical shape are
+/// treated as literal starts only when a closer follows within one
+/// escaped or single payload char — otherwise the tick is a lifetime and
+/// skipped verbatim.
+fn delimiters_balanced(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut stack: Vec<u8> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                let mut depth = 1usize;
+                while i + 1 < bytes.len() && depth > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            b'"' | b'`' => {
+                i += 1;
+                while i < bytes.len() {
+                    if b != b'`' && bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    let closed = bytes[i] == b;
+                    i += 1;
+                    if closed {
+                        break;
+                    }
+                }
+            }
+            b'\'' => {
+                // Char literal only when a payload char (or escape) is
+                // followed by the closing quote; otherwise it is a Rust
+                // lifetime tick and belongs to the signature verbatim.
+                if bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 3) == Some(&b'\'') {
+                    i += 4;
+                } else if bytes.get(i + 2) == Some(&b'\'') {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            b'(' | b'[' | b'{' => stack.push(b),
+            b')' | b']' | b'}' => {
+                let opened = stack.pop();
+                let closes = |open: u8, close: u8| -> bool {
+                    matches!((open, close), (b'(', b')') | (b'[', b']') | (b'{', b'}'))
+                };
+                match opened {
+                    Some(open) if closes(open, b) => {}
+                    _ => return false,
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    stack.is_empty()
 }
 
 /// Private declaration shapes filtered out of signature tiers under
@@ -247,16 +323,6 @@ fn is_private_decl(decl: &str) -> bool {
     decl_symbol_name(decl)
         .map(|name| name.starts_with('_'))
         .unwrap_or(false)
-}
-
-fn grammar_for(ext: &str) -> Option<tree_sitter::Language> {
-    match ext {
-        "rs" => Some(tree_sitter_rust::LANGUAGE.into()),
-        "ts" | "tsx" => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
-        "go" => Some(tree_sitter_go::LANGUAGE.into()),
-        "py" => Some(tree_sitter_python::LANGUAGE.into()),
-        _ => None,
-    }
 }
 
 /// Symbol-level focus tree-shaking for `ContextTier::Used`: keep only the
@@ -500,15 +566,6 @@ fn module_prefix_of(slice: &ContextSlice) -> Option<String> {
         .map(|parts| parts.join("/"))
 }
 
-fn access_label(access: WriteAccess) -> &'static str {
-    match access {
-        WriteAccess::Writable => "writable",
-        WriteAccess::AdditiveContractOnly => "additive_contract_only",
-        WriteAccess::Locked => "locked",
-        WriteAccess::Forbidden => "forbidden",
-    }
-}
-
 fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<String>) {
     let unit_root = unit_root_of(slice);
     let unit_id = unit_root
@@ -517,20 +574,20 @@ fn write_boundary(slice: &ContextSlice, phase: &PhaseId) -> (Vec<String>, Vec<St
     let mut access: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
     let rank = slice.lifecycle_schema.phase_rank(phase).unwrap_or(0);
     // Walk the real preset phases by rank — synthesized `P{step}` ids break
-    // the moment a preset names its phases differently.
-    let phase_ids: Vec<&PhaseId> = slice
+    // the moment a preset names its phases differently. Write rules come
+    // from the RESOLVED lifecycle schema: the lifecycle plugin already
+    // merged `phase_overrides` into `PhaseSpec.write_rules` per Arch §5.2
+    // (strictest-per-target), so preset-driven repos
+    // (`phase_overrides: {}`) read their rules straight off the schema —
+    // the old overrides-only lookup folded every preset rule away and
+    // `WRITABLE NOW` was always empty.
+    for spec in slice
         .lifecycle_schema
         .phases
         .iter()
         .filter(|spec| spec.rank <= u32::from(rank))
-        .map(|spec| &spec.id)
-        .collect();
-    for phase_id in phase_ids {
-        let Some(delta) = slice.config.lifecycle.phase_overrides.get(phase_id) else {
-            continue;
-        };
-        let Some(rules) = &delta.write_rules else { continue };
-        for rule in rules {
+    {
+        for rule in &spec.write_rules {
             let mut target = rule.target.clone();
             if let Some(root) = &unit_root {
                 target = target.replace("{unit_root}", root);
@@ -932,6 +989,26 @@ pub fn pack_context_slice(
 
     let next_cursor = (requested + 1 < chunks.len()).then(|| (requested + 1).to_string());
     let (writable_now, locked) = write_boundary(slice, &phase);
+
+    // `token_budget.context_packing.overflow_action: error`: an entry that
+    // still exceeds the whole-pack budget after tier fallbacks is a hard
+    // TOKEN_CAP fault, not a silent success with a remediation hint. Any
+    // other value keeps the report-and-remediate behaviour (exit code 4 +
+    // overflow_remediation action).
+    if overflow && slice.config.token_budget.context_packing.overflow_action == "error" {
+        let over: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.tokens > budget)
+            .map(|entry| format!("{} ({} tokens)", entry.path.display(), entry.tokens))
+            .collect();
+        return Err(PluginErr {
+            code: "TOKEN_CAP".to_string(),
+            message: format!(
+                "packed context exceeds the {budget}-token task_pack budget even after tier fallbacks: {}",
+                over.join(", ")
+            ),
+        });
+    }
 
     let mut next_actions = Vec::new();
     if let Some(cursor) = &next_cursor {

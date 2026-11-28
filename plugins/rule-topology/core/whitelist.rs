@@ -83,10 +83,6 @@ fn topology_rule_of(rule_id: &str, registry: &[(String, String)]) -> Option<(Str
         .cloned()
 }
 
-fn severity_of_typed(value: &kernel_ir::idl::telemetry::Severity, _default: Severity) -> Severity {
-    *value
-}
-
 pub(crate) fn normalize_rel(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
     raw.trim_start_matches("./").to_string()
@@ -511,6 +507,7 @@ pub fn evaluate_path_batch(batch: &[ParsedModule], input: &RuleEvalInput<'_>) ->
     }
 
     diags.extend(depth_diagnostics(batch, topo, &units, &roots));
+    diags.extend(unmapped_file_diagnostics(input));
     diags.extend(layout_rules::spatial_diagnostics(batch, input, &units, &roots));
     diags.extend(pragma_diagnostics(batch, input, &units));
     diags.extend(case_collision_diagnostics(batch, input.snapshot));
@@ -528,6 +525,33 @@ fn zero_loc_diagnostic(m: &ParsedModule, detail: &str) -> Diagnostic {
         &m.path,
         m.domain.as_ref(),
     )
+}
+
+/// Snapshot unmapped files (git-tracked paths under no unit root, outside
+/// `root_allowlist`, `legacy_paths`, and `hard_control_locks`) never ride
+/// the parsed batch — `evaluate_path_batch` only loops over `batch`, so
+/// they were silently ignored. Each one is an `UNMAPPED_FILE_ERROR`
+/// against the snapshot's own unmapped inventory (p3 workorder Agent 3,
+/// D2).
+fn unmapped_file_diagnostics(input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
+    input
+        .snapshot
+        .unmapped_files
+        .iter()
+        .map(|path| {
+            diagnostic(
+                "rule-topology/unmapped-files",
+                "UNMAPPED_FILE_ERROR",
+                format!(
+                    "file {} is under no unit root and outside the root allowlist",
+                    normalize_rel(path)
+                ),
+                "move the file into a unit, extend root_allowlist, or add it to legacy_paths",
+                path,
+                None,
+            )
+        })
+        .collect()
 }
 
 /// L1 file-path check: two workspace files whose lowercased paths collide
@@ -616,7 +640,7 @@ fn forbidden_targets_diagnostics(
             .collect();
         let pattern = target.pattern.as_str();
         let except: Vec<&str> = target.except.iter().map(String::as_str).collect();
-        let severity = severity_of_typed(&target.severity, Severity::Error);
+        let severity = target.severity;
         if source_globs.is_empty() || pattern.is_empty() {
             continue;
         }
@@ -938,7 +962,24 @@ fn agent_md_rules(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
             kernel_ir::idl::workspace::UnitKind::Package => "package",
             kernel_ir::idl::workspace::UnitKind::Infra => "infra",
         };
-        let Some(control) = &unit.control_files else { continue };
+        let Some(control) = &unit.control_files else {
+            // Domains and kernels own a mandatory AGENT.md (bootstrap
+            // requires it); a `None` control-file scan is not "no AGENT.md
+            // checks apply" but a missing control surface — the old loop
+            // silently skipped these units entirely (p3 workorder Agent
+            // 3, D2).
+            if matches!(kind, "domain" | "kernel") {
+                diags.push(diagnostic(
+                    "rule-topology/agent-md-policy",
+                    "AGENT_MD_CONTROL_FILES_MISSING",
+                    format!("{kind} unit {} carries no control-file scan (AGENT.md unverified)", unit_id.0),
+                    "add the unit's AGENT.md and re-run the snapshot (control_files must resolve)",
+                    &unit.root_dir.join("manifest.yaml"),
+                    None,
+                ));
+            }
+            continue;
+        };
         let path = control.agent_md_path.to_string_lossy().into_owned();
         if matches!(kind, "contract" | "package" | "infra") {
             diags.push(diagnostic(

@@ -252,7 +252,7 @@ pub(crate) fn deterministic_tests(
     let mut diags = Vec::new();
     for h in qid_hits(m, &["tests"]) {
         let text = hit_text(h);
-        if text.contains("ignore") || text.contains("skip") || text.contains("Skip") {
+        if is_skip_directive(text) {
             diags.push(emit_with_code(
                 def,
                 "NONDETERMINISTIC_TEST".into(),
@@ -293,4 +293,51 @@ pub(crate) fn deterministic_tests(
 
 
 const LOSSY_PRIMITIVES: [&str; 5] = ["u8", "u16", "u32", "i8", "i16"];
+
+/// Real skip directives only — the retired substring probes
+/// (`contains("ignore")` / `contains("skip")`) flagged test NAMES like
+/// `test_skip_whitespace`. A directive must be spelled as one of:
+/// - Rust attributes: `#[ignore]`, `#[ignore = "..."]`, `#[cfg_attr(.., ignore)]`;
+/// - Python decorators: `@pytest.mark.skip*`, `@unittest.skip*`;
+/// - member/call shapes with an argument list: `test.skip(`, `t.Skip(`,
+///   `xit(`, `xdescribe(`, `skipTest(`, `skipIf(`.
+/// Identifiers merely containing `skip`/`ignore` never match.
+fn is_skip_directive(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("#[") {
+        let body = trimmed
+            .trim_start_matches("#[")
+            .trim_end_matches(']')
+            .trim();
+        let bare_ignore = body.starts_with("ignore")
+            && !body["ignore".len()..]
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        return bare_ignore || (body.starts_with("cfg_attr") && body.contains(", ignore"));
+    }
+    if trimmed.starts_with('@') {
+        return trimmed.starts_with("@pytest.mark.skip")
+            || trimmed.starts_with("@unittest.skip");
+    }
+    // Method / call shapes: the skip must carry an argument list to be a
+    // directive (`test.skip(`, `t.Skip(`, `.skipIf(`), never a bare
+    // identifier suffix (`skip_whitespace`).
+    let mut rest = trimmed;
+    while let Some(at) = rest.find(".skip") {
+        let after = &rest[at + ".skip".len()..];
+        if after.starts_with('(') || after.starts_with("If(") || after.starts_with("Unless(") {
+            return true;
+        }
+        rest = &rest[at + ".skip".len()..];
+    }
+    if let Some(at) = rest.find(".Skip") {
+        if rest[at + ".Skip".len()..].starts_with('(') {
+            return true;
+        }
+    }
+    trimmed.starts_with("skipTest(")
+        || trimmed.contains(".skipTest(")
+        || trimmed.starts_with("skipIf(")
+        || trimmed.starts_with("xit(")
+        || trimmed.starts_with("xdescribe(")
+}
 

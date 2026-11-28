@@ -14,8 +14,7 @@ use super::context::{
 };
 use super::namespace_rules::sql_statements;
 use super::stub_rules::call_text;
-
-
+use crate::adapters::lex::{code_tokens, has_as_alias, has_top_level_as_alias};
 
 pub(crate) fn pure_only(
     ctx: &RuleCtx<'_>,
@@ -106,197 +105,145 @@ pub(crate) fn pure_only(
 }
 
 
-/// Language-shape-aware banned-root resolution (WO A2 task 3): every
+/// Language-shape-aware banned-root resolution (p3 Agent 3, D1): every
 /// import spelling that binds a LOCAL name to a banned module root roots
 /// that local, so aliased/named imports of banned modules are caught —
 /// not just Rust `::` namespaces.
 ///
-/// Rooted shapes per language (module path matched against the banned
-/// list, then the local binding recorded):
-/// - Rust: `use ns [as x];` / `use ns::item [as x];` / `use ns::*;`
-///   (`::`-separated namespace, ` as ` aliasing);
-/// - TypeScript: `import x from 'm'` / `import * as x from 'm'` /
-///   `import { a as b } from 'm'` (` as ` aliasing, `/`-subpath modules);
-/// - Python: `import m [as x]` / `from m import a [as x]`
-///   (`.`-separated packages);
-/// - Go: `x "m"` / `"m"` (quoted import with optional leading alias).
+/// The structured `RawImport` record is the input, not re-parsed statement
+/// text: the lang plugins already stripped statement heads (`use `/`import `
+/// `from `/`pub use `) and resolved brace groups/aliases into
+/// `imported_symbols` (the alias-resolved bound names), so this pass only
+/// recovers the module path from the specifier's own shape and pairs it
+/// with those bound names — the retired per-extension head-stripping and
+/// alias re-splitting duplicated the lang layer.
 fn import_rooted_banned_calls(m: &ParsedModule, banned_list: &[&str]) -> Vec<(String, String)> {
     if banned_list.is_empty() || m.raw_imports.is_empty() {
         return Vec::new();
     }
-    let ext = m.path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let mut rooted: Vec<(String, String)> = Vec::new();
     for imp in &m.raw_imports {
-        let spec = imp.specifier.trim();
-        // Strip statement heads across languages.
-        let spec = spec
-            .strip_prefix("pub use ")
-            .or_else(|| spec.strip_prefix("use "))
-            .or_else(|| spec.strip_prefix("import "))
-            .or_else(|| spec.strip_prefix("from "))
-            .unwrap_or(spec);
-        let spec = spec.trim().trim_end_matches(';').trim();
-
-        let banned_root = |module: &str| -> Option<&str> {
-            banned_list
-                .iter()
-                .copied()
-                .find(|ns| match ext {
-                    // Rust: ns or ns::... prefix
-                    "rs" => module == *ns || module.starts_with(&format!("{ns}::")),
-                    // TypeScript: ns or ns/... path prefix
-                    "ts" | "tsx" => module == *ns || module.starts_with(&format!("{ns}/")),
-                    // Python: ns or ns.... package prefix
-                    "py" => module == *ns || module.starts_with(&format!("{ns}.")),
-                    // Go (and unknown): exact module
-                    _ => module == *ns,
-                })
+        let spec = imp.specifier.trim().trim_end_matches(';').trim();
+        // Module path and local bindings of one import, from the record's
+        // own shape (the ext only picks the separator convention).
+        let (module, mut names) = module_and_bindings(spec, &imp.imported_symbols);
+        let Some(banned) = banned_root_of(&module, banned_list) else {
+            continue;
         };
-
-        match ext {
-            "rs" => {
-                // Rust namespace imports (only `::`-shaped bans root here).
-                let (path_part, alias) = match spec.split_once(" as ") {
-                    Some((path, alias)) => (path.trim(), Some(alias.trim())),
-                    None => (spec, None),
-                };
-                if let Some(banned) = banned_root(path_part).filter(|ns| ns.contains("::")) {
-                    if let Some(alias) = alias {
-                        rooted.push((alias.to_string(), banned.to_string()));
-                        continue;
-                    }
-                    let mut symbols = imp.imported_symbols.clone();
-                    if path_part.ends_with("::*") {
-                        // Glob re-exports carry no leaf symbols; the
-                        // namespace's own final segment (`fs` in
-                        // `std::fs::*`) prefixes nested calls.
-                        if let Some(seg) = path_part
-                            .trim_end_matches('*')
-                            .trim_end_matches("::")
-                            .rsplit("::")
-                            .next()
-                        {
-                            if !seg.is_empty() {
-                                symbols.push(seg.to_string());
-                            }
-                        }
-                    }
-                    for symbol in symbols {
-                        if symbol.is_empty() || symbol == "self" || symbol == "crate" {
-                            continue;
-                        }
-                        rooted.push((symbol, banned.to_string()));
-                    }
-                }
-            }
-            "ts" | "tsx" => {
-                // `import x from 'm'` / `import * as x from 'm'` /
-                // `import { a as b } from 'm'`: the module is the quoted
-                // tail; every bound name roots.
-                let module = spec
-                    .rsplit(" from ")
-                    .next()
-                    .map(|m| m.trim().trim_matches(['\'', '"']))
-                    .unwrap_or("");
-                if let Some(banned) = banned_root(module) {
-                    for name in import_bindings(spec, banned) {
-                        rooted.push(name);
-                    }
-                }
-            }
-            "py" => {
-                // `import m [as x]` / `from m import a [as x]`.
-                let (module, tail) = match spec.split_once(" import ") {
-                    Some((module, items)) => (module.trim(), Some(items.trim())),
-                    None => {
-                        let (path, alias) = match spec.split_once(" as ") {
-                            Some((path, alias)) => (path.trim(), Some(alias.trim())),
-                            None => (spec, None),
-                        };
-                        if let Some(banned) = banned_root(path) {
-                            if let Some(alias) = alias {
-                                rooted.push((alias.to_string(), banned.to_string()));
-                            } else {
-                                rooted.push((path.to_string(), banned.to_string()));
-                            }
-                        }
-                        continue;
-                    }
-                };
-                if let Some(banned) = banned_root(module) {
-                    if let Some(items) = tail {
-                        for item in items.split(',') {
-                            let item = item.trim().trim_matches(['(', ')']).trim();
-                            if item.is_empty() {
-                                continue;
-                            }
-                            match item.split_once(" as ") {
-                                Some((_, alias)) => {
-                                    rooted.push((alias.trim().to_string(), banned.to_string()))
-                                }
-                                None => {
-                                    rooted.push((item.to_string(), banned.to_string()))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {
-                // Go: `alias "module"` or `"module"` (quoted imports).
-                let module = spec.trim_matches('"');
-                if let Some(quote_pos) = module.rfind('"') {
-                    let alias = module[..quote_pos].trim();
-                    let path = module[quote_pos + 1..].trim();
-                    if let Some(banned) = banned_root(path) {
-                        if !alias.is_empty() {
-                            rooted.push((alias.to_string(), banned.to_string()));
-                        } else {
-                            rooted.push((path.to_string(), banned.to_string()));
-                        }
-                    }
-                } else if let Some(banned) = banned_root(module) {
-                    rooted.push((module.to_string(), banned.to_string()));
+        // Glob re-exports carry no leaf symbols; the namespace's own final
+        // segment (`fs` in `std::fs::*`) prefixes nested calls.
+        if names.is_empty() && module.ends_with("::*") {
+            if let Some(seg) = module
+                .trim_end_matches('*')
+                .trim_end_matches("::")
+                .rsplit("::")
+                .next()
+            {
+                if !seg.is_empty() {
+                    names.push(seg.to_string());
                 }
             }
         }
+        rooted.extend(
+            names
+                .into_iter()
+                .filter(|name| !name.is_empty() && name != "self" && name != "crate")
+                .map(|name| (name, banned.to_string())),
+        );
     }
     rooted
 }
 
-/// TypeScript `import ... from` head: every local binding the statement
-/// creates (default name, `* as x`, `{ a as b }` → b, `{ a }` → a),
-/// paired with the banned root it now aliases.
-fn import_bindings(head: &str, banned: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let Some((bindings, _)) = head.split_once(" from ") else {
-        return out;
-    };
-    let bindings = bindings.trim();
-    // `* as x`
-    if let Some(x) = bindings.strip_prefix("* as ") {
-        out.push((x.trim().to_string(), banned.to_string()));
-        return out;
+/// Module path of one import specifier plus the local names it binds.
+/// `imported_symbols` already carries the alias-resolved bound names (the
+/// lang layer resolved brace groups, ` as ` aliases, and Go/TS binding
+/// forms into it); the specifier only yields the MODULE side, whose shape
+/// differs per language: a quoted payload (`'m'`, `"m"` — TS tails and Go
+/// imports), a dotted from-import (`m import a, b` — Python), and a
+/// `::`-path with an optional top-level alias (`a::b as c` — Rust).
+fn module_and_bindings(spec: &str, imported_symbols: &[String]) -> (String, Vec<String>) {
+    let trimmed = spec.trim();
+    // Quoted module payload: `x from 'm'` (TS) / `alias "m"` / `"m"` (Go).
+    if let Some(module) = quoted_module(trimmed) {
+        return (module, imported_symbols.to_vec());
     }
-    // `{ a as b, c }`
-    if bindings.starts_with('{') && bindings.ends_with('}') {
-        for item in bindings[1..bindings.len() - 1].split(',') {
-            let item = item.trim();
-            if item.is_empty() {
-                continue;
+    // Python from-import: `m import a, b as c` (the specifier already lost
+    // its `from ` head in the lang layer).
+    if let Some((module, _)) = trimmed.split_once(" import ") {
+        return (module.trim().to_string(), imported_symbols.to_vec());
+    }
+    // Rust path with an optional top-level alias: `a::b as c`; a plain
+    // `a::{b, c}` keeps its braces verbatim (the bindings are already in
+    // `imported_symbols`).
+    match split_top_level_as(trimmed) {
+        Some((path, alias)) => (path.trim().to_string(), vec![alias.trim().to_string()]),
+        None => (trimmed.to_string(), imported_symbols.to_vec()),
+    }
+}
+
+/// First single- or double-quoted payload of a specifier, `None` when the
+/// text carries no quoted module string.
+fn quoted_module(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let start = text.find(['\'', '"'])?;
+    let quote = bytes[start];
+    let end = text[start + 1..].find(quote as char)? + start + 1;
+    Some(text[start + 1..end].to_string())
+}
+
+/// Top-level ` X as Y ` split of a path/alias pair, `None` when the
+/// specifier carries no alias (brace groups and quoted payloads excluded).
+fn split_top_level_as(spec: &str) -> Option<(String, String)> {
+    if !has_top_level_as_alias(spec) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let bytes = spec.as_bytes();
+    let mut i = 0usize;
+    while i + 3 < bytes.len() {
+        match bytes[i] {
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => depth = depth.saturating_sub(1),
+            b' ' if depth == 0 && spec[i..].starts_with(" as ") => {
+                return Some((spec[..i].to_string(), spec[i + 4..].to_string()));
             }
-            match item.split_once(" as ") {
-                Some((_, alias)) => out.push((alias.trim().to_string(), banned.to_string())),
-                None => out.push((item.to_string(), banned.to_string())),
+            b'"' | b'\'' | b'`' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += if quote != b'`' && bytes[i] == b'\\' { 2 } else { 1 };
+                }
             }
+            _ => {}
         }
-        return out;
+        i += 1;
     }
-    // Default import name.
-    if !bindings.is_empty() {
-        out.push((bindings.to_string(), banned.to_string()));
-    }
-    out
+    None
+}
+
+/// Does `module` sit under one of the banned roots? Separator spelling
+/// rides the module's own shape (`::` Rust paths, `/` TS/Go module paths,
+/// `.` Python packages), not the file extension.
+fn banned_root_of<'a>(module: &str, banned_list: &'a [&'a str]) -> Option<&'a str> {
+    banned_list
+        .iter()
+        .copied()
+        .find(|ns| {
+            let sep = if ns.contains("::") || module.contains("::") {
+                "::"
+            } else if ns.contains('/') || module.contains('/') {
+                "/"
+            } else {
+                "."
+            };
+            module == *ns || module.starts_with(&format!("{ns}{sep}"))
+        })
+        .or_else(|| {
+            banned_list
+                .iter()
+                .copied()
+                .find(|ns| module.starts_with(&format!("{ns}::")))
+        })
 }
 
 
@@ -424,7 +371,11 @@ fn score_body_complexity(body: &str, path: &std::path::Path) -> (u32, u32, u32) 
         "py" => &["and", "or"],
         _ => &[],
     };
-    let tokens = tokenize_body(body, ext == "py");
+    // Shared lexical adapter (p3 Agent 3, D1): comments and literals
+    // (string/char/template, single, escaped, and triple-quoted) are
+    // stripped before tokenizing, replacing the hand-rolled byte lexer
+    // duplicated per rule.
+    let tokens = code_tokens(body, ext == "py");
     let mut depth: i32 = 0;
     let mut score: u32 = 0;
     let mut branches: u32 = 0;
@@ -447,96 +398,6 @@ fn score_body_complexity(body: &str, path: &std::path::Path) -> (u32, u32, u32) 
         }
     }
     (score, branches, max_depth)
-}
-
-
-fn tokenize_body(body: &str, hash_comments: bool) -> Vec<String> {
-    let bytes = body.as_bytes();
-    let mut tokens: Vec<String> = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i += 2;
-            let mut depth = 1usize;
-            while i + 1 < bytes.len() && depth > 0 {
-                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        if hash_comments && b == b'#' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'"' || b == b'\'' || b == b'`' {
-            let quote = b;
-            let triple = bytes.get(i + 1) == Some(&quote) && bytes.get(i + 2) == Some(&quote);
-            i += if triple { 3 } else { 1 };
-            while i < bytes.len() {
-                if triple {
-                    if bytes[i] == quote
-                        && bytes.get(i + 1) == Some(&quote)
-                        && bytes.get(i + 2) == Some(&quote)
-                    {
-                        i += 3;
-                        break;
-                    }
-                    i += 1;
-                } else if quote != b'`' && bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                } else if bytes[i] == quote || bytes[i] == b'\n' && quote != b'`' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        if b == b'{' || b == b'}' {
-            tokens.push((b as char).to_string());
-            i += 1;
-            continue;
-        }
-        if (b == b'&' && bytes.get(i + 1) == Some(&b'&'))
-            || (b == b'|' && bytes.get(i + 1) == Some(&b'|'))
-        {
-            tokens.push(if b == b'&' { "&&".to_string() } else { "||".to_string() });
-            i += 2;
-            continue;
-        }
-        if b == b'?' && bytes.get(i + 1) != Some(&b'.') && bytes.get(i + 1) != Some(&b'?') {
-            tokens.push("?".to_string());
-            i += 1;
-            continue;
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            tokens.push(body[start..i].to_string());
-            continue;
-        }
-        i += 1;
-    }
-    tokens
 }
 
 
@@ -965,42 +826,18 @@ pub(crate) fn flow_purity_leak(
 }
 
 
-fn is_numeric_literal(text: &str) -> bool {
-    let trimmed = text.trim();
-    !trimmed.is_empty()
-        && trimmed
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.' || c == '_')
-        && trimmed.chars().any(|c| c.is_ascii_digit())
-}
-
-
-fn operand_is_non_literal(operand: &str) -> bool {
-    let trimmed = operand.trim();
-    let is_literal = is_numeric_literal(trimmed)
-        || (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() > 1)
-        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() > 1);
-    !is_literal && trimmed.chars().any(|c| c.is_ascii_alphabetic() || c == '_')
-}
-
-
+/// Flow-math leak test over one captured arithmetic expression (p3 Agent
+/// 3, D1): the .scm `flow_math` query already guarantees the expression
+/// IS arithmetic, so the only question is whether any operand is a
+/// non-literal. The shared lexical adapter strips comments and literals
+/// first — the retired operator string-split flagged `"a" + "b"` as a
+/// leak because the split parts carried quote characters. A leak is any
+/// identifier token left after the literals are gone.
 fn arithmetic_on_non_literals(expression: &str) -> bool {
-    let mut leaks: Vec<&str> = Vec::new();
-    for operator in ['+', '-', '*', '/', '%'] {
-        if !expression.contains(operator) {
-            continue;
-        }
-        let parts: Vec<&str> = if operator == '-' && expression.trim_start().starts_with('-') {
-            expression[1..].split(operator).collect()
-        } else {
-            expression.split(operator).collect()
-        };
-        if parts.len() < 2 {
-            continue;
-        }
-        leaks.extend(parts.iter().filter(|part| operand_is_non_literal(part)).copied());
-    }
-    !leaks.is_empty()
+    let tokens = code_tokens(expression, false);
+    tokens.iter().any(|token| {
+        token.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    })
 }
 
 
@@ -1063,6 +900,11 @@ pub(crate) fn export_aliasing(
     // TypeScript `export { a as b }` / `export * as ns from` hides it the
     // same way, and a Python `from x import y as z` inside `__init__.py`
     // re-exports under an alias. Go has no export-alias syntax.
+    //
+    // Top-level ` as ` via the shared lexical adapter (p3 Agent 3, D1):
+    // only the statement head counts, and an ` as ` inside a brace group
+    // (type position) or a string payload is not an alias — the retired
+    // `.contains(" as ")` substring probe matched both.
     let is_py_barrel = m
         .path
         .file_name()
@@ -1071,16 +913,29 @@ pub(crate) fn export_aliasing(
     for h in qid_hits(m, &["exports", "imports"]) {
         let decl_text = h.metadata.get("decl").map(String::as_str).unwrap_or("");
         let text = if decl_text.is_empty() { hit_text(h) } else { decl_text };
-        // Only the statement head (up to the first `;` or `{`) counts: a
-        // TS `export function` body may contain `x as Y` casts that are
-        // not export aliases.
-        let head = text.split([';', '{']).next().unwrap_or(text);
+        let head = text.split(';').next().unwrap_or(text);
         let trimmed = head.trim_start();
-        let aliased = (trimmed.starts_with("pub use") && head.contains(" as "))
-            || (trimmed.starts_with("export ") && head.contains(" as "))
-            || (is_py_barrel
-                && (trimmed.starts_with("from ") || trimmed.starts_with("import "))
-                && head.contains(" as "));
+        // Alias shapes per statement family (` as ` outside comments and
+        // string/char/template literals, via the shared lexical adapter):
+        // - Rust `pub use`: a public re-export alias (`a::b as c` and
+        //   brace-grouped `a::{b as c}` alike) hides the canonical name;
+        // - TS/JS `export` heads: aliases live before any `=` (an
+        //   initializer's `x as T` is a type cast, not an alias) —
+        //   `export { a as b }` and `export * as ns from` count;
+        // - Python `__init__.py` barrels: `from x import y as z`.
+        let aliased = if trimmed.starts_with("pub use") {
+            // Public re-export aliasing only: a private `use a as b` never
+            // enters another unit's ABI surface.
+            has_as_alias(head)
+        } else if trimmed.starts_with("export ") {
+            head.split('=').next().is_some_and(has_as_alias)
+        } else {
+            is_py_barrel
+                && (trimmed.starts_with("from ")
+                    || trimmed.starts_with("import ")
+                    || trimmed.contains(" import "))
+                && has_as_alias(head)
+        };
         if aliased {
             diags.push(emit_with_code(
                 def,

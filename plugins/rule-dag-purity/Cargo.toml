@@ -9,14 +9,8 @@ path = "lib.rs"
 [dependencies]
 kernel-ir = { path = "../../contracts/kernel-ir" }
 plugin-abi = { path = "../../contracts/plugin-abi" }
-blake3.workspace = true
 gix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 petgraph.workspace = true
 sqlparser.workspace = true
-tree-sitter.workspace = true
-tree-sitter-rust.workspace = true
-tree-sitter-typescript.workspace = true
-tree-sitter-go.workspace = true
-tree-sitter-python.workspace = true

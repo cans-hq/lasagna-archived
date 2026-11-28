@@ -117,7 +117,6 @@ dependencies = [
  "plugin-rule-topology",
  "plugin-sync-harnesses",
  "saphyr-parser",
- "serde",
  "serde_json",
  "serde_yml",
  "tempfile",
@@ -145,7 +144,6 @@ dependencies = [
  "plugin-rule-dag-purity",
  "plugin-rule-topology",
  "plugin-sync-harnesses",
- "serde",
  "serde_json",
  "serde_yml",
  "tempfile",
@@ -1830,11 +1828,6 @@ dependencies = [
  "plugin-abi",
  "serde_json",
  "tiktoken-rs",
- "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -1899,7 +1892,6 @@ dependencies = [
 name = "plugin-rule-dag-purity"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "gix",
  "kernel-ir",
  "petgraph",
@@ -1907,11 +1899,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlparser",
- "tree-sitter",
- "tree-sitter-go",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
 ]
 
 [[package]]

@@ -401,6 +401,12 @@ impl<'a> RuleCtx<'a> {
         (Schedule::Phases(phases), inherit)
     }
 
+    /// Owning unit of a mapped path (snapshot unit by root prefix, then
+    /// the contract overlay for `contracts/<leaf>` paths). Unmapped paths
+    /// return `None` — the retired `synthesize_unit` path-guessing fallback
+    /// minted a fake unit (`domains/<seg>` -> id `<seg>`, kind domain,
+    /// rank None) for any two-segment path, so files outside every unit
+    /// impersonated real units in rule gating and {unit_root} expansion.
     pub(crate) fn unit_of(&self, path: &Path) -> Option<UnitInfo> {
         // Windows paths arrive with `\` separators; the unit roots in cfg
         // use `/`, so normalize before any prefix comparison.
@@ -420,7 +426,7 @@ impl<'a> RuleCtx<'a> {
                 return Some(unit.clone());
             }
         }
-        self.contract_unit_of(path_str).or_else(|| synthesize_unit(path_str))
+        self.contract_unit_of(path_str)
     }
 
     fn contract_unit_of(&self, path_str: &str) -> Option<UnitInfo> {
@@ -714,56 +720,19 @@ fn normalize_slashes(path: &str) -> String {
     path.replace('\\', "/")
 }
 
-pub(crate) fn synthesize_unit(path_str: &str) -> Option<UnitInfo> {
-    let path_str = normalize_slashes(path_str);
-    let mut segs = path_str.split('/');
-    let first = segs.next()?;
-    let second = segs.next()?;
-    let kind = match first {
-        "domains" => "domain",
-        "plugins" => "plugin",
-        "apps" => "app",
-        "contracts" => "contract",
-        "platform" => "platform",
-        "frontend" => "frontend",
-        "packages" => "package",
-        "infra" => "infra",
-        "crates" => "package",
-        _ => return None,
-    };
-    Some(UnitInfo {
-        id: second.to_string(),
-        kind: kind.to_string(),
-        root: format!("{}/{}", first, second),
-        phase: None,
-        rank: None,
-        layers: BTreeMap::new(),
-        owns_tables: Vec::new(),
-        reads_tables: Vec::new(),
-        owns_events: Vec::new(),
-        subscribes_events: Vec::new(),
-        owns_routes: Vec::new(),
-        owns_env: Vec::new(),
-        owns_cache_prefixes: Vec::new(),
-        entrypoint: None,
-        rules: Vec::new(),
-        lexical_bans: Vec::new(),
-    })
-}
-
 pub(crate) fn target_applies(active: &ActiveRule, path: &Path, unit: Option<&UnitInfo>) -> bool {
     let path_str = match path.to_str() {
         Some(s) => normalize_slashes(s),
         None => return false,
     };
     let path_str = path_str.as_str();
-    let (root, id) = match unit {
-        Some(u) => (u.root.clone(), u.id.clone()),
-        None => match synthesize_unit(path_str) {
-            Some(u) => (u.root, u.id),
-            None => (String::new(), String::new()),
-        },
-    };
+    // No unit means no `{unit_root}`/`{unit}` substitution: the raw path
+    // is matched verbatim (soft rules still run for files outside every
+    // unit, where no phase rank applies) — the retired `synthesize_unit`
+    // fallback used to mint a fake unit root from the first two path
+    // segments, letting unmapped paths impersonate real units.
+    let root = unit.map(|u| u.root.clone()).unwrap_or_default();
+    let id = unit.map(|u| u.id.clone()).unwrap_or_default();
     let prefix = format!("{}/", root);
     let rel = if !root.is_empty() && path_str.starts_with(&prefix) {
         match path_str.strip_prefix(prefix.as_str()) {
