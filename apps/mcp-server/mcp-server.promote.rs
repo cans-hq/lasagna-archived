@@ -396,9 +396,10 @@ fn demote_plan_json(plan: &plugin_abi::idl::hooks::DemotionPlan, blockers: &[ker
 
 /// `lasagna_demote` (p3stab A4-T3): soft demotion through the same shared
 /// containment flow the CLI runs. `restore: true` mirrors the CLI's
-/// `--restore`: an unanchored target phase is ANCHOR_MISSING (exit 2
-/// semantics), an anchored target carries the recorded phase anchor SHA on
-/// the plan.
+/// `--restore` (the destructive `DemoteMode::Restore` rewind against the
+/// target phase's anchor; `force` skips its clean-unit gate): an
+/// unanchored target phase is ANCHOR_MISSING (exit 2 semantics), an
+/// anchored target carries the recorded phase anchor SHA on the plan.
 pub fn tool_demote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let prepared = prepare(root)?;
     let Some(unit_id) = arg_str(args, "unit") else {
@@ -429,7 +430,11 @@ pub fn tool_demote(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
     let opts = DemoteOpts {
-        mode: DemoteMode::Soft { cascade: arg_bool(args, "cascade") },
+        mode: if arg_bool(args, "restore") {
+            DemoteMode::Restore { forced: arg_bool(args, "force") }
+        } else {
+            DemoteMode::Soft { cascade: arg_bool(args, "cascade") }
+        },
         reason,
     };
     match execute_demote(

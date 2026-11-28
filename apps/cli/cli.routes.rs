@@ -103,6 +103,9 @@ enum Commands {
         /// when the target phase has no recorded anchor).
         #[arg(long)]
         restore: bool,
+        /// Skips the restore path's clean-unit gate (dirty-tree restore).
+        #[arg(long)]
+        force: bool,
         #[arg(long)]
         sign: bool,
         #[arg(long)]
@@ -201,9 +204,9 @@ fn main() -> ExitCode {
             &root, unit.as_deref(), phase.as_deref(), wave.as_deref(), dry_run, sign,
             sig.as_deref(), format, output, allow_out, page, limit,
         ),
-        Commands::Demote { unit, phase, reason, soft, cascade, restore, sign, sig } => {
+        Commands::Demote { unit, phase, reason, soft, cascade, restore, force, sign, sig } => {
             workers::run_demote_command(
-                &root, &unit, &phase, &reason, soft, cascade, restore, sign, sig.as_deref(),
+                &root, &unit, &phase, &reason, soft, cascade, restore, force, sign, sig.as_deref(),
                 format, output, allow_out, page, limit,
             )
         }

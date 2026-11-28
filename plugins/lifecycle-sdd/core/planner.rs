@@ -825,11 +825,9 @@ fn cascade_consumers(snap: &WorkspaceSnapshot, root: &DomainId) -> BTreeSet<Doma
     seen
 }
 /// `ANCHOR_MISSING` (p3stab A4-T1): a `--restore` demote whose target phase
-/// carries no recorded `phase_anchors` entry has nothing to rewind to — the
-/// caller (CLI/MCP demote path) emits this blocker instead of executing a
-/// silent soft-only demotion under a restore request. The frozen
-/// `DemoteMode` ABI has no `Restore` variant, so the request arrives as a
-/// CLI-side flag validated before `plan_demote_unit` runs.
+/// carries no recorded `phase_anchors` entry has nothing to rewind to —
+/// `plan_demote_unit` emits this blocker so `domains/containment`'s
+/// restore path never reaches its no-anchor GitFault un-gated.
 pub fn restore_anchor_missing_diag(
     unit: &UnitState,
     target: &PhaseId,
@@ -904,12 +902,19 @@ pub fn plan_demote_unit(
         ));
     }
     let cascade = matches!(opts.mode, DemoteMode::Soft { cascade: true });
-    // A demote to a phase the unit previously left is restore-eligible: the
-    // plan carries that phase's recorded `phase_anchors` SHA so containment
-    // can rewind the unit tree to it; an unanchored target stays soft-only
-    // (`None`). The destructive code-wiping itself is containment-side; the
-    // frozen `DemoteMode` ABI (codegendrop) has no `Restore` variant, so the
-    // plan signal is the anchor SHA, not a mode flag.
+    // p3stab A4-T1: a restore-shaped demote (`DemoteMode::Restore`, added
+    // to the ABI by the Agent 1 wave) must be anchored — an unanchored
+    // target emits `ANCHOR_MISSING` here so containment's
+    // `run_demote_restore` never reaches its no-anchor fault un-gated. The
+    // plan also carries that phase's recorded `phase_anchors` SHA
+    // (`restore_anchor_sha`), which the restore executor consults when the
+    // manifest itself lacks the entry; an unanchored target stays soft-only
+    // (`None`).
+    if matches!(opts.mode, DemoteMode::Restore { .. })
+        && !unit.manifest.phase_anchors.contains_key(target)
+    {
+        blockers.push(restore_anchor_missing_diag(unit, target));
+    }
     let restore_anchor_sha: Option<String> = unit.manifest.phase_anchors.get(target).cloned();
     if let Some(spec) = target_spec {
         let (_, mount_blockers) = app_mount_gates(unit, target, spec, snap);

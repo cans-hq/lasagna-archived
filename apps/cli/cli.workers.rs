@@ -986,6 +986,7 @@ pub fn run_demote_command(
     soft: bool,
     cascade: bool,
     restore: bool,
+    forced: bool,
     sign: bool,
     sig: Option<&str>,
     cli_format: Option<&str>,
@@ -1010,13 +1011,20 @@ pub fn run_demote_command(
     let signer = DetachedSignerAdapter;
     let ports = ContainmentPorts::new(&worktree, &signer);
     let telemetry = JsonlTelemetrySink::new(root.join(&cfg.telemetry.audit_log));
-    // Soft transition request; an anchored target phase makes the plan
-    // restore-eligible via `restore_anchor_sha` (lifecycle-sdd planner).
+    // Soft transition request by default; `--restore` upgrades the request
+    // to the destructive rewind (`DemoteMode::Restore`, executed by
+    // containment's `run_demote_restore` against the target phase's anchor;
+    // `--force` skips its clean-unit gate). An anchored target phase also
+    // makes the plan restore-eligible via `restore_anchor_sha` (planner).
     // p3stab A4-T1: an explicit `--restore` to an unanchored target is
-    // ANCHOR_MISSING (never a silent soft-only demotion); an anchored
-    // target carries the recorded SHA on the plan.
+    // ANCHOR_MISSING (pre-checked here for the usage-fault message; the
+    // planner emits the same blocker for other callers).
     let opts = DemoteOpts {
-        mode: DemoteMode::Soft { cascade: cascade || !soft },
+        mode: if restore {
+            DemoteMode::Restore { forced }
+        } else {
+            DemoteMode::Soft { cascade: cascade || !soft }
+        },
         reason: reason.to_string(),
     };
     let unit = match snap.units.get(&UnitId(unit_id.to_string())) {
