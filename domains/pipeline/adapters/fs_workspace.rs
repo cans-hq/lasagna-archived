@@ -263,7 +263,7 @@ impl OsDelegateRunner {
             .build()
             .map_err(|err| WorkspaceIoError::DelegateFault(format!("worker pool build failed: {err}")))?;
 
-        let results: Vec<Result<Option<Diagnostic>, String>> = pool.install(|| {
+        let results: Vec<Result<Vec<Diagnostic>, String>> = pool.install(|| {
             specs
                 .par_iter()
                 .map(|spec| self.run_one_spec(spec, rule_id, layer))
@@ -273,8 +273,7 @@ impl OsDelegateRunner {
         let mut diags = Vec::new();
         for result in results {
             match result {
-                Ok(Some(diag)) => diags.push(diag),
-                Ok(None) => {}
+                Ok(spec_diags) => diags.extend(spec_diags),
                 Err(err) => return Err(WorkspaceIoError::DelegateFault(err)),
             }
         }
@@ -286,7 +285,7 @@ impl OsDelegateRunner {
         spec: &CompilerSpec,
         rule_id: &str,
         layer: PipelineLayer,
-    ) -> Result<Option<Diagnostic>, String> {
+    ) -> Result<Vec<Diagnostic>, String> {
         use std::io::Read;
         use std::process::Stdio;
         use wait_timeout::ChildExt;
@@ -369,21 +368,76 @@ impl OsDelegateRunner {
         let stdout = stdout_thread.join().unwrap_or_default();
         let stderr = stderr_thread.join().unwrap_or_default();
         if status.success() {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let code = status.code().unwrap_or(-1);
-        // Bounded diagnostic context, not a 2-line stub: compiler/test
-        // failures carry the interesting locations past the first two
-        // lines (rustc notes, tsc file positions, pytest headers), so keep
-        // up to 40 lines / 4 KiB per stream — enough for every mainstream
-        // delegate's error head, bounded for pathological chatty ones.
+        // Structured delegate diagnostics first (P3 WO A1 task 5): the
+        // mainstream compilers print file:line:col-annotated output (or
+        // JSON) — surface each as its own Diagnostic with a real span
+        // instead of one coarse fault on `spec.cwd`.
+        let entries = crate::core::delegate_diag::parse_delegate_diagnostics(
+            &spec.program,
+            &stdout,
+            &stderr,
+        );
+        if !entries.is_empty() {
+            return Ok(entries
+                .into_iter()
+                .map(|entry| {
+                    let file = spec.cwd.join(&entry.file);
+                    let span = if entry.line > 0 {
+                        Some(kernel_ir::idl::module_ir::LineColSpan {
+                            start_line: entry.line,
+                            start_col: entry.col.max(1),
+                            end_line: entry.line,
+                            end_col: entry.col.max(1) + 1,
+                        })
+                    } else {
+                        None
+                    };
+                    let code_label = if entry.code.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", entry.code)
+                    };
+                    Diagnostic {
+                        rule_id: rule_id.to_string(),
+                        severity: if entry.is_error {
+                            Severity::Error
+                        } else {
+                            Severity::Warning
+                        },
+                        domain: None,
+                        file,
+                        span,
+                        message: format!(
+                            "delegate `{}` {code_label}{}",
+                            spec.program, entry.message
+                        ),
+                        agent_fix_hint: "fix the reported delegate error and re-run `lasagna check`".to_string(),
+                        exit_code: 5,
+                        pipeline_layer: layer,
+                        unit: None,
+                        phase: None,
+                        symbol: None,
+                        snippet: None,
+                        actions: Vec::new(),
+                    }
+                })
+                .collect());
+        }
+        // Coarse fallback only when the delegate printed nothing
+        // structured: bounded diagnostic context, not a 2-line stub —
+        // compiler/test failures carry the interesting locations past the
+        // first two lines (rustc notes, tsc file positions, pytest
+        // headers), so keep up to 40 lines / 4 KiB per stream.
         let stderr_head = bounded_delegate_context(&stderr);
         let detail = if stderr_head.is_empty() {
             bounded_delegate_context(&stdout)
         } else {
             stderr_head
         };
-        Ok(Some(Diagnostic {
+        Ok(vec![Diagnostic {
             rule_id: rule_id.to_string(),
             severity: Severity::Error,
             domain: None,
@@ -402,7 +456,7 @@ impl OsDelegateRunner {
             symbol: None,
             snippet: None,
             actions: Vec::new(),
-        }))
+        }])
     }
 }
 
@@ -643,15 +697,18 @@ impl CstPoolPort for RayonTreeSitterPool {
         let resolver_configs_hash: [u8; 32] = resolver_configs_hash_with_triggers(snap);
         let external_contracts_hash: [u8; 32] = external_contracts_hash_with_roots(snap);
 
-        let keys: Vec<Result<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32]), String>> = staged
+        let keys: Vec<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32])> = staged
             .par_iter()
             .map(|file| {
-                // Cache keys need the real bytes: read one file at a time
-                // inside the worker (bounded, dropped after hashing) instead
-                // of keeping the whole repo's bytes staged.
-                let (bytes, _) = read_and_hash(&resolve_repo_path(snap, &file.path))?;
+                // Cache keys derive from the STAGED hash (P3 WO A1 task 3):
+                // the staging pass already read each file once and kept its
+                // BLAKE3 digest — re-reading every file here was the second
+                // full cold-run disk pass. The digest is the key's file
+                // identity; miss workers read the source once more (the
+                // only remaining read), so a run reads each file at most
+                // twice (stage + parse-miss) and cache hits once.
                 let inputs = kernel_ir::idl::module_ir::CacheKeyInputs {
-                    file_bytes: &bytes,
+                    file_bytes: &file.hash,
                     domain_config_hash: &domain_config_hash,
                     preset_sha256: &preset_sha256,
                     lang_profile_hash: &lang_profile_hash,
@@ -661,13 +718,10 @@ impl CstPoolPort for RayonTreeSitterPool {
                     baseline_hash: &baseline_hash,
                 };
                 let module_key = kernel_ir::idl::module_ir::compute_module_key(&inputs).0;
-                Ok((file.domain.clone(), module_key))
+                (file.domain.clone(), module_key)
             })
             .collect();
-        let keys: Vec<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32])> = keys
-            .into_iter()
-            .collect::<Result<_, String>>()
-            .map_err(|err| WorkspaceIoError::SnapshotFault(format!("CST key stage failed: {err}")))?;
+
 
         let cached: Vec<Option<ParsedModule>> = match cache {
             Some(hook) => hook.cached_modules_batch(&keys),

@@ -1,19 +1,15 @@
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
+use plugin_abi::idl::lang_shared::{base_env, tier_filter, module_in_unit, phase_schedules};
 use plugin_abi::idl::workspace_index::semantic_diag;
 
 const EXIT_LANG: u8 = 5;
 
-fn base_env() -> BTreeMap<String, String> {
-    BTreeMap::from([("CI".to_string(), "1".to_string())])
-}
 
 fn is_rust(unit: &UnitState) -> bool {
     unit.manifest.language == "rust"
@@ -96,37 +92,6 @@ pub fn cargo_unit_test_spec(unit: &UnitState, globs: &[String]) -> Option<Compil
     })
 }
 
-fn tier_filter(glob: &str) -> Option<String> {
-    let tier = glob
-        .strip_prefix("*.")
-        .and_then(|g| g.strip_suffix(".*"))?;
-    if tier.is_empty() || tier.contains('*') || tier.contains('.') || tier.contains('/') {
-        return None;
-    }
-    Some(tier.to_string())
-}
-
-fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
-    module.domain.as_ref() == Some(&unit.manifest.id)
-        || module.path.strip_prefix(&unit.root_dir).is_ok()
-}
-
-/// Is `rule_id` scheduled by the target phase's `PhaseSpec.rules` in the
-/// workspace lifecycle schema? The schema (merged with the yaml
-/// `phase_overrides` by `LifecyclePlugin::describe`) is the only rule
-/// activation authority — never a hardcoded rank threshold.
-fn phase_schedules(input: &SemanticEvalInput<'_>, rule_id: &str) -> bool {
-    input
-        .lifecycle_schema
-        .phases
-        .iter()
-        .find(|spec| spec.id == input.target_phase)
-        .is_some_and(|spec| {
-            spec.rules
-                .iter()
-                .any(|configured| configured.rule_id.0 == rule_id)
-        })
-}
 
 /// The unit's parsed `Cargo.toml` (name + manifest), parsed once per
 /// `eval_rust_semantics` and shared by every manifest gate below

@@ -248,12 +248,49 @@ pub fn scoped_unit_ids(snap: &WorkspaceSnapshot, scope: &ExecutionScope) -> BTre
             .filter(|(_, unit)| unit.manifest.phase.0 == *target)
             .map(|(uid, _)| uid.clone())
             .collect(),
-        ExecutionScope::Domain { target } | ExecutionScope::App { target } => snap
+        ExecutionScope::Domain { target } => snap
             .units
             .keys()
             .filter(|uid| uid.0 == *target)
             .cloned()
             .collect(),
+        // An app's scope is its mounted closure (P3 WO A1 task 4): the
+        // app unit itself plus every unit that owns a contract it pins
+        // (`depends_on`), transitively — `App { target }` used to be
+        // treated identically to `Domain { target }`, checking the app
+        // alone while its contract providers stayed outside the run.
+        ExecutionScope::App { target } => {
+            let mut scoped: BTreeSet<UnitId> = snap
+                .units
+                .keys()
+                .filter(|uid| uid.0 == *target)
+                .cloned()
+                .collect();
+            let Some(app) = snap.units.get(&UnitId(target.clone())) else {
+                return scoped;
+            };
+            let mut queue: Vec<kernel_ir::idl::workspace::ContractId> = app
+                .manifest
+                .depends_on
+                .iter()
+                .map(|pin| pin.contract_id.clone())
+                .collect();
+            while let Some(contract_id) = queue.pop() {
+                let owner = contract_id
+                    .0
+                    .strip_prefix("contracts.")
+                    .unwrap_or(contract_id.0.as_str())
+                    .to_string();
+                let uid = UnitId(owner);
+                if scoped.contains(&uid) {
+                    continue;
+                }
+                let Some(unit) = snap.units.get(&uid) else { continue };
+                scoped.insert(uid);
+                queue.extend(unit.manifest.depends_on.iter().map(|pin| pin.contract_id.clone()));
+            }
+            scoped
+        }
     }
 }
 pub fn filter_diagnostics_by_scope(

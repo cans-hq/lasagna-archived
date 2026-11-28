@@ -16,7 +16,7 @@ use crate::adapters::fs_workspace::{FsWorkspaceReader, OsDelegateRunner, RayonTr
 use crate::flow::run_check::PipelinePorts;
 use crate::flow::stage_dispatch::collect_cst_modules;
 use crate::flow::verify_promote::{
-    collect_entry_blockers, collect_plan_blockers, graph_of, run_target_check, TargetPhaseReport,
+    collect_entry_blockers, collect_plan_blockers, run_target_check, TargetPhaseReport,
     EXIT_LIFECYCLE,
 };
 
@@ -79,7 +79,12 @@ pub fn verify_wave_target_phase(
     let target_rank = snap.lifecycle_schema.phase_rank(target).unwrap_or(u32::MAX);
     let (wave_snap, wave_units) = simulate_wave(snap, target, target_rank);
     if wave_units.is_empty() {
-        return Ok(TargetPhaseReport { exit_code: 0, blockers: Vec::new() });
+        return Ok(TargetPhaseReport {
+            exit_code: 0,
+            blockers: Vec::new(),
+            current_phase_blockers: Vec::new(),
+            target_phase_blockers: Vec::new(),
+        });
     }
     let reader = FsWorkspaceReader;
     let runner =
@@ -118,8 +123,11 @@ pub fn verify_wave_target_phase(
     blockers.retain(|diag| {
         diag.severity == Severity::Error && diag_belongs_to_wave(&wave_snap, &wave_units, diag)
     });
+    // Zero-exit bug (P3 WO A1 task 4): blockers with no prior exit code
+    // must never evaluate to `0` — `.or(Some(0))` let a blocked wave exit
+    // cleanly. The exit stays `None` only when nothing is blocked.
     if !blockers.is_empty() {
-        exit_code = exit_code.or(Some(0));
+        exit_code = exit_code.or(Some(EXIT_LIFECYCLE));
     } else {
         exit_code = None;
     }
@@ -130,7 +138,7 @@ pub fn verify_wave_target_phase(
     } else {
         parsed_modules
     };
-    let graph = graph_of(&wave_snap);
+    let graph = crate::core::stage_plan::pinned_contract_graph(&wave_snap);
     for uid in &wave_units {
         let Some(unit) = snap.units.get(uid) else { continue };
         let Some(target_unit) = wave_snap.units.get(uid) else { continue };
@@ -153,5 +161,12 @@ pub fn verify_wave_target_phase(
     } else {
         exit_code.unwrap_or(EXIT_LIFECYCLE)
     };
-    Ok(TargetPhaseReport { exit_code, blockers })
+    // Wave verification has no current-phase side: every blocker is a
+    // target-phase entry failure of a wave unit.
+    Ok(TargetPhaseReport {
+        exit_code,
+        current_phase_blockers: Vec::new(),
+        target_phase_blockers: blockers.clone(),
+        blockers,
+    })
 }

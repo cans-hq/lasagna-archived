@@ -1,18 +1,13 @@
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
+use plugin_abi::idl::lang_shared::{base_env, tier_filter, module_in_unit};
 use plugin_abi::idl::workspace_index::semantic_diag;
 
 const EXIT_LANG: u8 = 5;
-
-pub(super) fn base_env() -> BTreeMap<String, String> {
-    BTreeMap::from([("CI".to_string(), "1".to_string())])
-}
 
 pub(super) fn is_python(unit: &UnitState) -> bool {
     unit.manifest.language == "python"
@@ -77,18 +72,6 @@ pub fn pytest_unit_test_spec(unit: &UnitState, globs: &[String]) -> Option<Compi
     })
 }
 
-pub(super) fn tier_filter(glob: &str) -> Option<String> {
-    let tier = glob.strip_prefix("*.").and_then(|g| g.strip_suffix(".*"))?;
-    if tier.is_empty() || tier.contains('*') || tier.contains('.') || tier.contains('/') {
-        return None;
-    }
-    Some(tier.to_string())
-}
-
-pub(super) fn module_in_unit(module: &ParsedModule, unit: &UnitState) -> bool {
-    module.domain.as_ref() == Some(&unit.manifest.id)
-        || module.path.strip_prefix(&unit.root_dir).is_ok()
-}
 
 pub fn eval_python_semantics(input: &SemanticEvalInput<'_>) -> Vec<Diagnostic> {
     let unit = input.unit;

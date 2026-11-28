@@ -14,3 +14,6 @@ serde_json.workspace = true
 tree-sitter.workspace = true
 tree-sitter-language.workspace = true
 tree-sitter-python.workspace = true
+[features]
+# Enables the adapters/fakes test doubles for out-of-crate test harnesses.
+test-fakes = []

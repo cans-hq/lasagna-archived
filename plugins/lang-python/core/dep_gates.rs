@@ -2,8 +2,8 @@ use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::UnitState;
 use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
+use plugin_abi::idl::lang_shared::{module_in_unit, phase_schedules};
 use plugin_abi::idl::workspace_index::semantic_diag;
-use super::delegate::module_in_unit;
 use super::toml_text::{array_string_items, gather_value, pyproject_of, strip_env_marker, table_field, unquote_toml_key, unquote_value, strip_toml_comment};
 
 #[derive(Debug, Clone)]
@@ -157,22 +157,6 @@ fn row_unpin_reason(row: &DepRow) -> Option<String> {
     poetry_version_unpinned(&row.req).then(|| "no exact version pin".to_string())
 }
 
-/// Is `rule_id` scheduled by the target phase's `PhaseSpec.rules` in the
-/// workspace lifecycle schema? The schema (merged with the yaml
-/// `phase_overrides` by `LifecyclePlugin::describe`) is the only rule
-/// activation authority — never a hardcoded rank threshold.
-fn phase_schedules(input: &SemanticEvalInput<'_>, rule_id: &str) -> bool {
-    input
-        .lifecycle_schema
-        .phases
-        .iter()
-        .find(|spec| spec.id == input.target_phase)
-        .is_some_and(|spec| {
-            spec.rules
-                .iter()
-                .any(|configured| configured.rule_id.0 == rule_id)
-        })
-}
 
 pub(super) fn unused_dependency_gate(
     input: &SemanticEvalInput<'_>,

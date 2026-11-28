@@ -15,6 +15,7 @@ use plugin_abi::idl::hooks::{
 
 use crate::core::report_plan::{
     apply_baseline_ratchet, build_baseline_debt_diagnostics, build_check_report,
+    build_link_violation_diagnostics,
     normalized_ast_hash, prune_resolved_baseline,
 };
 use crate::core::stage_plan::{
@@ -61,6 +62,12 @@ pub struct PipelinePorts<'a> {
     /// The caller already ran L0 for this invocation (CLI `prepare`); the
     /// pipeline must not re-run it — L0 runs once per invocation.
     pub(crate) skip_l0: bool,
+    /// L0 diagnostics a caller already computed (P3 WO A1 task 4): the
+    /// CLI's `prepare()` verifies L0 once and records them here so
+    /// `layer_health[0]` and the diagnostics page reflect the REAL L0
+    /// state under `--no-fail-fast` instead of an empty `Pass`, without
+    /// the pipeline running L0 a second time.
+    pub(crate) l0_diags: Option<Vec<Diagnostic>>,
     /// `--affected` dirty-worktree mode: with no `--base`, prune L4/L5 to
     /// the dirty-worktree closure instead of running them globally.
     pub(crate) affected_dirty: bool,
@@ -74,12 +81,31 @@ impl<'a> PipelinePorts<'a> {
         writer: Option<&'a dyn WorkspaceWriterPort>,
         preset_snapshot: Option<WorkspaceSnapshot>,
     ) -> Self {
-        Self { reader, runner, cst_pool, writer, preset_snapshot, skip_l0: false, affected_dirty: false }
+        Self {
+            reader,
+            runner,
+            cst_pool,
+            writer,
+            preset_snapshot,
+            skip_l0: false,
+            l0_diags: None,
+            affected_dirty: false,
+        }
     }
 
     /// Mark L0 as already verified by the caller for this invocation.
+    /// No diagnostics are recorded — the caller discards L0 findings.
     pub fn with_l0_verified(mut self) -> Self {
         self.skip_l0 = true;
+        self
+    }
+
+    /// Mark L0 as verified by the caller AND pass the diagnostics the
+    /// caller's own L0 pass produced: the report then records the real
+    /// L0 state (layer health + diagnostics page) without re-running L0.
+    pub fn with_l0_diags(mut self, diags: Vec<Diagnostic>) -> Self {
+        self.skip_l0 = true;
+        self.l0_diags = Some(diags);
         self
     }
 
@@ -232,20 +258,29 @@ fn persist_pass_artifacts(
     baseline: &BaselineFile,
     modules: &[ParsedModule],
     all_diags: &[Diagnostic],
+    evaluated_units: &BTreeSet<UnitId>,
     hooks: &HookBundle<'_>,
     ports: &PipelinePorts<'_>,
     scope_guard: Option<&dyn ScopeVerifyHook>,
     git_sha: Option<&str>,
 ) -> Result<(), PipelineError> {
-    if ratchet_has_errors(all_diags, baseline, snap, &module_hashes_of(modules)) { return Ok(()); }
+    let module_hashes = module_hashes_of(modules);
+    if ratchet_has_errors(all_diags, baseline, snap, &module_hashes) { return Ok(()); }
     let Some(w) = ports.writer else { return Ok(()); };
     // Baseline pruning is an explicit, reasoned mutation (ARCH §4.1
     // `--prune-baseline --reason <txt>`): without a non-empty reason the
-    // audit trail cannot justify the ratchet, so nothing is pruned.
+    // audit trail cannot justify the ratchet, so nothing is pruned. The
+    // prune itself is restricted to units & stages the run actually
+    // evaluated and verifies `normalized_ast_hash` (P3 WO A1 task 4) —
+    // `--scope <unit>` / `--affected` runs must not delete other units'
+    // baselined debt.
     if opts.prune_baseline
         && opts.prune_reason.as_deref().is_some_and(|reason| !reason.trim().is_empty())
     {
-        w.write_baseline(root, &prune_resolved_baseline(baseline, all_diags))?;
+        w.write_baseline(
+            root,
+            &prune_resolved_baseline(baseline, all_diags, snap, evaluated_units, &module_hashes),
+        )?;
         emit_prune_audit(hooks.telemetry, opts, git_sha.unwrap_or(""));
     }
     if !opts.no_sync && !opts.strict {
@@ -316,6 +351,7 @@ fn resolve_lifecycle_schema(
 }
 
 fn run_l1_l2_stages(
+    root: &Path,
     opts: &CheckOptions,
     hooks: &HookBundle<'_>,
     snap: &WorkspaceSnapshot,
@@ -327,6 +363,10 @@ fn run_l1_l2_stages(
     let hashes = module_hashes_of(light);
     let mut l1_diags = run_l1_static(hooks, light, snap);
     l1_diags.extend(build_baseline_debt_diagnostics(snap, baseline));
+    // Git-tracked symlink/hardlink law (P3 WO A1 task 2): flagged during
+    // the snapshot/L1 discovery walk per
+    // `topology.reject_symlinks_and_hardlinks`.
+    l1_diags.extend(build_link_violation_diagnostics(root, snap));
     health[1] = layer_status_from(&l1_diags);
     all_diags.extend(l1_diags);
     if opts.fail_fast && ratchet_has_errors(all_diags, baseline, snap, &hashes) {
@@ -375,7 +415,7 @@ fn run_static_stages(
         // the test fakes): the light pass falls back to the reader.
         _ => ports.reader.collect_modules(snap, &langs)?,
     };
-    if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, baseline, &light, health, all_diags) {
+    if let Some(stop) = run_l1_l2_stages(root, opts, hooks, snap, baseline, &light, health, all_diags) {
         return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
     }
     let baseline_digest: Option<[u8; 32]> = Some(*blake3::hash(
@@ -493,8 +533,16 @@ fn run_remaining_stages(
         )?;
     }
     if stop_layer.is_none() {
+        // Units this run actually evaluated (P3 WO A1 task 4): the scoped
+        // set, narrowed by the `--affected` dirty set when present —
+        // prune-baseline may only touch these.
+        let evaluated_units: BTreeSet<UnitId> = match affected_units {
+            Some(affected) => scoped_units.intersection(affected).cloned().collect(),
+            None => scoped_units.clone(),
+        };
         persist_pass_artifacts(
-            root, opts, snap, baseline, modules, all_diags, hooks, ports, scope_guard, git_sha,
+            root, opts, snap, baseline, modules, all_diags, &evaluated_units, hooks, ports,
+            scope_guard, git_sha,
         )?;
     }
     Ok(stop_layer)
@@ -531,12 +579,19 @@ pub fn execute_check_full_with_modules(
     // L0 runs once per invocation: callers that already verified it (CLI
     // `prepare`) set `with_l0_verified`; other composition roots (MCP)
     // rely on this run as their only L0.
-    let mut all_diags = if ports.skip_l0 {
-        Vec::new()
-    } else {
-        let mut diags = run_l0_integrity(scope_guard, root, &opts.hard_control_locks)?;
-        diags.extend(ports.reader.verify_l0_lockfiles(root)?);
-        diags
+    // L0 runs once per invocation: callers that already verified it (CLI
+    // `prepare`) pass their findings via `with_l0_diags` — recorded here —
+    // other composition roots (MCP) rely on this run as their only L0.
+    // `with_l0_verified()` without diags keeps the legacy skip (their
+    // findings stay the caller's own).
+    let mut all_diags = match (&ports.l0_diags, ports.skip_l0) {
+        (Some(recorded), _) => recorded.clone(),
+        (None, true) => Vec::new(),
+        (None, false) => {
+            let mut diags = run_l0_integrity(scope_guard, root, &opts.hard_control_locks)?;
+            diags.extend(ports.reader.verify_l0_lockfiles(root)?);
+            diags
+        }
     };
     let empty_scope = BTreeSet::new();
     health[0] = layer_status_from(&all_diags);

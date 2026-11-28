@@ -16,6 +16,7 @@ use kernel_ir::idl::workspace::{
     DiscoveryMode, LayerKind, LayoutOverride, LayoutStyle, LockedPlugin, LockedPreset,
     ReachabilitySpec, TopologyLayout, UnitId, UnitState, WorkspaceSnapshot,
 };
+use plugin_abi::idl::abi_hash::{abi_side_of, contract_abi_hash, ContractAbiSide};
 use plugin_abi::idl::hooks::glob_match;
 
 use crate::ports::workspace_io::{SnapshotAssemblerPort, WorkspaceIoError};
@@ -130,6 +131,31 @@ fn topology_of(manifest: &DomainManifest) -> TopologyLayout {
     }
 }
 
+/// Layer walk depth for one unit kind (P3 WO A1 task 2):
+/// `topology.defaults.<kind>.max_depth` wins, falling back to
+/// `cfg.topology.max_depth` — the old hardcoded `3` truncated units
+/// (e.g. `apps/*` / `frontend/*` configured with `max_depth: 5`) and the
+/// hardcoded `1` truncated nested contract files
+/// (`contracts/<id>/idl/v1/*.rs`).
+fn unit_max_depth(cfg: &ResolvedGlobalConfig, kind: Option<kernel_ir::idl::workspace::UnitKind>) -> usize {
+    let kind_key = kind.map(|k| match k {
+        kernel_ir::idl::workspace::UnitKind::Domain => "domain",
+        kernel_ir::idl::workspace::UnitKind::Kernel => "kernel",
+        kernel_ir::idl::workspace::UnitKind::Plugin => "plugin",
+        kernel_ir::idl::workspace::UnitKind::Contract => "contract",
+        kernel_ir::idl::workspace::UnitKind::App => "app",
+        kernel_ir::idl::workspace::UnitKind::Frontend => "frontend",
+        kernel_ir::idl::workspace::UnitKind::Platform => "platform",
+        kernel_ir::idl::workspace::UnitKind::Package => "package",
+        kernel_ir::idl::workspace::UnitKind::Infra => "infra",
+    });
+    kind_key
+        .and_then(|key| cfg.topology.defaults.get(key))
+        .and_then(|default| default.max_depth)
+        .map(|depth| depth.max(0) as usize)
+        .unwrap_or(cfg.topology.max_depth.max(0) as usize)
+}
+
 fn collect_unit_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>, max_depth: usize) {
     let walker = ignore::WalkBuilder::new(dir)
         .hidden(false)
@@ -231,7 +257,11 @@ fn read_unit_manifest(
     ))
 }
 
-fn contract_layer_files(root: &Path, contract_dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+fn contract_layer_files(
+    root: &Path,
+    contract_dir: &Path,
+    cfg: &ResolvedGlobalConfig,
+) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let Ok(entries) = fs::read_dir(contract_dir) else { return files };
     let mut layer_dirs: Vec<PathBuf> = entries
@@ -239,6 +269,10 @@ fn contract_layer_files(root: &Path, contract_dir: &Path) -> Vec<(PathBuf, Vec<u
         .filter(|path| path.is_dir())
         .collect();
     layer_dirs.sort();
+    // Nested contract files (`contracts/<id>/idl/v1/*.rs`) ride the
+    // contract-kind depth budget: the old hardcoded depth `1` saw only
+    // the first level below each layer directory.
+    let depth = unit_max_depth(cfg, Some(kernel_ir::idl::workspace::UnitKind::Contract));
     for dir in layer_dirs {
         let Some(name) = dir.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
             continue;
@@ -247,7 +281,7 @@ fn contract_layer_files(root: &Path, contract_dir: &Path) -> Vec<(PathBuf, Vec<u
             continue;
         }
         let mut rels: Vec<PathBuf> = Vec::new();
-        collect_unit_files(root, &dir, &mut rels, 1);
+        collect_unit_files(root, &dir, &mut rels, depth);
         for rel in rels {
             if let Ok(bytes) = fs::read(root.join(&rel)) {
                 files.push((rel, bytes));
@@ -284,13 +318,21 @@ fn bstr_to_path(path: &BStr) -> PathBuf {
 /// inventory when `root` is not (inside) a git repository — the same
 /// graceful degradation the old `git`-subprocess path had when the CLI
 /// was missing.
-fn git_inventory_files(root: &Path) -> Vec<PathBuf> {
+fn git_inventory_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let Ok(repo) = gix::discover(root) else {
-        return Vec::new();
+        // Not (inside) a git repository: the same graceful degradation
+        // the old `git`-subprocess path had when the CLI was missing.
+        return Ok(Vec::new());
     };
-    // Index: tracked + staged paths (`git ls-files`).
-    if let Ok(index) = repo.index_or_empty() {
+    // Index: tracked + staged paths (`git ls-files`). A corrupt or
+    // unreadable index inside a repository is a hard fault (P3 WO A1
+    // task 2): emptying `unmapped_files` on a broken git state silently
+    // freed every phantom path from detection.
+    let index = repo
+        .index_or_empty()
+        .map_err(|err| format!("git index unreadable in {}: {err}", root.display()))?;
+    {
         let state: &gix::index::State = &index;
         for entry in state.entries() {
             seen.insert(bstr_to_path(entry.path(state)));
@@ -298,32 +340,45 @@ fn git_inventory_files(root: &Path) -> Vec<PathBuf> {
     }
     // Untracked, non-ignored worktree files (`ls-files --others
     // --exclude-standard`): surfaced by the status walk as directory
-    // contents whose dirwalk entry is Untracked.
-    if let Ok(platform) = repo.status(gix::progress::Discard) {
+    // contents whose dirwalk entry is Untracked. A status-walk fault is
+    // a hard fault too — silently skipping it would empty the untracked
+    // half of the inventory.
+    let platform = repo
+        .status(gix::progress::Discard)
+        .map_err(|err| format!("git status walk fault in {}: {err}", root.display()))?;
+    {
         let platform = platform.untracked_files(gix::status::UntrackedFiles::Files);
-        if let Ok(iterator) =
-            platform.into_index_worktree_iter(Vec::<gix::bstr::BString>::new())
-        {
-            for item in iterator.flatten() {
-                if let StatusItem::DirectoryContents { entry, .. } = &item {
-                    if matches!(entry.status, gix::dir::entry::Status::Untracked) {
-                        seen.insert(bstr_to_path(item.rela_path()));
-                    }
+        let iterator = platform
+            .into_index_worktree_iter(Vec::<gix::bstr::BString>::new())
+            .map_err(|err| format!("git status iteration fault in {}: {err}", root.display()))?;
+        for item in iterator.flatten() {
+            if let StatusItem::DirectoryContents { entry, .. } = &item {
+                if matches!(entry.status, gix::dir::entry::Status::Untracked) {
+                    seen.insert(bstr_to_path(item.rela_path()));
                 }
             }
         }
     }
-    seen.into_iter().collect()
+    Ok(seen.into_iter().collect())
 }
 
 fn external_contract_state(
     contract_id: &ContractId,
     owner: &str,
     alias: &str,
-    content: &[u8],
+    files: &[(PathBuf, Vec<u8>)],
     cfg: &ResolvedGlobalConfig,
     top_phase: &PhaseId,
 ) -> ContractState {
+    let content: Vec<u8> = files.iter().flat_map(|(_, b)| b.iter().copied()).collect();
+    // Structural ABI hash (P3 WO A1 task 1): same exported-declaration
+    // algorithm as the owned-contract path, via the shared plugin-abi
+    // helper — the old raw-byte hash (content + id bytes) moved on every
+    // comment/whitespace change.
+    let sides: Vec<ContractAbiSide> = files
+        .iter()
+        .map(|(rel, bytes)| abi_side_of(rel, bytes))
+        .collect();
     ContractState {
         id: contract_id.clone(),
         owner_domain: DomainId(owner.to_string()),
@@ -331,8 +386,8 @@ fn external_contract_state(
         max_dependents: Some(cfg.contracts.default_max_dependents),
         external_root: Some(alias.to_string()),
         version: String::from("0.1.0"),
-        content_hash: hash_bytes(&[content]),
-        abi_hash: hash_bytes(&[content, contract_id.0.as_bytes()]),
+        content_hash: hash_bytes(&[&content]),
+        abi_hash: contract_abi_hash(&sides),
         exported_types: Vec::new(),
         const_decls: Vec::new(),
         phase: top_phase.clone(),
@@ -344,7 +399,7 @@ fn collect_unmapped_files(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
     unit_roots: &BTreeSet<String>,
-) -> Vec<PathBuf> {
+) -> Result<Vec<PathBuf>, String> {
     // Unit roots may sit at ANY depth (`a/b/c`, not only `root/unit`), so
     // the membership test is a plain prefix match against the discovered
     // unit roots — the old two-segment (`first/second`) split silently
@@ -362,7 +417,8 @@ fn collect_unmapped_files(
         roots.dedup();
         roots
     };
-    git_inventory_files(root)
+    let inventory = git_inventory_files(root)?;
+    let filtered = inventory
         .into_iter()
         .filter(|rel| {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -387,7 +443,67 @@ fn collect_unmapped_files(
                 .any(|glob| glob_match(glob, rel_str));
             !(under_unit_root || allowlisted || legacy || hard_locked)
         })
-        .collect()
+        .collect::<Vec<PathBuf>>();
+    Ok(filtered)
+}
+
+/// One git-tracked link violation surfaced during snapshot/L1 discovery
+/// (P3 WO A1 task 2, `topology.reject_symlinks_and_hardlinks`): the
+/// path and which law it broke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkViolation {
+    Symlink(PathBuf),
+    HardLink { path: PathBuf, links: u32 },
+}
+
+impl LinkViolation {
+    pub fn path(&self) -> &Path {
+        match self {
+            LinkViolation::Symlink(path) => path,
+            LinkViolation::HardLink { path, .. } => path,
+        }
+    }
+}
+
+/// Git-tracked symlink/hardlink discovery: walk the repository index (the
+/// tracked surface, per the config's `git_tracked_only` scope) and flag
+/// paths whose on-disk file type is a symlink or whose link count exceeds
+/// one. Not-a-repo degrades to an empty list (the same graceful
+/// degradation the inventory walk carries); a corrupt index is a hard
+/// fault via `git_inventory_files`.
+pub fn git_link_violations(
+    root: &Path,
+    cfg: &ResolvedGlobalConfig,
+) -> Result<Vec<LinkViolation>, String> {
+    if !cfg.topology.reject_symlinks_and_hardlinks.enabled {
+        return Ok(Vec::new());
+    }
+    let inventory = git_inventory_files(root)?;
+    let mut out = Vec::new();
+    for rel in inventory {
+        let abs = root.join(&rel);
+        let Ok(meta) = std::fs::symlink_metadata(&abs) else { continue };
+        if meta.file_type().is_symlink() {
+            out.push(LinkViolation::Symlink(rel));
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let links = meta.nlink();
+            if links > 1 {
+                let links = u32::try_from(links).unwrap_or(u32::MAX);
+                out.push(LinkViolation::HardLink { path: rel, links });
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = &meta;
+        }
+    }
+    out.sort_by(|a, b| a.path().cmp(b.path()));
+    out.dedup_by(|a, b| a.path() == b.path());
+    Ok(out)
 }
 
 pub(crate) fn hash_bytes(parts: &[&[u8]]) -> [u8; 32] {
@@ -485,12 +601,17 @@ fn assemble_snapshot(
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .collect();
             entries.sort();
+            // Layer walk depth is the unit-kind budget (P3 WO A1 task 2):
+            // `topology.defaults.<kind>.max_depth` with the global
+            // `topology.max_depth` fallback — the hardcoded `3` truncated
+            // every unit kind configured deeper (apps/frontend at 5).
+            let layer_depth = unit_max_depth(cfg, manifest.kind);
             for entry in entries {
                 let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
                 if entry.is_dir() {
                     if let Some(kind) = layer_kind_of(&name) {
                         let mut files = Vec::new();
-                        collect_unit_files(root, &entry, &mut files, 3);
+                        collect_unit_files(root, &entry, &mut files, layer_depth);
                         layers.insert(kind, files);
                     }
                 } else if entry.is_file() {
@@ -548,11 +669,19 @@ fn assemble_snapshot(
                     }
                 };
                 if let Some(source_dir) = contract_dir {
-                    let contract_files = contract_layer_files(root, &source_dir);
+                    let contract_files = contract_layer_files(root, &source_dir, cfg);
                     let content: Vec<u8> = contract_files.iter().flat_map(|(_, b)| b.iter().copied()).collect();
                     let content_hash = hash_bytes(&[&content]);
                     let contract_id = ContractId(format!("contracts.{}", manifest.id.0));
-                    let abi_hash = hash_bytes(&[&content, contract_id.0.as_bytes()]);
+                    // Structural ABI hash (P3 WO A1 task 1): exported
+                    // declarations per file — comments/whitespace/body churn
+                    // no longer moves the hash, matching `contract diff`
+                    // semantics through the shared plugin-abi algorithm.
+                    let sides: Vec<ContractAbiSide> = contract_files
+                        .iter()
+                        .map(|(rel, bytes)| abi_side_of(rel, bytes))
+                        .collect();
+                    let abi_hash = contract_abi_hash(&sides);
                     // Owned elsewhere: the owning unit's richer
                     // `ContractState` (its phase / published anchor) wins;
                     // only fill the slot when the owner did not populate it.
@@ -634,14 +763,13 @@ fn assemble_snapshot(
                 contract_bytes.extend_from_slice(path.to_string_lossy().as_bytes());
                 contract_bytes.extend_from_slice(bytes);
             }
-            let content: Vec<u8> = files.iter().flat_map(|(_, b)| b.iter().copied()).collect();
             let contract_id = ContractId(format!("contracts.{}", owner));
             if contracts.contains_key(&contract_id) {
                 continue;
             }
             contracts.insert(
                 contract_id.clone(),
-                external_contract_state(&contract_id, &owner, alias, &content, cfg, &ladder_top),
+                external_contract_state(&contract_id, &owner, alias, &files, cfg, &ladder_top),
             );
         }
     }
@@ -674,7 +802,7 @@ fn assemble_snapshot(
         contracts,
         locked_presets: locked_presets.clone(),
         locked_plugins: locked_plugins.clone(),
-        unmapped_files: collect_unmapped_files(root, cfg, &unit_roots),
+        unmapped_files: collect_unmapped_files(root, cfg, &unit_roots)?,
     })
 }
 
@@ -688,4 +816,92 @@ fn persist_snapshot(root: &Path, snap: &WorkspaceSnapshot) -> Result<(), String>
     let bytes = serde_json::to_vec(snap).map_err(|err| format!("snapshot serialize: {err}"))?;
     crate::adapters::file_stage::atomic_write(&path, &bytes)
         .map_err(|err| format!("persist {}: {err}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The repo's own control plane (tests ride the real preset: the
+    /// `defaults` table carries `app`/`frontend` `max_depth: 5` and a
+    /// depth-less `contract` entry falling back to `topology.max_depth`).
+    fn repo_cfg() -> ResolvedGlobalConfig {
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../lasagna.yaml"
+        ))
+        .expect("repo lasagna.yaml readable");
+        serde_yml::from_str(&raw).expect("repo lasagna.yaml parses into ResolvedGlobalConfig")
+    }
+
+    fn assemble(root: &Path) -> WorkspaceSnapshot {
+        let cfg = repo_cfg();
+        assemble_snapshot(root, &cfg, &BTreeMap::new(), &BTreeMap::new())
+            .expect("snapshot assembly succeeds")
+    }
+
+    #[test]
+    fn nested_contract_files_reach_the_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        // Nested below the contract layer dir: `idl/v1/*.rs` — the old
+        // hardcoded depth `1` never saw it.
+        std::fs::create_dir_all(root.join("contracts/kernel-ir/idl/v1")).unwrap();
+        std::fs::write(
+            root.join("contracts/kernel-ir/idl/v1/mod.rs"),
+            "pub fn surface(a: u32) -> u32 { a + 1 }\n",
+        )
+        .unwrap();
+        let snap = assemble(root);
+        let state = snap
+            .contracts
+            .get(&ContractId("contracts.kernel-ir".to_string()))
+            .expect("kernel-ir contract state assembled");
+        assert!(!state.abi_hash.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn contract_abi_hash_is_structural_not_raw_bytes() {
+        let mk = |body: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path();
+            std::fs::create_dir_all(root.join("contracts/kernel-ir/idl/v1")).unwrap();
+            std::fs::write(root.join("contracts/kernel-ir/idl/v1/mod.rs"), body).unwrap();
+            let snap = assemble(root);
+            let state = snap
+                .contracts
+                .get(&ContractId("contracts.kernel-ir".to_string()))
+                .expect("contract state");
+            (state.content_hash, state.abi_hash)
+        };
+        let plain = mk("pub fn surface(a: u32) -> u32 { a + 1 }\n");
+        // Comment and whitespace churn only: content hash moves, ABI hash
+        // must not (the old raw-byte hash moved on both).
+        let churned = mk("pub  fn   surface(a: u32) -> u32 { a + 2 }  // churn\n\n// trivia\n");
+        assert_ne!(plain.0, churned.0, "raw content hash must move on churn");
+        assert_eq!(plain.1, churned.1, "structural ABI hash must be churn-proof");
+        // Export-shape change must move the ABI hash.
+        let reshaped = mk("pub fn surface(a: u64) -> u32 { a + 1 }\n");
+        assert_ne!(plain.1, reshaped.1, "ABI hash must move on export shape change");
+    }
+
+    #[test]
+    fn unit_max_depth_honors_kind_defaults() {
+        let cfg = repo_cfg();
+        // Repo preset: apps/frontend default to 5; contracts fall back to
+        // the global topology.max_depth (3).
+        assert_eq!(
+            unit_max_depth(&cfg, Some(kernel_ir::idl::workspace::UnitKind::App)),
+            5
+        );
+        assert_eq!(
+            unit_max_depth(&cfg, Some(kernel_ir::idl::workspace::UnitKind::Frontend)),
+            5
+        );
+        assert_eq!(
+            unit_max_depth(&cfg, Some(kernel_ir::idl::workspace::UnitKind::Contract)),
+            cfg.topology.max_depth as usize
+        );
+        assert_eq!(unit_max_depth(&cfg, None), cfg.topology.max_depth as usize);
+    }
 }

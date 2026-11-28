@@ -89,13 +89,79 @@ pub(crate) fn normalized_ast_hash(module: &kernel_ir::idl::module_ir::ParsedModu
 /// field, so the canonical gate ids (one named constant each) are the
 /// classification source; everything else classifies structurally by
 /// `Diagnostic.pipeline_layer` / `exit_code` / message code.
-const BASELINE_FREEZE_RULE_LEAF: &str = "freeze-baseline";
-const BASELINE_DEBT_RULE_LEAF: &str = "zero-baselined-debt";
+// Canonical gate leaves and message-code families live in the shared
+// ABI taxonomy (P3 WO A1 task 4: no scattered string literals here).
+use plugin_abi::idl::rule_taxonomy::{
+    BASELINE_DEBT_RULE_LEAF, BASELINE_FREEZE_RULE_LEAF, STUB_CODE_FAMILIES,
+    ZERO_LOC_CODE_FAMILIES,
+};
 fn spec_rule_id<'a>(spec: &'a PhaseSpec, leaf: &str) -> Option<&'a str> {
     spec.rules
         .iter()
         .find(|rule| rule.rule_id.0.rsplit('/').next() == Some(leaf))
         .map(|rule| rule.rule_id.0.as_str())
+}
+
+/// Git-tracked symlink/hardlink violations from the snapshot/L1
+/// discovery walk (P3 WO A1 task 2): `topology.reject_symlinks_and_hardlinks`
+/// gates on, the adapter's git-tracked inventory is checked for on-disk
+/// symlink file types and multi-link inodes. Repo discovery faults
+/// surface as pipeline L1 errors rather than silence.
+pub fn build_link_violation_diagnostics(
+    root: &Path,
+    snap: &WorkspaceSnapshot,
+) -> Vec<Diagnostic> {
+    let rule_id = "topology/reject-symlinks-and-hardlinks";
+    let violation_diag = |violation: &crate::adapters::fs_snapshot::LinkViolation| {
+        // Kernel message-code prefix taxonomy (the family classifiers read
+        // it): `SYMLINK_REJECTED` / `HARDLINK_REJECTED`.
+        let message = match violation {
+            crate::adapters::fs_snapshot::LinkViolation::Symlink(path) => format!(
+                "SYMLINK_REJECTED: git-tracked path `{}` is a symbolic link (topology.reject_symlinks_and_hardlinks)",
+                path.display()
+            ),
+            crate::adapters::fs_snapshot::LinkViolation::HardLink { path, links } => format!(
+                "HARDLINK_REJECTED: git-tracked path `{}` is a hard link with {} links (topology.reject_symlinks_and_hardlinks)",
+                path.display(),
+                links
+            ),
+        };
+        Diagnostic {
+            rule_id: rule_id.to_string(),
+            severity: Severity::Error,
+            domain: None,
+            file: violation.path().to_path_buf(),
+            span: None,
+            message,
+            agent_fix_hint: "replace the link with a real file (git tracked content must be a plain file)".to_string(),
+            exit_code: 2,
+            pipeline_layer: PipelineLayer::L1,
+            unit: None,
+            phase: None,
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        }
+    };
+    match crate::adapters::fs_snapshot::git_link_violations(root, &snap.config) {
+        Ok(violations) => violations.iter().map(violation_diag).collect(),
+        Err(fault) => vec![Diagnostic {
+            rule_id: rule_id.to_string(),
+            severity: Severity::Error,
+            domain: None,
+            file: PathBuf::new(),
+            span: None,
+            message: format!("git inventory fault during link discovery: {fault}"),
+            agent_fix_hint: "repair the repository git index (git fsck) and re-run `lasagna check`".to_string(),
+            exit_code: 7,
+            pipeline_layer: PipelineLayer::L1,
+            unit: None,
+            phase: None,
+            symbol: None,
+            snippet: None,
+            actions: Vec::new(),
+        }],
+    }
 }
 
 pub fn build_baseline_debt_diagnostics(
@@ -162,15 +228,50 @@ fn ast_hash_matches(
         None => true,
     }
 }
-pub fn prune_resolved_baseline(baseline: &BaselineFile, diags: &[Diagnostic]) -> BaselineFile {
+/// Scope-restricted, hash-verified baseline pruning (P3 WO A1 task 4):
+/// an entry leaves the ratchet ONLY when a diagnostic from THIS run
+/// actually resolved it — same rule, same file — AND the entry's owner
+/// unit was actually evaluated by the run (`--scope <unit>` /
+/// `--affected` skip other units' L4/L5: their absence from the run is
+/// not resolution), AND the entry's `normalized_ast_hash` matches the
+/// current module hash (the debt was verified against the tree the check
+/// just saw, not a stale description of a file that changed since). The
+/// old signature took every diagnostic of the run and deleted matching
+/// entries blindly, silently erasing other units' baselined debt.
+pub fn prune_resolved_baseline(
+    baseline: &BaselineFile,
+    diags: &[Diagnostic],
+    snap: &WorkspaceSnapshot,
+    evaluated_units: &BTreeSet<UnitId>,
+    module_hashes: &BTreeMap<PathBuf, String>,
+) -> BaselineFile {
     let entries: Vec<BaselineEntry> = baseline
         .entries
         .iter()
         .filter(|entry| {
-            !diags.iter().any(|diag| {
+            let resolved_by_run = diags.iter().any(|diag| {
                 canonical_rule_id(&diag.rule_id) == canonical_rule_id(&entry.rule_id)
                     && paths_equivalent(&diag.file, &entry.file)
-            })
+            });
+            if !resolved_by_run {
+                return true;
+            }
+            // Only units this run actually evaluated may lose debt.
+            let owner_evaluated = unit_of_path(snap, &entry.file)
+                .map(|(owner, _)| evaluated_units.contains(owner))
+                .unwrap_or(false);
+            if !owner_evaluated {
+                return true;
+            }
+            // The debt must be verified against the current tree: a
+            // non-empty entry hash equal to the module's current
+            // `normalized_ast_hash`.
+            let hash_verified = module_hashes
+                .get(&entry.file)
+                .map(|current| !entry.normalized_ast_hash.is_empty()
+                    && *current == entry.normalized_ast_hash)
+                .unwrap_or(false);
+            !hash_verified
         })
         .cloned()
         .collect();
@@ -376,7 +477,7 @@ pub fn build_check_report(
         next_actions,
         status_label: None,
     };
-    footer.token_count = footer_token_estimate(&footer);
+    footer.token_count = platform_telemetry::core::footer::footer_token_estimate(&footer);
     // Cap the footer the pipeline itself emits: the envelope builders
     // enforce the 250-token budget, but a footer built here and rendered
     // without an envelope would otherwise grow unbounded.
@@ -434,7 +535,7 @@ pub fn build_check_report(
         // HARD_LOCK_TAMPER, pipeline lockfile integrity, frozen-lockfile
         // parity) — never a plugin rule-id string match.
         hard_lock_violations: count_layer(diags, PipelineLayer::L0),
-        zero_loc_violations: count_code_family(diags, &["ZERO_LOC"]),
+        zero_loc_violations: count_code_family(diags, ZERO_LOC_CODE_FAMILIES),
         scope_violations: count_layer(diags, PipelineLayer::L6),
     };
     let pagination = PaginationState::PageLimit {
@@ -499,12 +600,6 @@ pub fn build_check_report(
         elapsed_ms,
         cache_hit_pct,
     }
-}
-fn footer_token_estimate(footer: &kernel_ir::idl::telemetry::CheckStateFooter) -> u32 {
-    // Tokenization lives in ctx-bpe (lang-profile aware); the footer only
-    // needs a deterministic size gate, so estimate from UTF-8 byte length.
-    let body = serde_json::to_string(footer).unwrap_or_default();
-    ((body.len() as u64 / 4).min(u64::from(u32::MAX))) as u32
 }
 fn diag_owner_id(snap: &WorkspaceSnapshot, diag: &Diagnostic) -> Option<String> {
     if let Some(unit) = diag.unit.as_deref() {
@@ -658,7 +753,7 @@ fn unit_phase_status(
         .iter()
         .filter(|diag| {
             diag.severity == Severity::Error
-                && code_family_hit(diag, &["STUB", "ZERO_STUBS", "MAX_STUBS", "IMPL_FORBIDDEN"])
+                && code_family_hit(diag, STUB_CODE_FAMILIES)
                 && (diag.unit.as_deref() == Some(uid.0.as_str())
                     || layer_of_file_in_unit(unit, &diag.file).is_some())
         })

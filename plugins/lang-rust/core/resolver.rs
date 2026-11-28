@@ -101,18 +101,23 @@ fn is_symbol_segment(segment: &str) -> bool {
     segment.chars().next().is_some_and(|c| c.is_uppercase())
 }
 
-/// File form of a module path prefix: `dir/a/b.rs` for `[a, b]`, or the
-/// `mod.rs` form for a bare layer segment.
-fn prefix_file(dir: &Path, segments: &[&str]) -> Option<PathBuf> {
-    let last = segments.last()?;
-    if segments.len() == 1 && layer_of_segment(last).is_some() {
-        return Some(dir.join(last).join("mod.rs"));
-    }
+/// File forms of a module path prefix (P3 WO A1 task 5): `[a, b]` is
+/// both `dir/a/b.rs` and the nested `dir/a/b/mod.rs` — Rust module trees
+/// allow either — and a bare layer segment takes the layer `mod.rs` form.
+fn prefix_files(dir: &Path, segments: &[&str]) -> Vec<PathBuf> {
+    let Some(last) = segments.last() else { return Vec::new() };
     let mut path = dir.to_path_buf();
     for seg in &segments[..segments.len() - 1] {
         path = path.join(seg);
     }
-    Some(path.join(format!("{}.rs", last)))
+    let mut out = Vec::new();
+    if segments.len() == 1 && layer_of_segment(last).is_some() {
+        out.push(dir.join(last).join("mod.rs"));
+        return out;
+    }
+    out.push(path.join(format!("{last}.rs")));
+    out.push(path.join(last).join("mod.rs"));
+    out
 }
 
 /// Longest-known-prefix module resolution: an import path may end in a
@@ -124,7 +129,7 @@ fn prefix_file(dir: &Path, segments: &[&str]) -> Option<PathBuf> {
 /// (pop uppercase segments) keep its say.
 fn module_file(dir: &Path, segments: &[&str], known: &std::collections::BTreeSet<PathBuf>) -> PathBuf {
     for end in (1..=segments.len()).rev() {
-        if let Some(file) = prefix_file(dir, &segments[..end]) {
+        for file in prefix_files(dir, &segments[..end]) {
             if known.contains(&file) {
                 return file;
             }
@@ -318,4 +323,35 @@ pub fn resolve_cargo_imports(
     });
     edges.dedup_by(|a, b| a.src_file == b.src_file && a.dst_file == b.dst_file);
     edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn nested_module_paths_resolve_their_mod_rs_form() {
+        let mut known: BTreeSet<PathBuf> = BTreeSet::new();
+        // `crate::a::b` as a directory module: only `a/b/mod.rs` exists.
+        known.insert(PathBuf::from("crate/a/b/mod.rs"));
+        let resolved = module_file(
+            &PathBuf::from("crate"),
+            &["a", "b"],
+            &known,
+        );
+        assert_eq!(resolved, PathBuf::from("crate/a/b/mod.rs"));
+    }
+
+    #[test]
+    fn nested_file_form_still_wins_when_it_exists() {
+        let mut known: BTreeSet<PathBuf> = BTreeSet::new();
+        known.insert(PathBuf::from("crate/a/b.rs"));
+        let resolved = module_file(
+            &PathBuf::from("crate"),
+            &["a", "b"],
+            &known,
+        );
+        assert_eq!(resolved, PathBuf::from("crate/a/b.rs"));
+    }
 }

@@ -30,12 +30,21 @@ use crate::flow::stage_dispatch::collect_cst_modules;
 /// code carried by lifecycle-gate diagnostics.
 pub(crate) const EXIT_LIFECYCLE: u8 = 2;
 
-/// Outcome of a target-phase verification: the exit code the promotion
-/// should fail with (0 when `blockers` is empty) and the blocking
-/// diagnostics themselves.
+/// Outcome of a target-phase verification (P3 WO A1 task 4): the exit
+/// code the promotion should fail with (0 when `blockers` is empty), the
+/// union of blocking diagnostics, and their clean separation —
+/// `current_phase_blockers` are failures of the unit's CURRENT phase
+/// (checked against the unmutated snapshot), `target_phase_blockers` are
+/// the target-phase entry gates (the full L1-L5 check against the
+/// simulated target snapshot plus the lifecycle entry/plan gates).
+/// Callers no longer need to guess which phase failed: labeling every
+/// blocker `PROMOTE_REQUIRES_CURRENT_COMPLETE` (the old single-vector
+/// contract) misattributed target-gate failures to the current phase.
 pub struct TargetPhaseReport {
     pub exit_code: u8,
     pub blockers: Vec<Diagnostic>,
+    pub current_phase_blockers: Vec<Diagnostic>,
+    pub target_phase_blockers: Vec<Diagnostic>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -167,21 +176,6 @@ pub fn verify_target_phase(
     l0_verified: bool,
     trace_id: [u8; 16],
 ) -> Result<TargetPhaseReport, String> {
-    // Target-phase simulation: the full L1–L5 verification runs against a
-    // snapshot where this unit already carries the target phase, so the
-    // target phase's AST/topology/DAG/test rules gate the promotion — not
-    // the current phase's. A unit broken under P4 rules must not promote to
-    // P4 on the strength of passing P3.
-    let mut target_snap = snap.clone();
-    let unit_id = UnitId(unit.manifest.id.0.clone());
-    let Some(target_state) = target_snap.units.get_mut(&unit_id) else {
-        return Err(format!(
-            "unit `{}` vanished from the workspace snapshot",
-            unit.manifest.id.0
-        ));
-    };
-    target_state.manifest.phase = target.clone();
-    let target_unit = target_state.clone();
     let reader = FsWorkspaceReader;
     let runner =
         OsDelegateRunner::new().with_env_scrub(cfg.containment.isolation.env_scrub.clone());
@@ -189,18 +183,8 @@ pub fn verify_target_phase(
     // The writer stays None so verification never persists REPO_MAP/baseline
     // artifacts. Callers that already verified L0 once (CLI prepare) pass
     // l0_verified so the pipeline does not re-run it.
-    let mut ports = PipelinePorts::new(
-        &reader,
-        &runner,
-        Some(&cst_pool),
-        None,
-        Some(target_snap.clone()),
-    );
-    if l0_verified {
-        ports = ports.with_l0_verified();
-    }
-    let opts = CheckOptions {
-        scope: ExecutionScope::Domain { target: unit.manifest.id.0.clone() },
+    let verify_opts = |scope: ExecutionScope| CheckOptions {
+        scope,
         fail_fast: true,
         strict: false,
         base_ref: None,
@@ -217,6 +201,60 @@ pub fn verify_target_phase(
         prune_reason: None,
         hard_control_locks: cfg.containment.hard_control_locks.clone(),
     };
+
+    // Current-phase validation (P3 WO A1 task 4): promotion requires the
+    // unit's CURRENT phase to be complete — checked against the
+    // UNMUTATED snapshot, before any target-phase simulation mutates
+    // `manifest.phase`. The old flow jumped straight to the target-sim
+    // check and left callers guessing, so every blocker — including pure
+    // target-gate failures — was labeled
+    // `PROMOTE_REQUIRES_CURRENT_COMPLETE`.
+    let unit_id = UnitId(unit.manifest.id.0.clone());
+    let current_ports = PipelinePorts::new(
+        &reader,
+        &runner,
+        Some(&cst_pool),
+        None,
+        Some(snap.clone()),
+    );
+    let current_ports = if l0_verified {
+        current_ports.with_l0_verified()
+    } else {
+        current_ports
+    };
+    let current_opts = verify_opts(ExecutionScope::Domain {
+        target: unit.manifest.id.0.clone(),
+    });
+    let (current_phase_blockers, current_exit, _) =
+        run_target_check(root, &current_opts, &current_ports, hooks, scope_guard, cache)?;
+
+    // Target-phase simulation: the full L1–L5 verification runs against a
+    // snapshot where this unit already carries the target phase, so the
+    // target phase's AST/topology/DAG/test rules gate the promotion — not
+    // the current phase's. A unit broken under P4 rules must not promote to
+    // P4 on the strength of passing P3.
+    let mut target_snap = snap.clone();
+    let Some(target_state) = target_snap.units.get_mut(&unit_id) else {
+        return Err(format!(
+            "unit `{}` vanished from the workspace snapshot",
+            unit.manifest.id.0
+        ));
+    };
+    target_state.manifest.phase = target.clone();
+    let target_unit = target_state.clone();
+    let mut ports = PipelinePorts::new(
+        &reader,
+        &runner,
+        Some(&cst_pool),
+        None,
+        Some(target_snap.clone()),
+    );
+    if l0_verified {
+        ports = ports.with_l0_verified();
+    }
+    let opts = verify_opts(ExecutionScope::Domain {
+        target: unit.manifest.id.0.clone(),
+    });
     let (mut blockers, mut exit_code, parsed_modules) =
         run_target_check(root, &opts, &ports, hooks, scope_guard, cache)?;
     // Reuse the modules the check just parsed (single CST pass, WO Agent 3
@@ -229,7 +267,7 @@ pub fn verify_target_phase(
     } else {
         parsed_modules
     };
-    let graph = graph_of(&target_snap);
+    let graph = crate::core::stage_plan::pinned_contract_graph(&target_snap);
     let input = LifecycleEvalInput {
         unit: &target_unit,
         modules: &modules,
@@ -243,12 +281,25 @@ pub fn verify_target_phase(
         collect_plan_blockers(lifecycle, unit, target, &graph, snap, &target_snap);
     blockers.extend(plan_blockers);
     exit_code = exit_code.or(plan_exit);
+    let target_phase_blockers = blockers;
+    let blockers: Vec<Diagnostic> = current_phase_blockers
+        .iter()
+        .chain(target_phase_blockers.iter())
+        .cloned()
+        .collect();
     let exit_code = if blockers.is_empty() {
         0
     } else {
-        exit_code.unwrap_or(EXIT_LIFECYCLE)
+        current_exit
+            .or(exit_code)
+            .unwrap_or(EXIT_LIFECYCLE)
     };
-    Ok(TargetPhaseReport { exit_code, blockers })
+    Ok(TargetPhaseReport {
+        exit_code,
+        blockers,
+        current_phase_blockers,
+        target_phase_blockers,
+    })
 }
 
 /// Canonical pinned-contract graph for lifecycle gates (consumer unit ->
@@ -256,9 +307,6 @@ pub fn verify_target_phase(
 /// Lives in `core/stage_plan` next to the import-edge `build_domain_graph`
 /// so graph construction stops being duplicated per composition root; this
 /// flow-level alias keeps existing call sites stable.
-pub fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
-    crate::core::stage_plan::pinned_contract_graph(snap)
-}
 
 fn uncovered_test_glob_blocker(
     lifecycle_schema: &kernel_ir::idl::lifecycle::LifecycleSchema,

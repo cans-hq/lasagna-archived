@@ -1,13 +1,13 @@
 //! Language-specific source-text interpretation for the `LanguagePlugin`
 //! trait hooks, migrated out of `plugin-abi`'s generic `lang_text`
 //! defaults per the codegendrop workorder: each `lang-*` plugin owns its
-//! own decl/import/pragma grammar locally until the trait methods become
-//! required. `extract_inline_pragmas` is the language-local twin of the
-//! pipeline's scanner (`//` line comments for Rust): Agent 1 adds the
-//! trait method, Agent 2 delegates `file_stage` to it.
+//! own decl/import grammar locally until the trait methods become
+//! required. `extract_inline_pragmas` delegates the language-neutral
+//! field grammar to the shared ABI scanner (`//` line comments for
+//! Rust); only this plugin's comment syntax is language-specific.
 
 use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::module_ir::{InlinePragma, LineColSpan, SymbolKind};
+use kernel_ir::idl::module_ir::{InlinePragma, SymbolKind};
 
 /// Rust declaration keywords mapped to exported-symbol kinds. Visibility
 /// and qualifier prefixes (`pub`, `pub(crate)`, `async`, `unsafe`,
@@ -154,23 +154,8 @@ fn split_top_level_commas(body: &str) -> Vec<String> {
 /// crate's own sources). Malformed pragmas surface as
 /// `pipeline/invalid-pragma` entries against `fallback_until`.
 pub fn extract_inline_pragmas(source: &str, fallback_until: &PhaseId) -> Vec<InlinePragma> {
-    let mut pragmas = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if !trimmed.starts_with("//") {
-            continue;
-        }
-        let span = LineColSpan {
-            start_line: (index + 1) as u32,
-            start_col: 1,
-            end_line: (index + 1) as u32,
-            end_col: line.chars().count() as u32 + 1,
-        };
-        pragmas.extend(super::pragma_text::scan_pragma_line(
-            trimmed,
-            &span,
-            fallback_until,
-        ));
-    }
-    pragmas
+    // Shared ABI field grammar (P3 WO A1 task 5): the scanner is
+    // language-neutral; this plugin passes only its comment prefix
+    // (`//`).
+    plugin_abi::idl::pragma_text::extract_inline_pragmas(source, "//", fallback_until)
 }

@@ -117,6 +117,7 @@ dependencies = [
  "plugin-rule-topology",
  "plugin-sync-harnesses",
  "saphyr-parser",
+ "serde",
  "serde_json",
  "serde_yml",
  "tempfile",
@@ -129,6 +130,7 @@ dependencies = [
  "blake3",
  "domain-containment",
  "domain-pipeline",
+ "hex",
  "kernel-ir",
  "platform-cache",
  "platform-telemetry",
@@ -143,8 +145,10 @@ dependencies = [
  "plugin-rule-dag-purity",
  "plugin-rule-topology",
  "plugin-sync-harnesses",
+ "serde",
  "serde_json",
  "serde_yml",
+ "tempfile",
 ]
 
 [[package]]
@@ -1793,11 +1797,16 @@ dependencies = [
 name = "plugin-abi"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "globset",
  "kernel-ir",
  "serde",
  "serde_json",
  "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

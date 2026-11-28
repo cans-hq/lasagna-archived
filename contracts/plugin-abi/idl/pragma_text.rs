@@ -1,18 +1,50 @@
-//! Inline-pragma field scanner shared by this crate's language-specific
-//! `extract_inline_pragmas` (the DAG law forbids binding `lang-*` crates
-//! together, so each language crate carries the field grammar; only the
-//! comment syntax differs per language).
+//! Shared inline-pragma field grammar (P3 WO A1 task 5): the verbatim
+//! `pragma_text` scanner previously carried byte-identical by the four
+//! `lang-*` crates (the DAG law forbids binding `lang-*` crates
+//! together, so each language crate used to carry a private copy). The
+//! scanner itself is language-neutral — only the comment syntax differs
+//! per language, so each `lang-*` caller passes just its line-comment
+//! prefix and keeps ownership of nothing else.
+//!
+//! This module is I/O-free pure text analysis (plugin-abi contract law).
 
 use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::module_ir::{InlinePragma, LineColSpan};
 
-pub(super) const INVALID_PRAGMA_RULE_ID: &str = "pipeline/invalid-pragma";
+pub const INVALID_PRAGMA_RULE_ID: &str = "pipeline/invalid-pragma";
+
+/// Language-neutral comment-line pragma extraction: every line whose
+/// trimmed form starts with `comment_prefix` (e.g. `"//"` for
+/// Rust/TypeScript/Go, `"#"` for Python) is scanned for stub-horizon and
+/// ignore-style pragmas. Malformed shapes yield `pipeline/invalid-pragma`
+/// entries against `fallback_until`.
+pub fn extract_inline_pragmas(
+    source: &str,
+    comment_prefix: &str,
+    fallback_until: &PhaseId,
+) -> Vec<InlinePragma> {
+    let mut pragmas = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with(comment_prefix) {
+            continue;
+        }
+        let span = LineColSpan {
+            start_line: (index + 1) as u32,
+            start_col: 1,
+            end_line: (index + 1) as u32,
+            end_col: line.chars().count() as u32 + 1,
+        };
+        pragmas.extend(scan_pragma_line(trimmed, &span, fallback_until));
+    }
+    pragmas
+}
 
 /// Parse one comment line's pragma payload. `trimmed` is the full comment
 /// line (comment marker included); anything but the stub-horizon and
 /// ignore-style pragma shapes yields nothing, malformed shapes yield an
 /// `pipeline/invalid-pragma` entry against `fallback_until`.
-pub(super) fn scan_pragma_line(
+pub fn scan_pragma_line(
     trimmed: &str,
     span: &LineColSpan,
     fallback_until: &PhaseId,
@@ -154,4 +186,53 @@ fn split_pragma_fields(fields: &str) -> Vec<&str> {
     }
     out.push(&fields[start..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fallback() -> PhaseId {
+        PhaseId("P1".to_string())
+    }
+
+    #[test]
+    fn scans_stub_until_horizon() {
+        let pragmas = extract_inline_pragmas("// stub-until: P4\nfn f() {}\n", "//", &fallback());
+        assert_eq!(pragmas.len(), 1);
+        assert_eq!(pragmas[0].rule_id, "stub-until");
+        assert_eq!(pragmas[0].until.0, "P4");
+    }
+
+    #[test]
+    fn honors_only_the_given_comment_prefix() {
+        // Python `#` comments must be skipped when the caller owns `//`.
+        let pragmas = extract_inline_pragmas("# stub-until: P4\n// stub-until: P3\n", "//", &fallback());
+        assert_eq!(pragmas.len(), 1);
+        assert_eq!(pragmas[0].until.0, "P3");
+    }
+
+    #[test]
+    fn malformed_fields_surface_invalid_pragma() {
+        let pragmas = extract_inline_pragmas(
+            "// lasagna-ignore: some-rule (until: P3)\n",
+            "//",
+            &fallback(),
+        );
+        assert_eq!(pragmas.len(), 1);
+        assert_eq!(pragmas[0].rule_id, INVALID_PRAGMA_RULE_ID);
+        assert_eq!(pragmas[0].until.0, "P1");
+    }
+
+    #[test]
+    fn field_split_respects_nested_parens() {
+        let pragmas = extract_inline_pragmas(
+            "// lasagna-ignore: r (reason: f(a, b), until: P2, approved_by: x)\n",
+            "//",
+            &fallback(),
+        );
+        assert_eq!(pragmas.len(), 1);
+        assert_eq!(pragmas[0].reason, "f(a, b)");
+        assert_eq!(pragmas[0].approved_by.as_deref(), Some("x"));
+    }
 }
