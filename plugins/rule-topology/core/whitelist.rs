@@ -2,12 +2,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::{Diagnostic, Severity};
+use kernel_ir::idl::workspace::WorkspaceSnapshot;
+use plugin_abi::idl::hooks::{glob_match, RuleEvalInput};
 use serde_json::Value;
 
-use plugin_abi::idl::hooks::glob_match;
-
+use crate::core::clone_rules;
 use crate::core::layout_rules;
 use crate::core::spatial_limits;
 use crate::core::spatial_units::{self, UnitCtx};
@@ -20,31 +22,17 @@ pub(crate) fn str_list(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub(crate) fn u32_of(v: Option<&Value>) -> Option<u32> {
-    v.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
-}
-
-pub(crate) fn section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
-    let direct = cfg.get(key).filter(|v| !v.is_null());
-    direct
-        .or_else(|| cfg.get("config").and_then(|c| c.get(key)).filter(|v| !v.is_null()))
-        .or_else(|| cfg.get("snapshot").and_then(|s| s.get(key)).filter(|v| !v.is_null()))
-        .or_else(|| cfg.get("snapshot").and_then(|s| s.get("config")).and_then(|c| c.get(key)).filter(|v| !v.is_null()))
-}
 
 /// Per-plugin config lookup: `global_rule_config` serializes
 /// `ResolvedGlobalConfig` under `cfg["config"]`, so a root-level
 /// `cfg.get("plugins_config")` silently misses. Both spellings
 /// (`plugins_config` and `plugin_configs`) are honored.
-pub(crate) fn plugin_section<'a>(cfg: &'a Value, plugin: &str) -> Option<&'a Value> {
-    section(cfg, "plugins_config")
-        .and_then(|pc| pc.get(plugin))
-        .or_else(|| section(cfg, "plugin_configs").and_then(|pc| pc.get(plugin)))
-        .filter(|v| !v.is_null())
+pub(crate) fn plugin_section<'a>(config: &'a ResolvedGlobalConfig, plugin: &str) -> Option<&'a Value> {
+    config.plugin_configs.get(plugin).filter(|v| !v.is_null())
 }
 
-pub(crate) fn topology_of(cfg: &Value) -> Option<&Value> {
-    section(cfg, "topology")
+pub(crate) fn topology_of<'a>(input: &'a RuleEvalInput<'_>) -> &'a kernel_ir::idl::config::TopologyConfig {
+    &input.snapshot.config.topology
 }
 
 /// (kebab id, code) pairs from this plugin's own rules registry, loaded
@@ -93,6 +81,10 @@ fn topology_rule_of(rule_id: &str, registry: &[(String, String)]) -> Option<(Str
                 || rule_id.eq_ignore_ascii_case(code)
         })
         .cloned()
+}
+
+fn severity_of_typed(value: &kernel_ir::idl::telemetry::Severity, _default: Severity) -> Severity {
+    *value
 }
 
 pub(crate) fn normalize_rel(path: &Path) -> String {
@@ -227,18 +219,14 @@ fn warning_diagnostic(
     }
 }
 
-pub(crate) fn macro_roots(topo: Option<&Value>) -> Vec<String> {
+pub(crate) fn macro_roots(topo: &kernel_ir::idl::config::TopologyConfig) -> Vec<String> {
     let mut roots: Vec<String> = topo
-        .and_then(|t| t.get("units"))
-        .and_then(|u| u.get("unit_roots"))
-        .and_then(Value::as_object)
-        .map(|map| {
-            map.keys()
-                .map(|k| k.trim_end_matches('*').trim_end_matches('/').to_string())
-                .filter(|r| !r.is_empty() && !r.contains('*'))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .units
+        .unit_roots
+        .keys()
+        .map(|k| k.trim_end_matches('*').trim_end_matches('/').to_string())
+        .filter(|r| !r.is_empty() && !r.contains('*'))
+        .collect();
     if roots.is_empty() {
         roots = ["domains", "plugins", "apps", "contracts", "platform", "frontend", "infra"]
             .iter()
@@ -255,32 +243,19 @@ pub(crate) fn macro_root_for(rel: &str, roots: &[String]) -> Option<String> {
         .cloned()
 }
 
-pub(crate) fn codegen_paths(topo: Option<&Value>) -> Option<Vec<String>> {
-    let exemptions = topo.and_then(|t| t.get("exemptions")).and_then(|e| e.get("codegen"))?;
-    let bypass = exemptions.get("bypass_depth").and_then(Value::as_bool).unwrap_or(false);
-    if !bypass {
-        return None;
-    }
-    Some(str_list(exemptions.get("paths")))
-}
+
 
 fn depth_diagnostics(
     batch: &[ParsedModule],
-    topo: Option<&Value>,
+    topo: &kernel_ir::idl::config::TopologyConfig,
     units: &[UnitCtx],
     roots: &[String],
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let global_max = topo.and_then(|t| u32_of(t.get("max_depth")));
+    let global_max = Some(topo.max_depth);
     let Some(global_max) = global_max else { return diags };
-    let codegen = codegen_paths(topo);
     for m in batch {
         let rel = normalize_rel(&m.path);
-        if let Some(pats) = &codegen {
-            if pats.iter().any(|p| glob_match(p, &rel)) {
-                continue;
-            }
-        }
         if macro_root_for(&rel, roots).is_none() {
             continue;
         }
@@ -303,10 +278,26 @@ fn depth_diagnostics(
     diags
 }
 
-fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) -> Vec<Diagnostic> {
+fn pragma_diagnostics(
+    batch: &[ParsedModule],
+    input: &RuleEvalInput<'_>,
+    units: &[UnitCtx],
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let ranks = crate::core::typed::phase_ranks(cfg);
-    let pragma_max: u32 = section(cfg, "max_pragmas_per_unit")
+    // Ranks come straight off the snapshot's lifecycle schema (the only
+    // rank authority — the old `typed.rs` JSON carrier is gone).
+    let ranks: BTreeMap<String, u8> = input
+        .snapshot
+        .lifecycle_schema
+        .phases
+        .iter()
+        .map(|spec| (spec.id.0.clone(), spec.rank.min(u8::MAX as u32) as u8))
+        .collect();
+    // Max pragmas per unit rides the plugin's own config section (the old
+    // root-level `max_pragmas_per_unit` key never existed on the strict
+    // config schema — it always read the default).
+    let pragma_max: u32 = plugin_section(&input.snapshot.config, "rule-topology")
+        .and_then(|rt| rt.get("max_pragmas_per_unit"))
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(3);
@@ -314,13 +305,13 @@ fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) ->
     // rules (rule-dag-purity validates only its own): non-empty `reason`,
     // `until` expiry, horizon, and the non-suppressible list — all at any
     // phase, not just P4 attribution.
-    let horizon: u32 = plugin_section(cfg, "rule-topology")
+    let horizon: u32 = plugin_section(&input.snapshot.config, "rule-topology")
         .and_then(|rt| rt.get("max_pragma_horizon_phases"))
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(1)
         .clamp(1, u32::from(u8::MAX));
-    let non_suppressible: Vec<String> = plugin_section(cfg, "rule-topology")
+    let non_suppressible: Vec<String> = plugin_section(&input.snapshot.config, "rule-topology")
         .and_then(|rt| rt.get("non_suppressible_rules"))
         .map(|v| str_list(Some(v)))
         .unwrap_or_default();
@@ -434,21 +425,12 @@ fn pragma_diagnostics(batch: &[ParsedModule], cfg: &Value, units: &[UnitCtx]) ->
     diags
 }
 
-pub fn evaluate_path_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+pub fn evaluate_path_batch(batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let topo = topology_of(cfg);
-    let root_allowlist: Vec<String> = topo
-        .and_then(|t| t.get("root_allowlist"))
-        .map(|v| str_list(Some(v)))
-        .unwrap_or_default();
-    let banned_stems: Vec<String> = topo
-        .and_then(|t| t.get("banned_stems"))
-        .map(|v| str_list(Some(v)))
-        .unwrap_or_default();
-    let banned_patterns: Vec<String> = topo
-        .and_then(|t| t.get("banned_patterns"))
-        .map(|v| str_list(Some(v)))
-        .unwrap_or_default();
+    let topo = topology_of(input);
+    let root_allowlist: Vec<String> = topo.root_allowlist.clone();
+    let banned_stems: Vec<String> = topo.banned_stems.clone();
+    let banned_patterns: Vec<String> = topo.banned_patterns.clone();
     // Compile the banned patterns as the regexes they are: a literal
     // suffix hack silently misses `_v\d+`-style patterns on both file
     // names and AST identifiers.
@@ -456,12 +438,9 @@ pub fn evaluate_path_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnosti
         .iter()
         .filter_map(|p| regex::Regex::new(&p.to_lowercase()).ok())
         .collect();
-    let reject_zero_loc: bool = topo
-        .and_then(|t| t.get("reject_zero_loc_files"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let reject_zero_loc: bool = topo.reject_zero_loc_files;
 
-    let units = spatial_units::collect_units(cfg);
+    let units = spatial_units::collect_units(input);
     let roots = macro_roots(topo);
 
     for m in batch {
@@ -532,10 +511,10 @@ pub fn evaluate_path_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnosti
     }
 
     diags.extend(depth_diagnostics(batch, topo, &units, &roots));
-    diags.extend(layout_rules::spatial_diagnostics(batch, cfg, &units, &roots));
-    diags.extend(pragma_diagnostics(batch, cfg, &units));
-    diags.extend(case_collision_diagnostics(batch));
-    diags.extend(agent_md_rules(cfg));
+    diags.extend(layout_rules::spatial_diagnostics(batch, input, &units, &roots));
+    diags.extend(pragma_diagnostics(batch, input, &units));
+    diags.extend(case_collision_diagnostics(batch, input.snapshot));
+    diags.extend(agent_md_rules(input.snapshot));
 
     diags
 }
@@ -551,30 +530,48 @@ fn zero_loc_diagnostic(m: &ParsedModule, detail: &str) -> Diagnostic {
     )
 }
 
-/// L1 file-path check: two mapped files whose lowercased paths collide are a
-/// portability hazard and a review blind spot (`case_insensitive_collision_check`).
-fn case_collision_diagnostics(batch: &[ParsedModule]) -> Vec<Diagnostic> {
-    let mut seen: std::collections::BTreeMap<String, &ParsedModule> = std::collections::BTreeMap::new();
+/// L1 file-path check: two workspace files whose lowercased paths collide
+/// are a portability hazard and a review blind spot
+/// (`case_insensitive_collision_check`). The path set is the WHOLE
+/// workspace snapshot (`unmapped_files`, every unit's `root_files` and
+/// layer files) — not just the batch's parsed code modules, so two
+/// non-code control files that collide are caught too.
+fn case_collision_diagnostics(batch: &[ParsedModule], snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    for unit in snap.units.values() {
+        paths.extend(unit.root_files.iter().cloned());
+        for files in unit.layers.values() {
+            paths.extend(files.iter().cloned());
+        }
+    }
+    paths.extend(snap.unmapped_files.iter().cloned());
+    // Parsed modules ride the same set (their paths are the snapshot's);
+    // the domain attribution below uses whichever batch module matches.
+    let by_path: std::collections::BTreeMap<std::path::PathBuf, &ParsedModule> =
+        batch.iter().map(|m| (m.path.clone(), m)).collect();
+    let mut seen: std::collections::BTreeMap<String, std::path::PathBuf> =
+        std::collections::BTreeMap::new();
     let mut diags = Vec::new();
-    for m in batch {
-        let lowered = m.path.to_string_lossy().to_lowercase();
+    for path in &paths {
+        let lowered = path.to_string_lossy().to_lowercase();
         match seen.get(&lowered) {
             Some(first) => {
+                let domain = by_path.get(path).and_then(|m| m.domain.as_ref());
                 diags.push(diagnostic(
                     "rule-topology/anti-link-vectors",
                     "CASE_COLLISION_FORBIDDEN",
                     format!(
                         "file {} collides case-insensitively with {}",
-                        normalize_rel(&m.path),
-                        normalize_rel(&first.path)
+                        normalize_rel(path),
+                        normalize_rel(first)
                     ),
                     "rename one of the colliding files",
-                    &m.path,
-                    m.domain.as_ref(),
+                    path,
+                    domain,
                 ));
             }
             None => {
-                seen.insert(lowered, m);
+                seen.insert(lowered, path.clone());
             }
         }
     }
@@ -585,17 +582,25 @@ fn case_collision_diagnostics(batch: &[ParsedModule]) -> Vec<Diagnostic> {
 /// must not target paths matching `pattern`, unless an `except` glob covers
 /// either side. Import edges come from the CST pass (post-parse), so this
 /// evaluator runs at L3.
-fn forbidden_targets_diagnostics(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+fn forbidden_targets_diagnostics(
+    batch: &[ParsedModule],
+    input: &RuleEvalInput<'_>,
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let targets = section(cfg, "namespaces")
-        .and_then(|n| n.get("forbidden_targets"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let targets = &input.snapshot.config.namespaces.forbidden_targets;
     if targets.is_empty() {
         return diags;
     }
-    let edges = crate::core::typed::import_pairs(cfg);
+    let edges: Vec<(String, String)> = input
+        .import_edges
+        .iter()
+        .map(|edge| {
+            (
+                edge.src_file.to_string_lossy().replace('\\', "/").trim_start_matches("./").to_string(),
+                edge.dst_file.to_string_lossy().replace('\\', "/").trim_start_matches("./").to_string(),
+            )
+        })
+        .collect();
     if edges.is_empty() {
         return diags;
     }
@@ -603,27 +608,15 @@ fn forbidden_targets_diagnostics(batch: &[ParsedModule], cfg: &Value) -> Vec<Dia
         .iter()
         .map(|m| normalize_rel(&m.path))
         .collect();
-    let severity_of = |value: Option<&Value>, default: Severity| -> Severity {
-        match value.and_then(Value::as_str) {
-            Some("error") => Severity::Error,
-            Some("warning") | Some("warn") => Severity::Warning,
-            Some("info") => Severity::Info,
-            _ => default,
-        }
-    };
     for (index, target) in targets.iter().enumerate() {
         let source_globs: Vec<&str> = target
-            .get("source")
-            .and_then(Value::as_str)
-            .map(|s| s.split('|').map(str::trim).collect())
-            .unwrap_or_default();
-        let pattern = target.get("pattern").and_then(Value::as_str).unwrap_or_default();
-        let except: Vec<&str> = target
-            .get("except")
-            .and_then(Value::as_array)
-            .map(|list| list.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let severity = severity_of(target.get("severity"), Severity::Error);
+            .source
+            .split('|')
+            .map(str::trim)
+            .collect();
+        let pattern = target.pattern.as_str();
+        let except: Vec<&str> = target.except.iter().map(String::as_str).collect();
+        let severity = severity_of_typed(&target.severity, Severity::Error);
         if source_globs.is_empty() || pattern.is_empty() {
             continue;
         }
@@ -668,27 +661,18 @@ fn forbidden_targets_diagnostics(batch: &[ParsedModule], cfg: &Value) -> Vec<Dia
     diags
 }
 
-pub fn evaluate_cst_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
+pub fn evaluate_cst_batch(batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let topo = topology_of(cfg);
-    let banned_stems: Vec<String> = topo
-        .and_then(|t| t.get("banned_stems"))
-        .map(|v| str_list(Some(v)))
-        .unwrap_or_default();
-    let banned_patterns: Vec<String> = topo
-        .and_then(|t| t.get("banned_patterns"))
-        .map(|v| str_list(Some(v)))
-        .unwrap_or_default();
+    let topo = topology_of(input);
+    let banned_stems: Vec<String> = topo.banned_stems.clone();
+    let banned_patterns: Vec<String> = topo.banned_patterns.clone();
     let banned_regexes: Vec<regex::Regex> = banned_patterns
         .iter()
         .filter_map(|p| regex::Regex::new(&p.to_lowercase()).ok())
         .collect();
-    let reject_zero_loc: bool = topo
-        .and_then(|t| t.get("reject_zero_loc_files"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let units = spatial_units::collect_units(cfg);
-    let reject_phantom_claims = spatial_units::reject_phantom_claims(cfg);
+    let reject_zero_loc: bool = topo.reject_zero_loc_files;
+    let units = spatial_units::collect_units(input);
+    let reject_phantom_claims = spatial_units::reject_phantom_claims(&input.snapshot.config);
     const CODE_EXTENSIONS: [&str; 5] = ["rs", "ts", "tsx", "go", "py"];
 
     for m in batch {
@@ -714,18 +698,19 @@ pub fn evaluate_cst_batch(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic
         }
     }
 
-    diags.extend(barrel_policy_diagnostics(batch, &limits_for(cfg)));
+    diags.extend(barrel_policy_diagnostics(batch, &limits_for(input)));
     diags.extend(layout_rules::nested_barrel_diagnostics(batch, &units));
     if reject_phantom_claims {
         diags.extend(phantom_ownership_claims(batch, &units));
     }
-    diags.extend(forbidden_targets_diagnostics(batch, cfg));
+    diags.extend(clone_rules::rule_of_three_clones(batch, units.as_slice(), input.snapshot));
+    diags.extend(forbidden_targets_diagnostics(batch, input));
 
     diags
 }
 
-fn limits_for(cfg: &Value) -> spatial_limits::SpatialLimits {
-    spatial_limits::spatial_limits(topology_of(cfg))
+fn limits_for(input: &RuleEvalInput<'_>) -> spatial_limits::SpatialLimits {
+    spatial_limits::spatial_limits(topology_of(input))
 }
 
 fn barrel_policy_diagnostics(
@@ -810,47 +795,58 @@ fn phantom_ownership_claims(
         let claims = &unit.phantom_claims;
         let prefix = format!("{}/", unit.root);
         for (field, claim) in claims {
-            // Only sink-shaped files count as consumption evidence:
-            // adapters/ (DB/HTTP/route/env emitters, dir or flat layout) and
-            // contracts/ (owned IDL literals). A bare substring grep across
-            // every capture and import of the unit lets core/ business text
-            // (comments, variable names, doc strings) launder claims.
-            let consumed = batch
-                .iter()
-                .filter(|m| {
-                    let path = m.path.to_string_lossy().trim_start_matches("./").to_string();
-                    let file_name = path.rsplit('/').next().unwrap_or(&path);
-                    path.starts_with(&prefix)
-                        && (path.contains("/adapters/")
-                            || file_name.contains(".adapters.")
-                            || path.starts_with("contracts/"))
-                })
-                .any(|m| {
-                    // Token-boundary matching over structured hit fields
-                    // (symbol, payload, full metadata values): a claim
-                    // `payments` must not match `payments_db`, and a claim
-                    // `payment:` must not match `payment:pending`'s prefix
-                    // by accident — the char after the claim must be a
-                    // non-word char, unless the claim itself ends in one.
-                    let text_hits = m.captures.values().flatten().any(|hit| {
-                        let mut fields: Vec<&str> = Vec::new();
-                        if let Some(payload) = &hit.payload {
-                            fields.push(payload.as_str());
-                        }
-                        if let Some(symbol) = &hit.symbol {
-                            fields.push(symbol.as_str());
-                        }
-                        for value in hit.metadata.values() {
-                            fields.push(value.as_str());
-                        }
-                        fields.iter().any(|field| claim_occurs(field, claim))
-                    });
-                    let import_hits = m
-                        .raw_imports
+            // Table claims need SQL-statement evidence (WO A2 task 4):
+            // `owns_tables` requires a mutation/DDL sink on the table in
+            // adapters/, `reads_tables` a SELECT in adapters/. A bare
+            // substring grep across every capture and import of the unit
+            // let core/ business text (comments, variable names, doc
+            // strings) launder claims. Other claim families keep the
+            // token-boundary capture matching below.
+            let consumed = match field.as_str() {
+                "owns_tables" => sql_table_sink(batch, &prefix, claim, SqlSink::Mutation),
+                "reads_tables" => sql_table_sink(batch, &prefix, claim, SqlSink::Select),
+                _ => {
+                    // Only sink-shaped files count as consumption evidence:
+                    // adapters/ (DB/HTTP/route/env emitters, dir or flat
+                    // layout) and contracts/ (owned IDL literals).
+                    batch
                         .iter()
-                        .any(|imp| claim_occurs(&imp.specifier, claim));
-                    text_hits || import_hits
-                });
+                        .filter(|m| {
+                            let path = m.path.to_string_lossy().trim_start_matches("./").to_string();
+                            let file_name = path.rsplit('/').next().unwrap_or(&path);
+                            path.starts_with(&prefix)
+                                && (path.contains("/adapters/")
+                                    || file_name.contains(".adapters.")
+                                    || path.starts_with("contracts/"))
+                        })
+                        .any(|m| {
+                            // Token-boundary matching over structured hit fields
+                            // (symbol, payload, full metadata values): a claim
+                            // `payments` must not match `payments_db`, and a claim
+                            // `payment:` must not match `payment:pending`'s prefix
+                            // by accident — the char after the claim must be a
+                            // non-word char, unless the claim itself ends in one.
+                            let text_hits = m.captures.values().flatten().any(|hit| {
+                                let mut fields: Vec<&str> = Vec::new();
+                                if let Some(payload) = &hit.payload {
+                                    fields.push(payload.as_str());
+                                }
+                                if let Some(symbol) = &hit.symbol {
+                                    fields.push(symbol.as_str());
+                                }
+                                for value in hit.metadata.values() {
+                                    fields.push(value.as_str());
+                                }
+                                fields.iter().any(|field| claim_occurs(field, claim))
+                            });
+                            let import_hits = m
+                                .raw_imports
+                                .iter()
+                                .any(|imp| claim_occurs(&imp.specifier, claim));
+                            text_hits || import_hits
+                        })
+                }
+            };
             if !consumed {
                 diags.push(diagnostic(
                     "rule-topology/zero-phantom-ownership",
@@ -869,78 +865,112 @@ fn phantom_ownership_claims(
     diags
 }
 
-fn agent_md_rules(cfg: &Value) -> Vec<Diagnostic> {
+
+/// SQL sink verb class for table-ownership evidence.
+enum SqlSink {
+    /// `owns_tables`: INSERT/UPDATE/DELETE/CREATE/DROP/ALTER on the table.
+    Mutation,
+    /// `reads_tables`: SELECT on the table.
+    Select,
+}
+
+/// Table-ownership evidence from REAL SQL statements only (`sql_tables`
+/// captures in the unit's adapters/ files): the statement must carry the
+/// owning verb class AND name the claimed table as a token. Comments and
+/// arbitrary identifier substrings in other captures never satisfy a
+/// sink claim.
+fn sql_table_sink(batch: &[ParsedModule], unit_prefix: &str, table: &str, sink: SqlSink) -> bool {
+    batch
+        .iter()
+        .filter(|m| {
+            let path = m.path.to_string_lossy().trim_start_matches("./").to_string();
+            let file_name = path.rsplit('/').next().unwrap_or(&path);
+            path.starts_with(unit_prefix)
+                && (path.contains("/adapters/") || file_name.contains(".adapters."))
+        })
+        .filter_map(|m| m.captures.get("sql_tables"))
+        .flatten()
+        .any(|hit| {
+            let sql = hit
+                .metadata
+                .get("sql_stmt")
+                .map(String::as_str)
+                .unwrap_or_else(|| hit.payload.as_deref().unwrap_or(""));
+            let lowered = sql.to_ascii_lowercase();
+            let verb_hit = match sink {
+                SqlSink::Mutation => [
+                    "insert into",
+                    "update",
+                    "delete from",
+                    "create table",
+                    "drop table",
+                    "alter table",
+                ]
+                .iter()
+                .any(|verb| lowered.contains(verb)),
+                SqlSink::Select => lowered.trim_start().starts_with("select")
+                    || lowered.contains(" select "),
+            };
+            verb_hit && claim_occurs(&lowered, table)
+        })
+}
+
+fn agent_md_rules(snap: &WorkspaceSnapshot) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    // `token_budget` / `containment` live inside the nested
-    // `ResolvedGlobalConfig` (`cfg["config"]`): root-level reads silently
-    // evaluated to their defaults, so containment.negative_invariants
-    // .required was always false and token caps never came from config.
-    let agent_spec_cap: u64 = section(cfg, "token_budget")
-        .and_then(|t| t.get("caps"))
-        .and_then(|c| c.get("agent_spec"))
-        .and_then(Value::as_u64)
-        .unwrap_or(600);
+    // Typed config reads (WO A2 task 1): the token caps and the
+    // negative-invariants gate come straight off `ResolvedGlobalConfig`.
+    let agent_spec_cap: u64 = u64::from(snap.config.token_budget.caps.agent_spec);
     // The slim cap applies to app/plugin/platform units, whose AGENT.md
     // must stay lean; any other kind uses the full agent_spec cap unless
     // the manifest overrides it.
-    let agent_spec_slim: u64 = section(cfg, "token_budget")
-        .and_then(|t| t.get("caps"))
-        .and_then(|c| c.get("agent_spec_slim"))
-        .and_then(Value::as_u64)
-        .unwrap_or(300);
-    let required: bool = section(cfg, "containment")
-        .and_then(|c| c.get("negative_invariants"))
-        .and_then(|n| n.get("required"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let Some(units) = section(cfg, "units").and_then(Value::as_object) else {
-        return diags;
-    };
-    for (unit_id, unit) in units {
-        let kind = unit
-            .get("manifest")
-            .and_then(|m| m.get("kind"))
-            .and_then(Value::as_str)
-            .unwrap_or("domain");
-        let Some(control) = unit.get("control_files").filter(|c| !c.is_null()) else { continue };
-        let path = control
-            .get("agent_md_path")
-            .and_then(Value::as_str)
-            .unwrap_or("AGENT.md");
+    let agent_spec_slim: u64 = u64::from(snap.config.token_budget.caps.agent_spec_slim);
+    let required: bool = snap.config.containment.negative_invariants.required;
+    for (unit_id, unit) in &snap.units {
+        let kind = unit.manifest.kind.unwrap_or(kernel_ir::idl::workspace::UnitKind::Domain);
+        let kind = match kind {
+            kernel_ir::idl::workspace::UnitKind::Domain => "domain",
+            kernel_ir::idl::workspace::UnitKind::Kernel => "kernel",
+            kernel_ir::idl::workspace::UnitKind::Plugin => "plugin",
+            kernel_ir::idl::workspace::UnitKind::Contract => "contract",
+            kernel_ir::idl::workspace::UnitKind::App => "app",
+            kernel_ir::idl::workspace::UnitKind::Frontend => "frontend",
+            kernel_ir::idl::workspace::UnitKind::Platform => "platform",
+            kernel_ir::idl::workspace::UnitKind::Package => "package",
+            kernel_ir::idl::workspace::UnitKind::Infra => "infra",
+        };
+        let Some(control) = &unit.control_files else { continue };
+        let path = control.agent_md_path.to_string_lossy().into_owned();
         if matches!(kind, "contract" | "package" | "infra") {
             diags.push(diagnostic(
                 "rule-topology/agent-md-policy",
                 "REDUNDANT_AGENT_SPEC",
-                format!("{kind} unit {unit_id} carries AGENT.md (only domains/apps/plugins need one)"),
+                format!("{kind} unit {} carries AGENT.md (only domains/apps/plugins need one)", unit_id.0),
                 "delete the AGENT.md; the manifest and ARCH govern contract units",
-                Path::new(path),
+                Path::new(&path),
                 None,
             ));
             continue;
         }
         if required {
-            let has_negative = control
-                .get("has_negative_invariants")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let has_negative = control.has_negative_invariants;
             if !has_negative {
                 diags.push(diagnostic(
                     "rule-topology/agent-md-policy",
                     "AGENT_MD_NEGATIVE_INVARIANTS_MISSING",
-                    format!("AGENT.md for {unit_id} lacks the mandatory `## Negative Invariants` section"),
+                    format!("AGENT.md for {} lacks the mandatory `## Negative Invariants` section", unit_id.0),
                     "add the section listing the unit's hard prohibitions",
-                    Path::new(path),
+                    Path::new(&path),
                     None,
                 ));
             }
         }
-        let bytes = control.get("agent_md_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let bytes = u64::from(control.agent_md_bytes);
         let approx_tokens = bytes / 4;
         let cap = unit
-            .get("manifest")
-            .and_then(|m| m.get("token_budget"))
-            .and_then(|t| t.get("agent_spec"))
-            .and_then(Value::as_u64)
+            .manifest
+            .token_budget
+            .as_ref()
+            .and_then(|budget| budget.agent_spec.map(u64::from))
             .unwrap_or_else(|| {
                 if matches!(kind, "app" | "plugin" | "platform") {
                     agent_spec_slim
@@ -952,9 +982,9 @@ fn agent_md_rules(cfg: &Value) -> Vec<Diagnostic> {
             diags.push(warning_diagnostic(
                 "rule-topology/agent-md-policy",
                 "AGENT_SPEC_BUDGET",
-                format!("AGENT.md for {unit_id} is ~{approx_tokens} tokens (cap {cap})"),
+                format!("AGENT.md for {} is ~{approx_tokens} tokens (cap {cap})", unit_id.0),
                 "split the spec; keep the core under the cap",
-                Path::new(path),
+                Path::new(&path),
                 None,
             ));
         }

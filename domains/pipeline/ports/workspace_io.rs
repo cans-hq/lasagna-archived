@@ -51,15 +51,18 @@ pub trait CstPoolPort: Send + Sync {
         cache: Option<&dyn ModuleCacheHook>,
         baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError>;
-    /// Stage the workspace once: the bounded read + hash of every snapshot
-    /// file, kept in memory so the light (L1/L2) modules and the follow-up
-    /// tree-sitter parse share one I/O pass instead of two (WO Agent 3
-    /// task 5).
+    /// Stage the workspace once: a single bounded read + hash + pragma
+    /// scan of every snapshot file, keeping only metadata (`StagedFile`:
+    /// hash, byte length, pragmas) so the light (L1/L2) pass and the follow-up
+    /// tree-sitter parse share one I/O pass without buffering the whole
+    /// repo's raw bytes (WO Agent 3 task 5 + A1 task 6).
     fn stage_workspace(
         &self,
         snap: &WorkspaceSnapshot,
+        langs: &[&dyn LanguagePlugin],
     ) -> Result<Vec<StagedFile>, WorkspaceIoError>;
-    /// Tree-sitter parse of already-staged files (no re-read, no re-hash);
+    /// Tree-sitter parse of already-staged files (source bytes re-read on
+    /// demand inside the cache-miss workers, one file at a time);
     /// `parse_with_grammars` is exactly `stage_workspace` + this.
     fn parse_staged(
         &self,

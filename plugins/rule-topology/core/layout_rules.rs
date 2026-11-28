@@ -3,13 +3,12 @@ use std::path::Path;
 
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
-use serde_json::Value;
-
+use plugin_abi::idl::hooks::RuleEvalInput;
 use plugin_abi::idl::hooks::glob_match;
 
 use crate::core::spatial_limits::{loc_budget_diagnostics, spatial_limits};
 use crate::core::spatial_units::{UnitCtx, KNOWN_LAYERS};
-use crate::core::whitelist::{diagnostic, diagnostic_exit, normalize_rel, topology_of, EXIT_TOPOLOGY};
+use crate::core::whitelist::{diagnostic, diagnostic_exit, normalize_rel, EXIT_TOPOLOGY};
 
 const BARREL_NAMES: [&str; 5] = ["mod.rs", "index.rs", "index.ts", "index.js", "__init__.py"];
 
@@ -35,12 +34,12 @@ fn flat_layer_files<'a>(name: &'a str) -> Option<FlatFile<'a>> {
 
 pub(crate) fn spatial_diagnostics(
     batch: &[ParsedModule],
-    cfg: &Value,
+    input: &RuleEvalInput<'_>,
     units: &[UnitCtx],
     roots: &[String],
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    let limits = spatial_limits(topology_of(cfg));
+    let limits = spatial_limits(&input.snapshot.config.topology);
 
     for unit in units {
         let allowed = unit.resolved_allowed_layers();
@@ -190,10 +189,7 @@ pub(crate) fn spatial_diagnostics(
                     if layer == "tests" || layer == "gen" {
                         continue;
                     }
-                    spec_files += files
-                        .iter()
-                        .filter(|f| !limits.codegen.as_ref().is_some_and(|p| p.iter().any(|g| glob_match(g, f))))
-                        .count();
+                    spec_files += files.len();
                 }
                 if spec_files > max as usize {
                     diags.push(diagnostic(
@@ -249,25 +245,26 @@ pub(crate) fn spatial_diagnostics(
         }
     }
 
-    if let Some(unmapped) = cfg.get("unmapped_files").and_then(Value::as_array) {
-        for file in unmapped {
-            let Some(raw) = file.as_str() else { continue };
-            let rel = raw.replace('\\', "/").trim_start_matches("./").to_string();
-            if limits.root_allowlist.iter().any(|g| glob_match(g, &rel)) {
-                continue;
-            }
-            if roots.iter().any(|r| rel == r.as_str() || rel.starts_with(&format!("{}/", r))) {
-                continue;
-            }
-            diags.push(diagnostic(
-                "rule-topology/strict-single-file-dir",
-                "UNMAPPED_FILE_ERROR",
-                format!("file {} is not mapped to any unit and is not allowlisted", rel),
-                "move the file into a declared unit or extend root_allowlist",
-                Path::new(&rel),
-                None,
-            ));
+    for unmapped in &input.snapshot.unmapped_files {
+        let rel = unmapped
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        if limits.root_allowlist.iter().any(|g| glob_match(g, &rel)) {
+            continue;
         }
+        if roots.iter().any(|r| rel == r.as_str() || rel.starts_with(&format!("{}/", r))) {
+            continue;
+        }
+        diags.push(diagnostic(
+            "rule-topology/strict-single-file-dir",
+            "UNMAPPED_FILE_ERROR",
+            format!("file {} is not mapped to any unit and is not allowlisted", rel),
+            "move the file into a declared unit or extend root_allowlist",
+            Path::new(&rel),
+            None,
+        ));
     }
 
     diags

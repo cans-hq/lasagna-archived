@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kernel_ir::idl::module_ir::{AstCaptureHit, InlinePragma, LineColSpan, ParsedModule};
+use kernel_ir::idl::config::{NamespacesConfig, TopologyConfig};
+use kernel_ir::idl::module_ir::{AstCaptureHit, ImportEdge, InlinePragma, LineColSpan, ParsedModule};
+use kernel_ir::idl::module_ir::DomainGraph;
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
-use kernel_ir::idl::workspace::{DomainId, LayerKind};
+use kernel_ir::idl::workspace::{DomainId, LayerKind, WorkspaceSnapshot};
+use plugin_abi::idl::hooks::RuleEvalInput;
 use serde_json::Value;
-
-use super::typed::RuleInput;
 
 pub(crate) const PLUGIN_ID: &str = "rule-dag-purity";
 pub(crate) const PLUGIN_LAYER: PipelineLayer = PipelineLayer::L3;
@@ -121,36 +122,7 @@ pub(crate) struct RawRule {
     pub params: Value,
 }
 
-fn rules_from_value(v: &Value) -> Vec<RawRule> {
-    let mut out = Vec::new();
-    if let Some(list) = v.as_array() {
-        for entry in list {
-            if let Some(r) = RawRule::from_value(entry) {
-                out.push(r);
-            }
-        }
-    }
-    out
-}
-
 impl RawRule {
-    fn from_value(v: &Value) -> Option<RawRule> {
-        let rule_id = v.get("rule_id").and_then(Value::as_str)?;
-        if rule_id.is_empty() {
-            return None;
-        }
-        Some(RawRule {
-            rule_id: rule_id.to_string(),
-            target: v.get("target").and_then(Value::as_str).map(str::to_string),
-            exclude: v.get("exclude").and_then(Value::as_str).map(str::to_string),
-            non_inheritable: matches!(v.get("non_inheritable").and_then(Value::as_bool), Some(true)),
-            params: match v.get("params") {
-                Some(p) => p.clone(),
-                None => Value::Null,
-            },
-        })
-    }
-
     /// Typed `ConfiguredRule` (off the snapshot's lifecycle schema / config)
     /// down to the shared schedule shape.
     fn from_configured(configured: &kernel_ir::idl::lifecycle::ConfiguredRule) -> RawRule {
@@ -193,9 +165,11 @@ impl UnitInfo {
     }
 }
 
+/// Rule schedule (WO A2 task 1): phases ranked by the lifecycle schema,
+/// each carrying the raw rule entries; the legacy JSON schedule shapes
+/// (`active_rules`, bare `rules`, `phase_rules` maps) are gone — the
+/// snapshot is the only schedule authority.
 enum Schedule {
-    Bare,
-    Explicit(Vec<RawRule>),
     Phases(Vec<(u8, Vec<RawRule>)>),
 }
 
@@ -206,42 +180,20 @@ pub(crate) struct ActiveRule {
 }
 
 pub(crate) struct RuleCtx<'a> {
-    pub raw: &'a Value,
-    pub input: RuleInput,
+    /// Typed rule input (WO A2 task 1): the snapshot, graph, and import
+    /// edges ride the `RuleEvalInput` directly — no JSON re-serialization
+    /// and no `cfg_section`/`plugin_section` fallback soup.
+    pub snapshot: &'a WorkspaceSnapshot,
+    pub graph: Option<&'a DomainGraph>,
+    pub import_edges: &'a [ImportEdge],
+    ranks: BTreeMap<String, u8>,
     pub units: BTreeMap<String, UnitInfo>,
     pub non_suppressible: Vec<String>,
     schedule: Schedule,
     inherit: bool,
     plugin_cfg: Option<&'a Value>,
-    phase_fallback: Option<String>,
-    topology: Option<&'a Value>,
-    namespaces: Option<&'a Value>,
-}
-
-fn cfg_section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
-    if let Some(v) = cfg.get(key) {
-        if !v.is_null() {
-            return Some(v);
-        }
-    }
-    if let Some(inner) = cfg.get("config").and_then(|c| c.get(key)) {
-        if !inner.is_null() {
-            return Some(inner);
-        }
-    }
-    if let Some(snap) = cfg.get("snapshot") {
-        if let Some(v) = snap.get(key) {
-            if !v.is_null() {
-                return Some(v);
-            }
-        }
-        if let Some(inner) = snap.get("config").and_then(|c| c.get(key)) {
-            if !inner.is_null() {
-                return Some(inner);
-            }
-        }
-    }
-    None
+    topology: &'a TopologyConfig,
+    namespaces: &'a NamespacesConfig,
 }
 
 fn str_list(v: Option<&Value>) -> Vec<String> {
@@ -257,39 +209,46 @@ fn str_list(v: Option<&Value>) -> Vec<String> {
 }
 
 impl<'a> RuleCtx<'a> {
-    pub(crate) fn new(cfg: &'a Value) -> RuleCtx<'a> {
-        let input = RuleInput::parse(cfg);
-        let units = Self::parse_units(&input);
-        let non_suppressible = Self::parse_non_suppressible(cfg);
-        let (schedule, inherit) = Self::parse_schedule(cfg, &input);
-        let plugin_cfg = cfg_section(cfg, "plugins_config")
-            .and_then(|p| p.get(PLUGIN_ID))
-            .or_else(|| cfg.get(PLUGIN_ID));
-        let phase_fallback = ["current_phase", "phase"]
+    pub(crate) fn new(input: &'a RuleEvalInput<'_>) -> RuleCtx<'a> {
+        let snapshot = input.snapshot;
+        let ranks: BTreeMap<String, u8> = snapshot
+            .lifecycle_schema
+            .phases
             .iter()
-            .find_map(|k| cfg.get(*k).and_then(Value::as_str))
-            .map(str::to_string);
+            .map(|spec| (spec.id.0.clone(), spec.rank.min(u8::MAX as u32) as u8))
+            .collect();
+        let units = Self::parse_units(snapshot, &ranks);
+        let non_suppressible = Self::parse_non_suppressible(snapshot);
+        let (schedule, inherit) = Self::parse_schedule(snapshot, &ranks);
+        let plugin_cfg = snapshot.config.plugin_configs.get(PLUGIN_ID);
         RuleCtx {
-            raw: cfg,
-            input,
+            snapshot,
+            graph: Some(input.graph),
+            import_edges: input.import_edges,
+            ranks,
             units,
             non_suppressible,
             schedule,
             inherit,
             plugin_cfg,
-            phase_fallback,
-            topology: cfg_section(cfg, "topology"),
-            namespaces: cfg_section(cfg, "namespaces"),
+            topology: &snapshot.config.topology,
+            namespaces: &snapshot.config.namespaces,
         }
     }
 
-    fn parse_non_suppressible(cfg: &Value) -> Vec<String> {
+    /// Rank of a phase id from the workspace lifecycle schema (the only
+    /// rank authority).
+    pub(crate) fn phase_rank(&self, id: &str) -> Option<u8> {
+        self.ranks.get(id).copied()
+    }
+
+    fn parse_non_suppressible(snapshot: &WorkspaceSnapshot) -> Vec<String> {
         let from_cfg = str_list(
-            cfg_section(cfg, "plugins_config")
-                .and_then(|p| p.get(PLUGIN_ID))
-                .and_then(|p| p.get("non_suppressible_rules"))
-                .or_else(|| cfg.get(PLUGIN_ID).and_then(|p| p.get("non_suppressible_rules")))
-                .or_else(|| cfg.get("non_suppressible_rules")),
+            snapshot
+                .config
+                .plugin_configs
+                .get(PLUGIN_ID)
+                .and_then(|p| p.get("non_suppressible_rules")),
         );
         if from_cfg.is_empty() {
             return default_non_suppressible();
@@ -297,14 +256,16 @@ impl<'a> RuleCtx<'a> {
         from_cfg
     }
 
-    /// Units come off the typed `WorkspaceSnapshot`: no `cfg.get("units")`
-    /// Value walking. Fakes and unknown shapes simply do not appear.
-    fn parse_units(input: &RuleInput) -> BTreeMap<String, UnitInfo> {
-        let Some(snap) = &input.snapshot else { return BTreeMap::new(); };
+    /// Units come off the typed `WorkspaceSnapshot` directly. Fakes and
+    /// unknown shapes simply do not appear.
+    fn parse_units(
+        snapshot: &WorkspaceSnapshot,
+        ranks: &BTreeMap<String, u8>,
+    ) -> BTreeMap<String, UnitInfo> {
         let mut out = BTreeMap::new();
-        for (uid, us) in &snap.units {
+        for (uid, us) in &snapshot.units {
             let phase = us.manifest.phase.0.clone();
-            let rank = input.phase_rank(&phase);
+            let rank = ranks.get(&phase).copied();
             let mut layers = BTreeMap::new();
             for (kind, files) in &us.layers {
                 layers.insert(layer_str(*kind).to_string(), files.len());
@@ -343,59 +304,88 @@ impl<'a> RuleCtx<'a> {
                         .as_ref()
                         .map(|p| p.to_string_lossy().into_owned()),
                     rules: Vec::new(),
-                    lexical_bans: input.lexical_bans(&phase),
+                    lexical_bans: Self::effective_bans(snapshot, &phase, ranks),
                 },
             );
         }
         out
     }
 
-    fn parse_schedule(cfg: &Value, input: &RuleInput) -> (Schedule, bool) {
-        let inherit = input
-            .snapshot
-            .as_ref()
-            .map(|snap| snap.config.lifecycle.inherit_lower_phase_rules)
-            .unwrap_or(false);
-        for key in ["active_rules", "rules"] {
-            if let Some(list) = cfg.get(key).and_then(Value::as_array) {
-                let rules: Vec<RawRule> = list.iter().filter_map(RawRule::from_value).collect();
-                if !rules.is_empty() {
-                    return (Schedule::Explicit(rules), inherit);
+    /// Effective `lexical_bans` for a unit phase: own-phase bans (preset
+    /// schema merged with the `phase_overrides` delta) plus inherited
+    /// lower-phase bans when `inherit_lower_phase_rules` is set.
+    fn effective_bans(
+        snapshot: &WorkspaceSnapshot,
+        phase: &str,
+        ranks: &BTreeMap<String, u8>,
+    ) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        let mut push = |bans: &[(kernel_ir::idl::lifecycle::LayerGlob, Vec<String>)]| {
+            for (glob, tokens) in bans {
+                let entry = (glob.0.clone(), tokens.clone());
+                if !out.contains(&entry) {
+                    out.push(entry);
                 }
             }
-        }
-        if let Some(map) = cfg.get("phase_rules").and_then(Value::as_object) {
-            let mut phases: Vec<(u8, Vec<RawRule>)> = Vec::new();
-            for (phase, rv) in map {
-                if let Some(rank) = input.phase_rank(phase) {
-                    phases.push((rank, rules_from_value(rv)));
-                }
-            }
-            if !phases.is_empty() {
-                phases.sort_by_key(|(rank, _)| *rank);
-                return (Schedule::Phases(phases), inherit);
-            }
-        }
-        let Some(snap) = &input.snapshot else {
-            return (Schedule::Bare, inherit);
         };
-        let mut phases: Vec<(u8, Vec<RawRule>)> = snap
+        let spec_bans = |id: &str| -> Vec<(kernel_ir::idl::lifecycle::LayerGlob, Vec<String>)> {
+            let mut base = snapshot
+                .lifecycle_schema
+                .phases
+                .iter()
+                .find(|spec| spec.id.0 == id)
+                .map(|spec| spec.lexical_bans.clone())
+                .unwrap_or_default();
+            if let Some(delta) = snapshot.config.lifecycle.phase_overrides.get(&kernel_ir::idl::lifecycle::PhaseId(id.to_string())) {
+                if let Some(bans) = &delta.lexical_bans {
+                    for ban in bans {
+                        if !base.contains(ban) {
+                            base.push(ban.clone());
+                        }
+                    }
+                }
+            }
+            base
+        };
+        push(&spec_bans(phase));
+        if snapshot.config.lifecycle.inherit_lower_phase_rules {
+            let target = ranks.get(phase).copied();
+            for lower in &snapshot.lifecycle_schema.phases {
+                if target.is_none_or(|rank| lower.rank >= u32::from(rank)) {
+                    continue;
+                }
+                push(&spec_bans(&lower.id.0));
+            }
+        }
+        out
+    }
+
+    /// Rule schedule: the snapshot's own lifecycle schema phases merged
+    /// with `phase_overrides` (the previous `cfg.get("active_rules")` /
+    /// `phase_rules` JSON fallback soup is gone — the snapshot is the only
+    /// schedule authority).
+    fn parse_schedule(
+        snapshot: &WorkspaceSnapshot,
+        ranks: &BTreeMap<String, u8>,
+    ) -> (Schedule, bool) {
+        let inherit = snapshot.config.lifecycle.inherit_lower_phase_rules;
+        let mut phases: Vec<(u8, Vec<RawRule>)> = snapshot
             .config
             .lifecycle
             .phase_overrides
             .iter()
             .filter_map(|(phase, delta)| {
-                let rank = input.phase_rank(&phase.0)?;
+                let rank = ranks.get(&phase.0)?;
                 let rules = delta
                     .rules
                     .as_ref()
                     .map(|configured| configured.iter().map(RawRule::from_configured).collect())
                     .unwrap_or_default();
-                Some((rank, rules))
+                Some((*rank, rules))
             })
             .collect();
         if phases.is_empty() {
-            phases = snap
+            phases = snapshot
                 .lifecycle_schema
                 .phases
                 .iter()
@@ -407,11 +397,8 @@ impl<'a> RuleCtx<'a> {
                 })
                 .collect();
         }
-        if !phases.is_empty() {
-            phases.sort_by_key(|(rank, _)| *rank);
-            return (Schedule::Phases(phases), inherit);
-        }
-        (Schedule::Bare, inherit)
+        phases.sort_by_key(|(rank, _)| *rank);
+        (Schedule::Phases(phases), inherit)
     }
 
     pub(crate) fn unit_of(&self, path: &Path) -> Option<UnitInfo> {
@@ -437,7 +424,7 @@ impl<'a> RuleCtx<'a> {
     }
 
     fn contract_unit_of(&self, path_str: &str) -> Option<UnitInfo> {
-        let snap = self.input.snapshot.as_ref()?;
+        let snap = self.snapshot;
         snap.contracts
             .iter()
             .find_map(|(cid, cv)| {
@@ -454,7 +441,7 @@ impl<'a> RuleCtx<'a> {
                 kind: "contract".to_string(),
                 root,
                 phase: Some(cv.phase.0.clone()),
-                rank: self.input.phase_rank(&cv.phase.0),
+                rank: self.phase_rank(&cv.phase.0),
                 layers: BTreeMap::new(),
                 owns_tables: Vec::new(),
                 reads_tables: Vec::new(),
@@ -469,22 +456,23 @@ impl<'a> RuleCtx<'a> {
             })
     }
 
-    pub(crate) fn phase_fallback_rank(&self) -> Option<u8> {
-        self.phase_fallback.as_deref().and_then(|id| self.input.phase_rank(id))
-    }
-
-    pub(crate) fn topology(&self) -> Option<&'a Value> {
+    pub(crate) fn topology(&self) -> &'a TopologyConfig {
         self.topology
     }
 
     /// A `namespaces.locks.<key>` gate (e.g. `events`, `routes`, `env`,
     /// `cache_prefix`): on unless the config explicitly disables it.
     pub(crate) fn namespaces_lock(&self, key: &str) -> bool {
-        self.namespaces
-            .and_then(|n| n.get("locks"))
-            .and_then(|l| l.get(key))
-            .and_then(Value::as_bool)
-            .unwrap_or(true)
+        // Typed `namespaces.locks` (the config is the single authority; on
+        // unless the config explicitly disables a gate).
+        match key {
+            "tables" => self.namespaces.locks.tables,
+            "cache_prefix" => self.namespaces.locks.cache_prefix,
+            "events" => self.namespaces.locks.events,
+            "routes" => self.namespaces.locks.routes,
+            "env" => self.namespaces.locks.env,
+            _ => true,
+        }
     }
 
     fn scheduled_entry(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> Option<RawRule> {
@@ -494,15 +482,10 @@ impl<'a> RuleCtx<'a> {
             }
         }
         match &self.schedule {
-            Schedule::Bare => None,
-            Schedule::Explicit(list) => list
-                .iter()
-                .find(|r| rule_id_matches(&r.rule_id, def))
-                .cloned(),
             Schedule::Phases(phases) => {
                 let phase = match unit
                     .and_then(|u| u.phase_rank())
-                    .or_else(|| self.phase_fallback_rank())
+                    
                 {
                     Some(p) => p,
                     None => return None,
@@ -545,7 +528,7 @@ impl<'a> RuleCtx<'a> {
     fn non_inheritable_declined(&self, def: &RuleDef, unit: Option<&UnitInfo>) -> bool {
         let phase = match unit
             .and_then(|u| u.phase_rank())
-            .or_else(|| self.phase_fallback_rank())
+            
         {
             Some(p) => p,
             None => return false,
@@ -557,7 +540,6 @@ impl<'a> RuleCtx<'a> {
                         .iter()
                         .any(|r| rule_id_matches(&r.rule_id, def) && r.non_inheritable)
             }),
-            _ => false,
         }
     }
 
@@ -577,23 +559,16 @@ impl<'a> RuleCtx<'a> {
         }
         let rank = unit
             .and_then(|u| u.phase_rank())
-            .or_else(|| self.phase_fallback_rank());
+            ;
         if let Some(active) = self.scheduled_active(def, unit) {
             return Some(active);
         }
         match &self.schedule {
-            Schedule::Bare => {
-                if def.soft || gate_allows(def.gate, rank) {
-                    Some(ActiveRule {
-                        target: def.target.to_string(),
-                        exclude: None,
-                        params: Value::Null,
-                    })
-                } else {
-                    None
-                }
-            }
-            Schedule::Explicit(_) | Schedule::Phases(_) => {
+            // Scheduled rule sets are authoritative: a rule that the
+            // schedule never declares for any phase does not activate
+            // (soft rules still run for files outside every known unit,
+            // where no phase rank applies).
+            Schedule::Phases(_) => {
                 if def.soft && rank.is_none() {
                     return Some(ActiveRule {
                         target: def.target.to_string(),
@@ -612,7 +587,7 @@ impl<'a> RuleCtx<'a> {
         }
         let cur = unit
             .and_then(|u| u.phase_rank())
-            .or_else(|| self.phase_fallback_rank());
+            ;
         m.pragmas.iter().any(|p| {
             if !rule_id_matches(&p.rule_id, def) {
                 return false;
@@ -620,7 +595,7 @@ impl<'a> RuleCtx<'a> {
             if p.reason.trim().is_empty() {
                 return false;
             }
-            let until = self.input.phase_rank(&p.until.0);
+            let until = self.phase_rank(&p.until.0);
             match (cur, until) {
                 (Some(c), Some(u)) => c < u && u <= c.saturating_add(self.pragma_horizon()),
                 (Some(_), None) => false,
@@ -640,7 +615,7 @@ impl<'a> RuleCtx<'a> {
         }
         let cur = unit
             .and_then(|u| u.phase_rank())
-            .or_else(|| self.phase_fallback_rank());
+            ;
         let mut out = Vec::new();
         for p in &m.pragmas {
             if !rule_id_matches(&p.rule_id, def) {
@@ -667,7 +642,7 @@ impl<'a> RuleCtx<'a> {
         if self.non_suppressible_target(def) {
             return Some(format!("pragma targets non-suppressible rule `{}`", def.code));
         }
-        let until = self.input.phase_rank(&p.until.0);
+        let until = self.phase_rank(&p.until.0);
         match (cur, until) {
             (Some(c), Some(u)) if c >= u => Some(format!(
                 "pragma for `{}` expired: current phase rank {} >= until rank {}",
@@ -711,9 +686,6 @@ impl<'a> RuleCtx<'a> {
             return clamp_u32(v, default);
         }
         if let Some(v) = self.plugin_cfg.and_then(|p| p.get(key)).and_then(Value::as_u64) {
-            return clamp_u32(v, default);
-        }
-        if let Some(v) = self.raw.get(key).and_then(Value::as_u64) {
             return clamp_u32(v, default);
         }
         default

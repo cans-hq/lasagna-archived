@@ -355,29 +355,25 @@ fn run_static_stages(
     // ARCH §6.1 stage order: L1/L2 run on the light pass first; the CST stage
     // (which parses every file) only runs once the cheap gates pass.
     // Single I/O pass (WO Agent 3 task 5): when a CST pool is bound, the
-    // workspace is staged once and the light modules derive from the staged
-    // bytes — the reader's `collect_modules` pass no longer re-reads and
-    // re-hashes every file ahead of `parse_staged`.
+    // workspace is staged once (metadata-only: hash, byte length, pragmas)
+    // and the light modules derive from that staging — the reader's
+    // `collect_modules` pass no longer re-reads and re-hashes every file
+    // ahead of `parse_staged`, and no whole-repo byte buffer survives
+    // into L1/L2 (WO A1 task 6).
+    let langs: Vec<&dyn plugin_abi::idl::hooks::LanguagePlugin> =
+        hooks.languages.iter().copied().collect();
     let staged: Option<Vec<StagedFile>> = match ports.cst_pool {
-        Some(pool) => Some(pool.stage_workspace(snap)?),
+        Some(pool) => Some(pool.stage_workspace(snap, &langs)?),
         None => None,
     };
     let light = match &staged {
-        Some(files) if !files.is_empty() => {
-            let langs: Vec<&dyn plugin_abi::idl::hooks::LanguagePlugin> =
-                hooks.languages.iter().copied().collect();
-            files
-                .iter()
-                .map(|file| stage_module(snap, file, &langs))
-                .collect::<Vec<ParsedModule>>()
-        }
+        Some(files) if !files.is_empty() => files
+            .iter()
+            .map(|file| stage_module(snap, file))
+            .collect::<Vec<ParsedModule>>(),
         // No staged files (empty workspace, or a pool that stages nothing —
         // the test fakes): the light pass falls back to the reader.
-        _ => {
-            let langs: Vec<&dyn plugin_abi::idl::hooks::LanguagePlugin> =
-                hooks.languages.iter().copied().collect();
-            ports.reader.collect_modules(snap, &langs)?
-        }
+        _ => ports.reader.collect_modules(snap, &langs)?,
     };
     if let Some(stop) = run_l1_l2_stages(opts, hooks, snap, baseline, &light, health, all_diags) {
         return Ok((Vec::new(), DomainGraph { nodes: Vec::new(), edges: Vec::new() }, None, Some(stop)));
@@ -387,8 +383,6 @@ fn run_static_stages(
     ).as_bytes());
     let (modules, hit_pct) = match (ports.cst_pool, staged) {
         (Some(pool), Some(files)) => {
-            let langs: Vec<&dyn plugin_abi::idl::hooks::LanguagePlugin> =
-                hooks.languages.iter().copied().collect();
             pool.parse_staged(
                 snap,
                 &files,

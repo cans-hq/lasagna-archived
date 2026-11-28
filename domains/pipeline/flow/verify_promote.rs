@@ -11,12 +11,12 @@ use std::path::Path;
 
 use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::lifecycle::PhaseId;
-use kernel_ir::idl::module_ir::{DomainGraph, DomainGraphEdge, ModuleCacheHook};
+use kernel_ir::idl::module_ir::{DomainGraph, ModuleCacheHook};
 use kernel_ir::idl::reports::CheckReport;
 use kernel_ir::idl::telemetry::{
     CheckOptions, Diagnostic, ExecutionScope, PipelineLayer, Severity,
 };
-use kernel_ir::idl::workspace::{DomainId, UnitId, UnitState, WorkspaceSnapshot};
+use kernel_ir::idl::workspace::{UnitId, UnitState, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::{
     glob_match, HookBundle, LifecycleEvalInput, LifecyclePlugin, PromoteOpts, ScopeVerifyHook,
     TransitionPlan,
@@ -97,6 +97,7 @@ pub(crate) fn collect_entry_blockers(
 /// Each target-phase test glob must match at least one workspace file,
 /// or the phase's test gate is vacuous.
 fn check_test_globs(
+    lifecycle_schema: &kernel_ir::idl::lifecycle::LifecycleSchema,
     plan: &TransitionPlan,
     unit: &UnitState,
     target: &PhaseId,
@@ -107,7 +108,7 @@ fn check_test_globs(
     for glob in &plan.test_globs {
         if !test_glob_covered(target_snap, glob) {
             *exit_code = exit_code.or(Some(EXIT_LIFECYCLE));
-            blockers.push(uncovered_test_glob_blocker(unit, target, glob));
+            blockers.push(uncovered_test_glob_blocker(lifecycle_schema, unit, target, glob));
         }
     }
 }
@@ -135,7 +136,15 @@ pub(crate) fn collect_plan_blockers(
         snap,
     ) {
         Ok(plan) => {
-            check_test_globs(&plan, unit, target, target_snap, &mut blockers, &mut exit_code);
+            check_test_globs(
+                &snap.lifecycle_schema,
+                &plan,
+                unit,
+                target,
+                target_snap,
+                &mut blockers,
+                &mut exit_code,
+            );
         }
         Err(blocked) => {
             exit_code = exit_code.or(Some(blocked.exit_code));
@@ -242,26 +251,31 @@ pub fn verify_target_phase(
     Ok(TargetPhaseReport { exit_code, blockers })
 }
 
-pub(crate) fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
-    let mut nodes = Vec::new();
-    let mut edges = Vec::new();
-    for unit in snap.units.values() {
-        let consumer = DomainId(unit.manifest.id.0.clone());
-        nodes.push(consumer.clone());
-        for pin in &unit.manifest.depends_on {
-            edges.push(DomainGraphEdge {
-                from: consumer.clone(),
-                to: DomainId(pin.contract_id.0.clone()),
-                via_files: Vec::new(),
-            });
-        }
-    }
-    DomainGraph { nodes, edges }
+/// Canonical pinned-contract graph for lifecycle gates (consumer unit ->
+/// contract its manifest pins), shared by the CLI and MCP promote paths.
+/// Lives in `core/stage_plan` next to the import-edge `build_domain_graph`
+/// so graph construction stops being duplicated per composition root; this
+/// flow-level alias keeps existing call sites stable.
+pub fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
+    crate::core::stage_plan::pinned_contract_graph(snap)
 }
 
-fn uncovered_test_glob_blocker(unit: &UnitState, target: &PhaseId, glob: &str) -> Diagnostic {
+fn uncovered_test_glob_blocker(
+    lifecycle_schema: &kernel_ir::idl::lifecycle::LifecycleSchema,
+    unit: &UnitState,
+    target: &PhaseId,
+    glob: &str,
+) -> Diagnostic {
+    // Rule identity is derived from the snapshot's own lifecycle plugin id
+    // (schema metadata), not a hardcoded plugin rule leaf: the gate is
+    // emitted by the pipeline, namespaced under the lifecycle plugin that
+    // declared the phase's ci_plan test_globs.
+    let rule_id = format!(
+        "{}/promote-test-glob-uncovered",
+        lifecycle_schema.plugin_id
+    );
     Diagnostic {
-        rule_id: "PROMOTE_TEST_GLOB_UNCOVERED".to_string(),
+        rule_id,
         severity: Severity::Error,
         domain: Some(unit.manifest.id.clone()),
         file: unit.root_dir.join("manifest.yaml"),

@@ -14,8 +14,8 @@ use plugin_abi::idl::hooks::{
 };
 use crate::core::quarantine::required_demote_approval;
 use crate::core::scope_guard::{
-    build_sign_payload, build_wave_sign_payload, has_signed_escalation, resolve_unit_contract_dir,
-    EscalationInputs,
+    build_sign_payload, build_wave_sign_payload, has_signed_escalation, normalize_lexical,
+    path_starts_with_os, resolve_unit_contract_dir, EscalationInputs,
 };
 use crate::flow::guard_scope::{ContainmentError, ContainmentPorts};
 use crate::ports::git_containment::WorktreePort;
@@ -499,11 +499,12 @@ pub fn execute_demote(
     ports.worktree.acquire_lock(lock_path)?;
     let res = run_demote_locked(root, unit, target, opts, &plan, lifecycle, snap, ports, sync);
     let lock_res = ports.worktree.release_lock(lock_path);
-    let (kind, _pre_hash, _cascade) = res?;
+    let (kind, _pre_hash, _cascade, restored_from) = res?;
     lock_res?;
+    let forced = matches!(opts.mode, DemoteMode::Restore { forced: true });
     emit_transition_audit(
         telemetry, kind, unit, &plan.from_phase, &plan.to_phase, plan.cascaded_domains.clone(),
-        None, None, Some(opts.reason.clone()), false, signer,
+        restored_from, _pre_hash, Some(opts.reason.clone()), forced, signer,
     );
     Ok(plan)
 }
@@ -518,11 +519,12 @@ fn run_demote_locked(
     snap: &WorkspaceSnapshot,
     ports: &ContainmentPorts<'_>,
     sync: Option<&dyn SyncPlugin>,
-) -> Result<(TransitionKind, Option<[u8; 32]>, bool), ContainmentError> {
-    // Soft phase/anchor transitions only: the destructive `--restore`
-    // code-wiping path was removed with `DemoteMode::Restore`.
-    let (kind, pre_hash, cascade) = match opts.mode {
-        DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade),
+) -> Result<(TransitionKind, Option<[u8; 32]>, bool, Option<String>), ContainmentError> {
+    let (kind, pre_hash, cascade, restored_from) = match opts.mode {
+        DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade, None),
+        DemoteMode::Restore { forced } => {
+            run_demote_restore(root, unit, target, plan, forced, ports)?
+        }
     };
     let sha = ports.worktree.head_sha(root)?;
     let updates = lifecycle.build_transition_manifests(unit, target, &sha, &plan.cascaded_domains, cascade, snap);
@@ -548,7 +550,62 @@ fn run_demote_locked(
         rollback_manifests(&updates, snap, ports)?;
         return Err(err);
     }
-    Ok((kind, pre_hash, cascade))
+    Ok((kind, pre_hash, cascade, restored_from))
+}
+
+/// `demote --restore` code-wiping path: rewind the unit's file bodies to the
+/// `phase_anchors.<target>` SHA via system git (clean-unit check unless
+/// forced, pre-restore diff hash + anchor captured before any mutation,
+/// `manifest.yaml` excluded from the checkout, zombie files added after the
+/// anchor deleted from disk AND the git index with emptied dirs pruned).
+/// The manifest re-write below stamps `phase_anchors.<from_phase>` with the
+/// pre-demote HEAD and preserves the historical `phase_anchors.<target>`.
+fn run_demote_restore(
+    root: &Path,
+    unit: &UnitState,
+    target: &PhaseId,
+    plan: &DemotionPlan,
+    forced: bool,
+    ports: &ContainmentPorts<'_>,
+) -> Result<(TransitionKind, Option<[u8; 32]>, bool, Option<String>), ContainmentError> {
+    let state = ports.worktree.dirty_state(root)?;
+    let unit_root = normalize_lexical(&unit.root_dir);
+    let unit_dirty = state
+        .dirty
+        .iter()
+        .chain(state.added.iter())
+        .any(|path| path_starts_with_os(&normalize_lexical(path), &unit_root));
+    if unit_dirty && !forced {
+        return Err(ContainmentError::DirtyTreeRequiresForce);
+    }
+    // Anchor: the manifest's own `phase_anchors.<target>` SHA (the plan's
+    // restore_anchor_sha mirrors it when the lifecycle plugin fills it).
+    let anchor = unit
+        .manifest
+        .phase_anchors
+        .get(&plan.to_phase)
+        .or_else(|| plan.restore_anchor_sha.as_ref())
+        .or_else(|| unit.manifest.phase_anchors.get(target))
+        .filter(|sha| !sha.trim().is_empty())
+        .ok_or_else(|| {
+            ContainmentError::GitFault(format!(
+                "unit `{}` has no phase anchor for `{}`; nothing to restore",
+                unit.manifest.id.0, plan.to_phase.0
+            ))
+        })?
+        .clone();
+    let pre_hash = ports.worktree.tree_diff_hash(root, &anchor, "HEAD", &unit.root_dir)?;
+    let keep = vec![unit.root_dir.join("manifest.yaml")];
+    let paths = ports.worktree.anchor_unit_paths(root, &anchor, &unit.root_dir, &keep)?;
+    ports.worktree.checkout_paths_at(root, &anchor, &paths)?;
+    let zombies = ports.worktree.diff_added_paths(root, &anchor, "HEAD", &unit.root_dir)?;
+    ports.worktree.remove_from_disk_and_index(root, &zombies)?;
+    Ok((
+        TransitionKind::DemoteRestore,
+        Some(pre_hash),
+        false,
+        Some(anchor),
+    ))
 }
 /// Existing harness text for a sync target: an unreadable or non-UTF-8
 /// target starts from an empty body (the fence is then appended), stated

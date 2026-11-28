@@ -7,6 +7,24 @@ use kernel_ir::idl::workspace::DomainManifest;
 /// whose digest matches this stamp is kernel-produced; anything else is a
 /// hand edit and trips `REPO_MAP_TAMPER` (Exit 6) at L6.
 pub const REPO_MAP_STAMP_REL: &str = ".lasagna/cache/repo_map.blake3";
+/// Kernel sync-fence metadata (`containment.sync` in `lasagna.yaml`),
+/// read through the worktree port. `lib.rs` owns no YAML parsing — the
+/// adapter/port layer is the single reader of the raw config bytes.
+#[derive(Debug, Clone)]
+pub struct SyncFenceConfig {
+    pub fence_begin: String,
+    pub fence_end: String,
+    pub targets: Vec<PathBuf>,
+}
+impl Default for SyncFenceConfig {
+    fn default() -> Self {
+        Self {
+            fence_begin: crate::core::scope_guard::SYNC_FENCE_BEGIN.to_string(),
+            fence_end: crate::core::scope_guard::SYNC_FENCE_END.to_string(),
+            targets: Vec::new(),
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContainmentFault {
     #[allow(dead_code)]
@@ -77,6 +95,91 @@ pub trait WorktreePort: Send + Sync {
     }
     fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault>;
     fn diff_names(&self, root: &Path, base_ref: &str) -> Result<Vec<String>, ContainmentFault>;
+    /// Files under `unit_root` as they exist at `anchor_sha` (read-only
+    /// in-process walk), minus every `keep` path (e.g. `manifest.yaml`).
+    /// Feeds `demote --restore`'s system-git checkout path list.
+    fn anchor_unit_paths(
+        &self,
+        root: &Path,
+        anchor_sha: &str,
+        unit_root: &Path,
+        keep: &[PathBuf],
+    ) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let _ = (root, anchor_sha, unit_root, keep);
+        Err(ContainmentFault::NotImplemented)
+    }
+    /// System `git checkout <sha> -- <paths>` mutation (binary resolved via
+    /// `which`, bounded by `wait-timeout`, zero shell). Batched internally.
+    fn checkout_paths_at(
+        &self,
+        root: &Path,
+        sha: &str,
+        paths: &[PathBuf],
+    ) -> Result<(), ContainmentFault> {
+        let _ = (root, sha, paths);
+        Err(ContainmentFault::NotImplemented)
+    }
+    /// Paths under `unit_root` present at `to_ref` but absent at
+    /// `from_sha` — the zombie files a restore must delete.
+    fn diff_added_paths(
+        &self,
+        root: &Path,
+        from_sha: &str,
+        to_ref: &str,
+        unit_root: &Path,
+    ) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let _ = (root, from_sha, to_ref, unit_root);
+        Err(ContainmentFault::NotImplemented)
+    }
+    /// Delete files from both the working tree and the git index
+    /// (`git rm -f -- <paths>`), then prune directories the deletions
+    /// emptied.
+    fn remove_from_disk_and_index(
+        &self,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> Result<(), ContainmentFault> {
+        let _ = (root, paths);
+        Err(ContainmentFault::NotImplemented)
+    }
+    /// BLAKE3 over the sorted `<from_sha>..<to_ref>` change list under
+    /// `unit_root` (path + blob ids per side): the pre-restore diff hash
+    /// captured before any mutation, for the audit trail.
+    fn tree_diff_hash(
+        &self,
+        root: &Path,
+        from_sha: &str,
+        to_ref: &str,
+        unit_root: &Path,
+    ) -> Result<[u8; 32], ContainmentFault> {
+        let _ = (root, from_sha, to_ref, unit_root);
+        Err(ContainmentFault::NotImplemented)
+    }
+    /// Kernel sync-fence metadata, parsed from the raw `lasagna.yaml` bytes
+    /// through `read_worktree_blob` (adapters own all I/O). Any read or
+    /// parse fault fails closed to the caller; `lib.rs` never re-parses the
+    /// config or hardcodes sync-target fallbacks.
+    fn read_sync_fence(&self, root: &Path) -> Result<SyncFenceConfig, ContainmentFault> {
+        let bytes = self.read_worktree_blob(root, Path::new("lasagna.yaml"))?;
+        let raw = String::from_utf8(bytes).map_err(|err| {
+            ContainmentFault::GitFault(format!("lasagna.yaml is not valid UTF-8: {err}"))
+        })?;
+        let cfg: kernel_ir::idl::config::ResolvedGlobalConfig =
+            serde_yml::from_str(&raw).map_err(|err| {
+                ContainmentFault::GitFault(format!("lasagna.yaml parse fault: {err}"))
+            })?;
+        Ok(SyncFenceConfig {
+            fence_begin: cfg.containment.sync.fence_begin,
+            fence_end: cfg.containment.sync.fence_end,
+            targets: cfg
+                .containment
+                .sync
+                .targets
+                .into_iter()
+                .map(|target| target.file)
+                .collect(),
+        })
+    }
     /// Write fully rendered harness bodies (the SyncPlugin already
     /// injected its fence into the existing content; the adapter only
     /// persists the bytes atomically).

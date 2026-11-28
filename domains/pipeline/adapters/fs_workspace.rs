@@ -11,7 +11,8 @@ use rayon::prelude::*;
 use tree_sitter::StreamingIterator;
 
 use crate::adapters::file_stage::{
-    atomic_write, enumerate_unit_files, read_and_hash, resolve_repo_path, stage_module, StagedFile,
+    atomic_write, enumerate_unit_files, read_and_hash, read_bounded, resolve_repo_path,
+    stage_file, stage_module, StagedFile,
 };
 use crate::ports::workspace_io::{
     CstPoolPort, DelegateRunnerPort, WorkspaceIoError, WorkspaceReaderPort, WorkspaceWriterPort,
@@ -36,21 +37,6 @@ const REPO_MAP_STAMP_REL: &str = ".lasagna/cache/repo_map.blake3";
 const HARD_CONTROL_LOCKS: [&str; 3] = ["lasagna.yaml", "lasagna.lock", "AGENTS.md"];
 
 const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
-
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|err| format!("open {}: {err}", path.display()))?;
-    let mut bytes = Vec::new();
-    let mut limited = file.take(limit + 1);
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|err| format!("read {}: {err}", path.display()))?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("{} exceeds the {} MiB read ceiling", path.display(), limit / (1024 * 1024)));
-    }
-    Ok(bytes)
-}
-
 
 #[derive(Debug, Default)]
 pub struct FsWorkspaceReader;
@@ -157,27 +143,20 @@ impl WorkspaceReaderPort for FsWorkspaceReader {
         snap: &WorkspaceSnapshot,
         langs: &[&dyn LanguagePlugin],
     ) -> Result<Vec<ParsedModule>, WorkspaceIoError> {
+        // Light (L1/L2) modules are metadata-only: each file is read once,
+        // hashed, pragma-scanned, and the bytes dropped — the whole repo's
+        // raw `Vec<u8>` is never buffered (WO A1 task 6).
         let files = enumerate_unit_files(snap);
         let staged: Vec<Result<Option<StagedFile>, String>> = files
             .par_iter()
             .map(|(path, domain, layer)| {
-                let absolute = resolve_repo_path(snap, path);
-                read_and_hash(&absolute).map(|(bytes, hash)| {
-                    Some(StagedFile {
-                        path: path.clone(),
-                        domain: domain.clone(),
-                        layer: *layer,
-                        hash,
-                        bytes_len: bytes.len(),
-                        bytes,
-                    })
-                })
+                stage_file(snap, langs, path, domain.clone(), *layer)
             })
             .collect();
         let mut modules = Vec::with_capacity(staged.len());
         for entry in staged {
             match entry {
-                Ok(Some(file)) => modules.push(stage_module(snap, &file, langs)),
+                Ok(Some(file)) => modules.push(stage_module(snap, &file)),
                 Ok(None) => {}
                 Err(err) => {
                     return Err(WorkspaceIoError::SnapshotFault(format!(
@@ -393,16 +372,16 @@ impl OsDelegateRunner {
             return Ok(None);
         }
         let code = status.code().unwrap_or(-1);
-        let stderr_head = String::from_utf8_lossy(&stderr);
-        let detail: String = stderr_head.lines().take(2).collect::<Vec<&str>>().join(" | ");
-        let detail = if detail.is_empty() {
-            String::from_utf8_lossy(&stdout)
-                .lines()
-                .take(2)
-                .collect::<Vec<&str>>()
-                .join(" | ")
+        // Bounded diagnostic context, not a 2-line stub: compiler/test
+        // failures carry the interesting locations past the first two
+        // lines (rustc notes, tsc file positions, pytest headers), so keep
+        // up to 40 lines / 4 KiB per stream — enough for every mainstream
+        // delegate's error head, bounded for pathological chatty ones.
+        let stderr_head = bounded_delegate_context(&stderr);
+        let detail = if stderr_head.is_empty() {
+            bounded_delegate_context(&stdout)
         } else {
-            detail
+            stderr_head
         };
         Ok(Some(Diagnostic {
             rule_id: rule_id.to_string(),
@@ -413,7 +392,7 @@ impl OsDelegateRunner {
             message: format!(
                 "delegate `{}` exited with {code}: {}",
                 spec.program,
-                truncate_chars(&detail, 240)
+                detail
             ),
             agent_fix_hint: "fix the reported delegate errors and re-run `lasagna check`".to_string(),
             exit_code: 5,
@@ -437,6 +416,31 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
         }
         out.push(ch);
         count += 1;
+    }
+    out
+}
+
+/// Bounded diagnostic context of one delegate stream: the first lines of
+/// the stream, capped at `DELEGATE_CONTEXT_LINES` lines /
+/// `DELEGATE_CONTEXT_BYTES` bytes so `rustc`/`tsc`/`mypy`/`pytest`
+/// locations survive past the first two lines while chatty delegates stay
+/// bounded.
+const DELEGATE_CONTEXT_LINES: usize = 40;
+const DELEGATE_CONTEXT_BYTES: usize = 4 * 1024;
+fn bounded_delegate_context(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = String::new();
+    for line in text.lines().take(DELEGATE_CONTEXT_LINES) {
+        if out.len() + line.len() > DELEGATE_CONTEXT_BYTES {
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(" | ");
+        }
+        out.push_str(line);
+    }
+    if out.is_empty() && !text.trim().is_empty() {
+        out.push_str(&truncate_chars(text.trim(), DELEGATE_CONTEXT_BYTES));
     }
     out
 }
@@ -507,25 +511,22 @@ fn hash_u64(text: &str) -> u64 {
 pub struct RayonTreeSitterPool;
 
 impl RayonTreeSitterPool {
-    /// The single bounded I/O pass (WO Agent 3 task 5): every snapshot
-    /// file read + hashed once; the light modules and the tree-sitter
-    /// parse below both reuse these staged bytes.
-    fn stage_all(&self, snap: &WorkspaceSnapshot) -> Result<Vec<StagedFile>, WorkspaceIoError> {
+    /// The single bounded I/O pass (WO Agent 3 task 5): every snapshot file
+    /// is read + hashed + pragma-scanned exactly once, and only its
+    /// metadata (`StagedFile`: hash, byte length, pragmas) is kept — the
+    /// raw bytes are NOT retained for the whole repo across L1/L2; the CST
+    /// cache-miss workers below re-read source bytes one file at a time
+    /// (WO A1 task 6).
+    fn stage_all(
+        &self,
+        snap: &WorkspaceSnapshot,
+        langs: &[&dyn LanguagePlugin],
+    ) -> Result<Vec<StagedFile>, WorkspaceIoError> {
         let files = enumerate_unit_files(snap);
         let staged: Vec<Result<Option<StagedFile>, String>> = files
             .par_iter()
             .map(|(path, domain, layer)| {
-                let absolute = resolve_repo_path(snap, path);
-                read_and_hash(&absolute).map(|(bytes, hash)| {
-                    Some(StagedFile {
-                        path: path.clone(),
-                        domain: domain.clone(),
-                        layer: *layer,
-                        hash,
-                        bytes_len: bytes.len(),
-                        bytes,
-                    })
-                })
+                stage_file(snap, langs, path, domain.clone(), *layer)
             })
             .collect();
         let mut out = Vec::with_capacity(staged.len());
@@ -586,15 +587,16 @@ impl CstPoolPort for RayonTreeSitterPool {
         cache: Option<&dyn ModuleCacheHook>,
         baseline_digest: Option<[u8; 32]>,
     ) -> Result<(Vec<ParsedModule>, Option<f64>), WorkspaceIoError> {
-        let staged = self.stage_workspace(snap)?;
+        let staged = self.stage_workspace(snap, langs)?;
         self.parse_staged(snap, &staged, grammars, langs, cache, baseline_digest)
     }
 
     fn stage_workspace(
         &self,
         snap: &WorkspaceSnapshot,
+        langs: &[&dyn LanguagePlugin],
     ) -> Result<Vec<StagedFile>, WorkspaceIoError> {
-        self.stage_all(snap)
+        self.stage_all(snap, langs)
     }
 
     fn parse_staged(
@@ -641,11 +643,15 @@ impl CstPoolPort for RayonTreeSitterPool {
         let resolver_configs_hash: [u8; 32] = resolver_configs_hash_with_triggers(snap);
         let external_contracts_hash: [u8; 32] = external_contracts_hash_with_roots(snap);
 
-        let keys: Vec<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32])> = staged
+        let keys: Vec<Result<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32]), String>> = staged
             .par_iter()
             .map(|file| {
+                // Cache keys need the real bytes: read one file at a time
+                // inside the worker (bounded, dropped after hashing) instead
+                // of keeping the whole repo's bytes staged.
+                let (bytes, _) = read_and_hash(&resolve_repo_path(snap, &file.path))?;
                 let inputs = kernel_ir::idl::module_ir::CacheKeyInputs {
-                    file_bytes: &file.bytes,
+                    file_bytes: &bytes,
                     domain_config_hash: &domain_config_hash,
                     preset_sha256: &preset_sha256,
                     lang_profile_hash: &lang_profile_hash,
@@ -655,9 +661,13 @@ impl CstPoolPort for RayonTreeSitterPool {
                     baseline_hash: &baseline_hash,
                 };
                 let module_key = kernel_ir::idl::module_ir::compute_module_key(&inputs).0;
-                (file.domain.clone(), module_key)
+                Ok((file.domain.clone(), module_key))
             })
             .collect();
+        let keys: Vec<(Option<kernel_ir::idl::workspace::DomainId>, [u8; 32])> = keys
+            .into_iter()
+            .collect::<Result<_, String>>()
+            .map_err(|err| WorkspaceIoError::SnapshotFault(format!("CST key stage failed: {err}")))?;
 
         let cached: Vec<Option<ParsedModule>> = match cache {
             Some(hook) => hook.cached_modules_batch(&keys),
@@ -684,21 +694,21 @@ impl CstPoolPort for RayonTreeSitterPool {
                 let file = &staged[*idx];
                 let key = keys[*idx].1;
                 let Some(ext) = file.path.extension().and_then(|ext| ext.to_str()) else {
-                    return Ok(stage_module(snap, file, langs));
+                    return Ok(stage_module(snap, file));
                 };
                 let Some((lang_id, plugin)) = langs
                     .iter()
                     .find(|plugin| plugin.file_extensions().contains(&ext))
                     .map(|plugin| (plugin.language_id(), *plugin))
                 else {
-                    return Ok(stage_module(snap, file, langs));
+                    return Ok(stage_module(snap, file));
                 };
                 let Some(grammar) = grammars
                     .iter()
                     .find(|g| g.language_id == lang_id && matches!(g.grammar_source, GrammarSource::BuiltIn))
                     .filter(|_g| plugin.builtin_grammar().is_some())
                 else {
-                    return Ok(stage_module(snap, file, langs));
+                    return Ok(stage_module(snap, file));
                 };
                 let mut module = parse_file(snap, file, plugin, &grammar.queries_scm)?;
                 module.cache_key = key;
@@ -719,7 +729,7 @@ impl CstPoolPort for RayonTreeSitterPool {
                             out_modules.push(module);
                         }
                         Some(Err(err)) => return Err(err),
-                        None => out_modules.push(stage_module(snap, &staged[idx], langs)),
+                        None => out_modules.push(stage_module(snap, &staged[idx])),
                     },
                 }
             }
@@ -870,16 +880,20 @@ fn parse_file(
     };
     use std::collections::BTreeMap as Map;
 
-    let langs: &[&dyn LanguagePlugin] = &[plugin];
-    let Ok(source) = String::from_utf8(file.bytes.clone()) else {
-        return Ok(stage_module(snap, file, langs));
+    // Source bytes are read on demand inside the parse worker (one file at
+    // a time, bounded by the staging ceiling) — the staged workspace keeps
+    // only file metadata (WO A1 task 6).
+    let (bytes, _) = read_and_hash(&resolve_repo_path(snap, &file.path))
+        .map_err(|err| WorkspaceIoError::SnapshotFault(format!("CST source stage failed: {err}")))?;
+    let Ok(source) = String::from_utf8(bytes) else {
+        return Ok(stage_module(snap, file));
     };
     let lang = plugin
         .builtin_grammar()
         .ok_or_else(|| WorkspaceIoError::CstFault(format!("grammar `{}` is not linked", plugin.language_id())))?;
     let language = plugin.language_id();
 
-    let mut module = stage_module(snap, file, langs);
+    let mut module = stage_module(snap, file);
     let parse_out: Result<(), WorkspaceIoError> = ENGINES.with(|engines| {
         let mut engines = engines.borrow_mut();
         let engine = engines.entry(language.to_string()).or_insert_with(|| {

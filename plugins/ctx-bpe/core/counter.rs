@@ -1,12 +1,8 @@
 use kernel_ir::idl::module_ir::ParsedModule;
-use kernel_ir::idl::workspace::WorkspaceSnapshot;
 use kernel_ir::idl::telemetry::{Diagnostic, PipelineLayer, Severity};
-use serde_json::Value;
 const RULE_ID: &str = "ctx-bpe/token-budget";
 const EXIT_TOKEN_BUDGET: u8 = 4;
 const EXIT_CONFIG_RELAXATION: u8 = 1;
-const DEFAULT_PER_FILE: u32 = 3000;
-const DEFAULT_WARN_THRESHOLD: f64 = 0.8;
 fn bpe_for(tokenizer: &str) -> Result<tiktoken_rs::CoreBPE, String> {
     match tokenizer {
         "o200k_base" => tiktoken_rs::o200k_base().map_err(|err| err.to_string()),
@@ -19,26 +15,16 @@ pub fn count_bpe_tokens(tokenizer: &str, text: &str) -> u32 {
         Err(_) => 0,
     }
 }
-fn cfg_section<'a>(cfg: &'a Value, key: &str) -> Option<&'a Value> {
-    cfg.get(key)
-        .or_else(|| cfg.get("config").and_then(|nested| nested.get(key)))
-}
-fn as_f32(value: Option<&Value>, default: f64) -> f32 {
-    value.and_then(Value::as_f64).map(|v| v as f32).unwrap_or(default as f32)
-}
-pub fn evaluate_token_budgets(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagnostic> {
-    let snap = super::typed::typed_snapshot(cfg);
-    let token_budget = cfg_section(cfg, "token_budget");
-    let caps = token_budget.and_then(|tb| tb.get("caps"));
-    let per_file = caps
-        .and_then(|c| c.get("per_file"))
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(DEFAULT_PER_FILE);
-    let warn_threshold = as_f32(
-        token_budget.and_then(|tb| tb.get("warn_threshold")),
-        DEFAULT_WARN_THRESHOLD,
-    );
+pub fn evaluate_token_budgets(
+    batch: &[ParsedModule],
+    input: &plugin_abi::idl::hooks::RuleEvalInput<'_>,
+) -> Vec<Diagnostic> {
+    // Typed rule input (WO A2 task 1): token caps, warn threshold, and
+    // language multipliers read straight off `ResolvedGlobalConfig` — no
+    // JSON carrier, no `cfg_section` fallbacks.
+    let snap = input.snapshot;
+    let per_file = snap.config.token_budget.caps.per_file.max(1);
+    let warn_threshold = snap.config.token_budget.warn_threshold.max(0.0);
     let lang_multiplier = |ext: &str| -> f64 {
         let plugin_id = match ext {
             "rs" => "lang-rust",
@@ -47,16 +33,17 @@ pub fn evaluate_token_budgets(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagno
             "py" => "lang-python",
             _ => return 1.0,
         };
-        cfg_section(cfg, "plugins_config")
-            .and_then(|pc| pc.get(plugin_id))
+        snap.config
+            .plugin_configs
+            .get(plugin_id)
             .and_then(|lr| lr.get("token_multiplier"))
-            .and_then(Value::as_f64)
+            .and_then(serde_json::Value::as_f64)
             .filter(|m| *m >= 0.1)
             .unwrap_or(1.0)
     };
     let mut diags = Vec::new();
     for module in batch {
-        if is_waived(snap.as_ref(), module, cfg) {
+        if is_waived(snap, module) {
             continue;
         }
         let multiplier = module
@@ -69,7 +56,7 @@ pub fn evaluate_token_budgets(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagno
         // per-file cap beyond its language multiplier. The override is
         // rejected outright (Exit 1) — a usage verdict against a loosened
         // cap would be meaningless.
-        if let Some(override_per_file) = manifest_per_file_override(snap.as_ref(), module) {
+        if let Some(override_per_file) = manifest_per_file_override(snap, module) {
             let ceiling = ((per_file as f64) * multiplier).floor().max(1.0) as u32;
             if override_per_file > ceiling {
                 diags.push(Diagnostic {
@@ -133,30 +120,47 @@ pub fn evaluate_token_budgets(batch: &[ParsedModule], cfg: &Value) -> Vec<Diagno
 }
 /// `manifest.token_budget.per_file` of the unit owning `module` (longest
 /// `root_dir` match, same unit resolution as `is_waived`), if declared.
-fn manifest_per_file_override(snap: Option<&WorkspaceSnapshot>, module: &ParsedModule) -> Option<u32> {
-    let unit = super::typed::owning_unit(snap?, module)?;
+fn manifest_per_file_override(snap: &kernel_ir::idl::workspace::WorkspaceSnapshot, module: &ParsedModule) -> Option<u32> {
+    let unit = owning_unit(snap, module)?;
     unit.manifest.token_budget.as_ref().and_then(|tb| tb.per_file)
 }
 
-fn is_waived(snap: Option<&WorkspaceSnapshot>, module: &ParsedModule, cfg: &Value) -> bool {
-    let ranks = super::typed::phase_ranks(cfg);
-    let current = snap
-        .and_then(|snap| super::typed::owning_unit(snap, module))
-        .and_then(|unit| ranks.get(&unit.manifest.phase.0).copied())
-        .or_else(|| {
-            cfg.get("current_phase")
-                .or_else(|| cfg.get("phase"))
-                .and_then(Value::as_str)
-                .and_then(|phase| ranks.get(phase).copied())
-        });
+fn is_waived(snap: &kernel_ir::idl::workspace::WorkspaceSnapshot, module: &ParsedModule) -> bool {
+    // Waiver horizon from the snapshot's own lifecycle schema; a module
+    // outside every unit has no phase and never waivers (the legacy
+    // `current_phase`/`phase` root-key fallback soup is gone).
+    let rank_of = |phase: &str| -> Option<u8> {
+        snap.lifecycle_schema
+            .phases
+            .iter()
+            .find(|spec| spec.id.0 == phase)
+            .map(|spec| spec.rank.min(u8::MAX as u32) as u8)
+    };
+    let current = owning_unit(snap, module)
+        .and_then(|unit| rank_of(&unit.manifest.phase.0));
     module.pragmas.iter().any(|pragma| {
         if pragma.rule_id != "ctx-bpe/token-budget" {
             return false;
         }
-        let until = ranks.get(&pragma.until.0).copied();
+        let until = rank_of(&pragma.until.0);
         match (current, until) {
             (Some(cur), Some(until)) => cur < until,
             _ => true,
         }
     })
+}
+
+/// The unit owning `module` (longest `root_dir` prefix match).
+fn owning_unit<'a>(
+    snap: &'a kernel_ir::idl::workspace::WorkspaceSnapshot,
+    module: &ParsedModule,
+) -> Option<&'a kernel_ir::idl::workspace::UnitState> {
+    let path = module.path.to_string_lossy();
+    snap.units
+        .values()
+        .filter(|unit| {
+            let root = unit.root_dir.to_string_lossy();
+            !root.is_empty() && path.starts_with(root.as_ref())
+        })
+        .max_by_key(|unit| unit.root_dir.to_string_lossy().len())
 }

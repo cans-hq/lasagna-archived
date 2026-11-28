@@ -1,6 +1,10 @@
+//! Cache adapters: the in-process `MemoryCacheStore` (unchanged, still the
+//! zero-config default) and the persistent tiered `DiskCacheStore`
+//! (memory + bincode files under `.lasagna/cache/**`).
+
 /// In-memory cache store contract: module + lifecycle-schema caching for a
-/// single process invocation (the disk IR cache is gone until benchmarks
-/// justify one).
+/// single process invocation; `DiskCacheStore` layers persistent bincode
+/// files under `.lasagna/cache/**` on top of the same contract.
 pub trait ModuleCacheStore: Send + Sync {
     fn get_module(
         &self,
@@ -22,4 +26,8 @@ pub trait ModuleCacheStore: Send + Sync {
     ) -> Result<(), kernel_ir::idl::module_ir::CacheError>;
 }
 
+pub mod disk_store;
 pub mod memory_store;
+
+pub use disk_store::DiskCacheStore;
+pub use memory_store::MemoryCacheStore;

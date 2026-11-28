@@ -26,16 +26,11 @@ pub const WORKSPACE_MANIFEST_NAMES: [&str; 6] = [
     "tsconfig.json",
 ];
 
+/// Bounded UTF-8 read over the canonical `file_stage::read_bounded`
+/// (WO A1 task 7): the manifest walk no longer carries its own copy.
 fn read_bounded(path: &Path, limit: u64) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|err| format!("stat {}: {err}", path.display()))?;
-    if meta.len() > limit {
-        return Err(format!(
-            "{} exceeds the {} MiB ceiling",
-            path.display(),
-            limit / (1024 * 1024)
-        ));
-    }
-    std::fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))
+    let bytes = crate::adapters::file_stage::read_bounded(path, limit)?;
+    String::from_utf8(bytes).map_err(|err| format!("{} is not valid UTF-8: {err}", path.display()))
 }
 
 /// One `ignore`-backed bounded walk that collects every workspace manifest

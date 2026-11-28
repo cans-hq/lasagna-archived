@@ -192,6 +192,9 @@ pub struct PromoteOpts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DemoteMode {
     Soft { cascade: bool },
+    /// Destructive code restore to the `phase_anchors.<target>` SHA
+    /// (`forced` skips the clean-tree gate).
+    Restore { forced: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

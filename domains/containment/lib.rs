@@ -5,7 +5,6 @@ pub mod flow;
 
 use std::path::{Path, PathBuf};
 
-use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};
 use plugin_abi::idl::hooks::{PluginErr, ScopeVerifyHook};
 
@@ -15,30 +14,23 @@ use flow::guard_scope::{
     read_dirty_paths, read_head_sha, verify_l0_hard_locks, verify_l6_scope_and_locks_batch,
     ContainmentPorts,
 };
-use core::scope_guard::{SYNC_FENCE_BEGIN, SYNC_FENCE_END};
 
+/// Kernel sync-fence metadata via the worktree port (the port owns the
+/// `lasagna.yaml` read + parse): fence markers come from the scope guard's
+/// canonical constants and the target list from the config — no YAML
+/// parsing and no hardcoded sync-target fallback lives in `lib.rs`. An
+/// unreadable/unparseable config degrades to the fence constants with an
+/// empty target list (L0 then has no configured targets to exempt, which
+/// is exactly the config that was read).
 fn sync_config(root: &Path) -> (String, String, Vec<PathBuf>) {
-    let defaults = (
-        SYNC_FENCE_BEGIN.to_string(),
-        SYNC_FENCE_END.to_string(),
-        vec![PathBuf::from("AGENTS.md")],
-    );
-    // The lasagna.yaml fence read goes through the WorktreePort so no direct
-    // std::fs happens outside adapters (WO-1.2.1).
     let worktree = GixWorktreeAdapter;
-    let Ok(raw_bytes) = worktree.read_worktree_blob(root, Path::new("lasagna.yaml")) else {
-        return defaults;
-    };
-    let Ok(raw) = String::from_utf8(raw_bytes) else {
-        return defaults;
-    };
-    match serde_yml::from_str::<ResolvedGlobalConfig>(&raw) {
-        Ok(cfg) => (
-            cfg.containment.sync.fence_begin,
-            cfg.containment.sync.fence_end,
-            cfg.containment.sync.targets.into_iter().map(|target| target.file).collect(),
+    match worktree.read_sync_fence(root) {
+        Ok(fence) => (fence.fence_begin, fence.fence_end, fence.targets),
+        Err(_) => (
+            core::scope_guard::SYNC_FENCE_BEGIN.to_string(),
+            core::scope_guard::SYNC_FENCE_END.to_string(),
+            Vec::new(),
         ),
-        Err(_) => defaults,
     }
 }
 

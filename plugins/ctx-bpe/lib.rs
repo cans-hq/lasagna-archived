@@ -20,6 +20,6 @@ impl RulePlugin for CtxBpePlugin {
         PipelineLayer::L2
     }
     fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
-        flow::evaluate_l2_tokens(batch, &flow::rule_input_cfg(input))
+        flow::evaluate_l2_tokens(batch, input)
     }
 }

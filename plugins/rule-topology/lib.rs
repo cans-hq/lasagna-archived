@@ -21,7 +21,7 @@ impl RulePlugin for RuleTopologyPlugin {
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L1 }
 
     fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
-        flow::evaluate_path_batch(batch, &flow::rule_input_cfg(input))
+        flow::evaluate_path_batch(batch, input)
     }
 }
 
@@ -31,6 +31,6 @@ impl RulePlugin for RuleTopologyCstPlugin {
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
 
     fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> {
-        flow::evaluate_cst_batch(batch, &flow::rule_input_cfg(input))
+        flow::evaluate_cst_batch(batch, input)
     }
 }

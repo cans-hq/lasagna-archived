@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gix::bstr::{ByteSlice, BStr};
+use gix::bstr::BStr;
 use gix::status::index_worktree::iter::Item as StatusItem;
 use kernel_ir::idl::config::{ResolvedGlobalConfig, UnitRootRule};
 use kernel_ir::idl::lifecycle::PhaseId;
@@ -273,9 +273,13 @@ fn bstr_to_path(path: &BStr) -> PathBuf {
 }
 
 /// Worktree inventory for `collect_unmapped_files` (WO Agent 3 task 1):
-/// the union of the HEAD tree, the git index, and the untracked
-/// non-ignored worktree files, all read in-process through `gix` (the
-/// L0–L2 SLA forbids spawning the `git` CLI). Falls back to an empty
+/// the union of the git index and the untracked non-ignored worktree
+/// files, read in-process through `gix` (the L0–L2 SLA forbids spawning
+/// the `git` CLI). The HEAD-tree pass the old version also ran is
+/// redundant work: in every real repo state the index already carries
+/// every tracked file that exists, and a blob removed from both the index
+/// and the worktree no longer exists as a file — unmapped-file detection
+/// is about what is on disk, so it is skipped. Falls back to an empty
 /// inventory when `root` is not (inside) a git repository — the same
 /// graceful degradation the old `git`-subprocess path had when the CLI
 /// was missing.
@@ -284,31 +288,6 @@ fn git_inventory_files(root: &Path) -> Vec<PathBuf> {
     let Ok(repo) = gix::discover(root) else {
         return Vec::new();
     };
-    // HEAD tree: every file tracked at the current commit.
-    if let Ok(tree) = repo.head_tree() {
-        let mut stack: Vec<(gix::ObjectId, String)> =
-            vec![(tree.id().into(), String::new())];
-        while let Some((tree_id, prefix)) = stack.pop() {
-            let Ok(tree_obj) = repo.find_object(tree_id).map_err(|_| ()).and_then(
-                |object| object.try_into_tree().map_err(|_| ()),
-            ) else {
-                continue;
-            };
-            for entry in tree_obj.iter().flatten() {
-                let name = entry.filename().to_str().unwrap_or_default().to_string();
-                let rel = if prefix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                if entry.mode().is_tree() {
-                    stack.push((entry.oid().to_owned(), rel));
-                } else if !entry.mode().is_commit() {
-                    seen.insert(PathBuf::from(rel));
-                }
-            }
-        }
-    }
     // Index: tracked + staged paths (`git ls-files`).
     if let Ok(index) = repo.index_or_empty() {
         let state: &gix::index::State = &index;
@@ -334,21 +313,6 @@ fn git_inventory_files(root: &Path) -> Vec<PathBuf> {
         }
     }
     seen.into_iter().collect()
-}
-
-fn collect_root_files(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    paths.sort();
-    for path in paths {
-        if path.is_dir() {
-            collect_root_files(&path, out);
-        } else if path.is_file() {
-            if let Ok(bytes) = fs::read(&path) {
-                out.push((path.clone(), bytes));
-            }
-        }
-    }
 }
 
 fn external_contract_state(
@@ -378,27 +342,48 @@ fn external_contract_state(
 fn collect_unmapped_files(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
-    macro_roots: &BTreeSet<String>,
     unit_roots: &BTreeSet<String>,
 ) -> Vec<PathBuf> {
+    // Unit roots may sit at ANY depth (`a/b/c`, not only `root/unit`), so
+    // the membership test is a plain prefix match against the discovered
+    // unit roots — the old two-segment (`first/second`) split silently
+    // flagged every file below a nested unit root as unmapped.
+    let owned_prefixes: Vec<String> = {
+        let mut roots: Vec<String> = unit_roots
+            .iter()
+            .map(|root| {
+                let text = root.replace('\\', "/").trim_matches('/').to_string();
+                format!("{text}/")
+            })
+            .filter(|prefix| prefix != "/")
+            .collect();
+        roots.sort();
+        roots.dedup();
+        roots
+    };
     git_inventory_files(root)
         .into_iter()
         .filter(|rel| {
-            let rel_str = rel.to_string_lossy().into_owned();
-            // Living under a macro root is not enough: the file must sit
-            // under a discovered unit (e.g. `domains/pipeline/**`). Stray
-            // files directly under the macro root (`domains/stray.rs`) or
-            // inside non-unit folders are unmapped.
-            let mut segments = rel_str.split('/');
-            let under_unit_root = segments
-                .next()
-                .is_some_and(|first| macro_roots.contains(first))
-                && segments
-                    .next()
-                    .is_some_and(|second| unit_roots.contains(&format!("{}/{second}", rel_str.split('/').next().unwrap_or_default())));
-            let allowlisted = cfg.topology.root_allowlist.iter().any(|glob| glob_match(glob, &rel_str));
-            let legacy = cfg.topology.legacy_paths.iter().any(|glob| glob_match(glob, &rel_str));
-            let hard_locked = cfg.containment.hard_control_locks.iter().any(|glob| glob_match(glob, &rel_str));
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let rel_str = rel_str.trim_start_matches("./");
+            let under_unit_root = owned_prefixes
+                .iter()
+                .any(|prefix| rel_str.starts_with(prefix.as_str()));
+            let allowlisted = cfg
+                .topology
+                .root_allowlist
+                .iter()
+                .any(|glob| glob_match(glob, rel_str));
+            let legacy = cfg
+                .topology
+                .legacy_paths
+                .iter()
+                .any(|glob| glob_match(glob, rel_str));
+            let hard_locked = cfg
+                .containment
+                .hard_control_locks
+                .iter()
+                .any(|glob| glob_match(glob, rel_str));
             !(under_unit_root || allowlisted || legacy || hard_locked)
         })
         .collect()
@@ -632,8 +617,15 @@ fn assemble_snapshot(
             } else {
                 canonical.join(&owner)
             };
-            let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-            collect_root_files(&contract_dir, &mut files);
+            // Bounded external-root walk via the canonical
+            // `core::stage_plan::collect_root_files` (WO A1 task 7): the
+            // old local recursion carried an unbounded duplicate copy.
+            let mut root_paths: Vec<PathBuf> = Vec::new();
+            crate::core::stage_plan::collect_root_files(&contract_dir, 0, &mut root_paths);
+            let files: Vec<(PathBuf, Vec<u8>)> = root_paths
+                .into_iter()
+                .filter_map(|path| fs::read(&path).ok().map(|bytes| (path, bytes)))
+                .collect();
             if files.is_empty() {
                 continue;
             }
@@ -660,7 +652,6 @@ fn assemble_snapshot(
         }
     }
     let resolver_refs: Vec<&[u8]> = resolver_parts.iter().map(|bytes| bytes.as_slice()).collect();
-    let root_names: BTreeSet<String> = macro_roots.keys().cloned().collect();
     let unit_roots: BTreeSet<String> = units
         .values()
         .map(|unit| unit.root_dir.to_string_lossy().into_owned())
@@ -682,7 +673,7 @@ fn assemble_snapshot(
         contracts,
         locked_presets: locked_presets.clone(),
         locked_plugins: locked_plugins.clone(),
-        unmapped_files: collect_unmapped_files(root, cfg, &root_names, &unit_roots),
+        unmapped_files: collect_unmapped_files(root, cfg, &unit_roots),
     })
 }
 

@@ -5,8 +5,9 @@ use plugin_abi::idl::hooks::{DemotionPlan, TransitionPlan};
 use crate::core::scope_guard::{
     evaluate_hard_locks, evaluate_scope_and_write_rules, evaluate_scope_and_write_rules_units,
     is_live_unit_target, normalize_lexical, path_starts_with_os, repo_map_digest_matches,
-    validate_filename_template, REPO_MAP_PATHS,
+    REPO_MAP_PATHS,
 };
+use crate::core::template_gate::validate_filename_template;
 use crate::ports::git_containment::{ContainmentFault, SignerVerifyPort, WorktreePort};
 #[derive(Debug, Clone)]
 pub enum ContainmentError {
@@ -122,8 +123,11 @@ pub fn exempt_repo_maps(
         .collect()
 }
 /// A dirty sync target is a kernel harness write, not tamper, when its
-/// HEAD↔worktree diff lives strictly inside the sync fence. Any read
-/// failure fails closed to "not fence-only".
+/// HEAD↔worktree diff lives strictly inside the sync fence. A repo with no
+/// `HEAD` commit yet (fresh `lasagna init`, nothing committed) has no HEAD
+/// blob to diff against: a target carrying a valid fence pair is then a
+/// kernel-written fresh file, not `HARD_LOCK_TAMPER`. Any read failure
+/// other than the unborn-HEAD case still fails closed.
 fn target_is_fence_only_update(
     ports: &ContainmentPorts<'_>,
     root: &Path,
@@ -135,13 +139,27 @@ fn target_is_fence_only_update(
     if !dirty.iter().any(|p| normalize_lexical(p) == *target) {
         return false;
     }
-    let Ok(head) = ports.worktree.read_head_blob(root, target) else {
-        return false;
-    };
     let Ok(work) = ports.worktree.read_worktree_blob(root, target) else {
         return false;
     };
-    crate::core::scope_guard::fence_update_only(&head, &work, fence_begin, fence_end)
+    match ports.worktree.read_head_blob(root, target) {
+        Ok(head) => {
+            crate::core::scope_guard::fence_update_only(&head, &work, fence_begin, fence_end)
+        }
+        Err(_) => {
+            // Unborn HEAD: with no commit there is no tamper baseline — a
+            // fence pair proves the kernel wrote this file. Repos WITH a
+            // HEAD commit but no such blob in it still fail closed below.
+            match ports.worktree.head_sha(root) {
+                Err(_) => crate::core::scope_guard::fence_fresh_target(
+                    &work,
+                    fence_begin,
+                    fence_end,
+                ),
+                Ok(_) => false,
+            }
+        }
+    }
 }
 pub fn verify_l0_hard_locks(
     root: &Path,

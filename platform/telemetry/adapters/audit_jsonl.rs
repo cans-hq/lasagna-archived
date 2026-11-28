@@ -89,32 +89,10 @@ impl JsonlTelemetrySink {
             }
         }
         if atomic {
-            let parent = match path.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-                _ => PathBuf::from("."),
-            };
-            const MAX_RETRIES: u32 = 6;
-            let mut attempt: u32 = 0;
-            loop {
-                let staged = (|| -> Result<(), std::io::Error> {
-                    let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
-                    tmp.write_all(rendered.as_bytes())?;
-                    tmp.flush()?;
-                    tmp.as_file().sync_all()?;
-                    tmp.persist(path).map_err(|e| e.error)?;
-                    Ok(())
-                })();
-                match staged {
-                    Ok(()) => break,
-                    Err(e) => {
-                        attempt += 1;
-                        if attempt > MAX_RETRIES || !cfg!(windows) {
-                            return Err(TelemetryError::IoFault(e.to_string()));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(1 << (attempt - 1).min(5)));
-                    }
-                }
-            }
+            // Canonical atomic write (WO A1 task 7): the tempfile persist +
+            // Windows backoff loop lives once in `adapters::atomic_io`.
+            crate::adapters::atomic_io::atomic_write_bytes(path, rendered.as_bytes())
+                .map_err(|err| TelemetryError::IoFault(err.to_string()))?;
         } else {
             std::fs::write(path, rendered.as_bytes())
                 .map_err(|e| TelemetryError::IoFault(e.to_string()))?;

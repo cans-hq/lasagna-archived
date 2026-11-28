@@ -80,10 +80,10 @@ impl RulePlugin for RuleDagPurityPlugin {
     // AST purity rules are capture-dependent: they must execute post-CST (L3)
     // against parsed modules, never on the unparsed light pass (WO-1.1.2).
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
-    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> { flow::evaluate_purity(batch, &flow::rule_input_cfg(input)) }
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> { flow::evaluate_purity(batch, input) }
 }
 
 impl RulePlugin for RuleDagPurityCstPlugin {
     fn target_layer(&self) -> PipelineLayer { PipelineLayer::L3 }
-    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> { flow::evaluate_dag(batch, &flow::rule_input_cfg(input)) }
+    fn evaluate(&self, batch: &[ParsedModule], input: &RuleEvalInput<'_>) -> Vec<Diagnostic> { flow::evaluate_dag(batch, input) }
 }

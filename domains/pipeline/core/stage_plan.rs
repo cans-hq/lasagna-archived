@@ -322,6 +322,26 @@ fn path_in_unit(file: &Path, unit: &UnitState) -> bool {
     (0..=file_comps.len() - root_comps.len())
         .any(|offset| file_comps[offset..].starts_with(&root_comps))
 }
+/// Pinned-contract graph for lifecycle gates: consumer unit -> contract its
+/// manifest `depends_on` pins (the graph the CLI/MCP promote paths build
+/// from snapshot pin metadata — the single canonical construction, replacing
+/// per-composition-root duplicates). Not the import-edge `build_domain_graph`.
+pub fn pinned_contract_graph(snap: &WorkspaceSnapshot) -> DomainGraph {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for unit in snap.units.values() {
+        let consumer = DomainId(unit.manifest.id.0.clone());
+        nodes.push(consumer.clone());
+        for pin in &unit.manifest.depends_on {
+            edges.push(DomainGraphEdge {
+                from: consumer.clone(),
+                to: DomainId(pin.contract_id.0.clone()),
+                via_files: Vec::new(),
+            });
+        }
+    }
+    DomainGraph { nodes, edges }
+}
 pub fn build_domain_graph(snap: &WorkspaceSnapshot, edges: &[ImportEdge]) -> DomainGraph {
     let nodes: BTreeSet<String> = snap
         .units
@@ -544,25 +564,36 @@ pub fn unit_scope_specs(snap: &WorkspaceSnapshot) -> Vec<UnitScopeSpec> {
         })
         .collect()
 }
-pub fn resolve_max_workers(spec: &str) -> usize {
+/// Resolve the L4/L5 worker budget from its configured spelling.
+/// `num_cpus`, `num_cpus/2`, and plain positive integers are legal; any
+/// other value is an explicit config fault (the old silent `1` pinned the
+/// whole L4/L5 stage to a single worker on every typo).
+pub fn resolve_max_workers(spec: &str) -> Result<usize, String> {
     let trimmed = spec.trim();
     let lowered = trimmed.to_ascii_lowercase();
     if lowered == "num_cpus/2" || lowered == "num_cpus / 2" {
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1usize);
-        return (cpus / 2).max(1);
+        return Ok((cpus / 2).max(1));
     }
     if lowered == "num_cpus" {
-        return std::thread::available_parallelism()
+        return Ok(std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1usize)
-            .max(1);
+            .max(1));
     }
     if let Ok(parsed) = trimmed.parse::<usize>() {
-        return parsed.max(1);
+        if parsed == 0 {
+            return Err(format!(
+                "pipeline.l4_l5_max_workers `{trimmed}` is 0; use num_cpus, num_cpus/2, or a positive integer"
+            ));
+        }
+        return Ok(parsed);
     }
-    1
+    Err(format!(
+        "pipeline.l4_l5_max_workers `{trimmed}` is not a worker budget; use num_cpus, num_cpus/2, or a positive integer"
+    ))
 }
 pub fn extract_published_contracts(snap: &WorkspaceSnapshot) -> BTreeSet<ContractId> {
     snap.contracts

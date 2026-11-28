@@ -368,33 +368,46 @@ fn contract_signature_text(contract: &ContractState) -> String {
     lines.join("\n")
 }
 
+/// Target-domain phase resolution (WO A2 task 5): read the target unit's
+/// actual `manifest.phase` from the snapshot data riding the slice — the
+/// contract the target unit OWNS carries that manifest phase (snapshot
+/// assembly stamps `contract.phase` from the owning manifest), so the
+/// owned contract is the authoritative mirror of the unit's real phase.
+/// The old code took `max` over every contract riding the slice, so a
+/// global pack anchored a P0 unit at whatever the highest pinned contract
+/// happened to declare.
 fn resolve_phase(slice: &ContextSlice) -> PhaseId {
     let candidates: Vec<&ContractState> = match &slice.target_domain {
         Some(target) => {
-            let owned: Vec<&ContractState> = slice
+            // The target unit's own manifest phase, mirrored through the
+            // contract it owns — never the max over the slice.
+            if let Some(owned) = slice
                 .contracts
                 .iter()
-                .filter(|contract| contract.owner_domain == *target)
-                .collect();
-            if !owned.is_empty() {
-                owned
-            } else {
-                let referenced = referenced_crates(slice);
-                slice
-                    .contracts
-                    .iter()
-                    .filter(|contract| {
-                        let short = contract
-                            .id
-                            .0
-                            .strip_prefix("contracts.")
-                            .unwrap_or(contract.id.0.as_str());
-                        referenced.contains(&short.replace('-', "_"))
-                    })
-                    .collect()
+                .find(|contract| contract.owner_domain == *target)
+            {
+                return owned.phase.clone();
             }
+            // Units without an owned contract ride the referenced crates'
+            // max phase (their own manifest is not on the slice).
+            let referenced = referenced_crates(slice);
+            slice
+                .contracts
+                .iter()
+                .filter(|contract| {
+                    let short = contract
+                        .id
+                        .0
+                        .strip_prefix("contracts.")
+                        .unwrap_or(contract.id.0.as_str());
+                    referenced.contains(&short.replace('-', "_"))
+                })
+                .collect()
         }
-        None => slice.contracts.iter().collect(),
+        // A global pack has no target unit: the pack's anchor defaults to
+        // the entry phase (the strict, conservative floor) instead of the
+        // highest contract phase on the slice.
+        None => Vec::new(),
     };
     candidates
         .iter()
@@ -673,20 +686,49 @@ pub fn pack_context_slice(
                 // No degradation: the overflow path reports instead.
                 ("auto>full".to_string(), ResolvedTier::Full)
             } else {
-                // Used-tier estimate: focus modules keep their bodies,
-                // contract rows collapse to signatures.
+                // Used-tier estimate mirrors what the tier will actually
+                // pack: focus modules keep their full bodies, referenced
+                // contract rows collapse to shaken signatures when
+                // `strip_unreferenced_symbols` is on (sizes counted from
+                // the shaken text, not raw `bpe_tokens`), and non-focus
+                // non-contract modules are excluded from the used tier
+                // entirely — so the estimate can no longer overshoot into
+                // `auto>sigs` when `auto>used` fits.
                 let used_total: u32 = slice
                     .modules
                     .iter()
                     .filter(|module| in_scope(module, slice) || is_contract_module(module))
                     .map(|module| {
-                        if in_focus(module, slice) || !is_contract_module(module) {
+                        if in_focus(module, slice) {
                             module.bpe_tokens
+                        } else if is_contract_module(module)
+                            && cfg.token_budget.context_packing.strip_unreferenced_symbols
+                        {
+                            sources
+                                .get(&module.path)
+                                .and_then(|text| {
+                                    strip_unreferenced_symbols(module, text, &referenced_names)
+                                })
+                                .map(|text| count_bpe_tokens(tokenizer, &text))
+                                .unwrap_or_else(|| {
+                                    count_bpe_tokens(
+                                        tokenizer,
+                                        &module_signature_text(
+                                            module,
+                                            cfg.token_budget.context_packing.strip_private_impls,
+                                        ),
+                                    )
+                                })
+                        } else if is_contract_module(module) {
+                            count_bpe_tokens(
+                                tokenizer,
+                                &module_signature_text(
+                                    module,
+                                    cfg.token_budget.context_packing.strip_private_impls,
+                                ),
+                            )
                         } else {
-                            count_bpe_tokens(tokenizer, &module_signature_text(
-                                module,
-                                cfg.token_budget.context_packing.strip_private_impls,
-                            ))
+                            0
                         }
                     })
                     .fold(0u32, |acc, tokens| acc.saturating_add(tokens));

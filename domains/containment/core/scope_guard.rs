@@ -40,9 +40,6 @@ fn is_repo_map_path(rel_path: &Path) -> bool {
     REPO_MAP_PATHS.iter().any(|candidate| rel_path == Path::new(candidate))
 }
 
-const ALLOWED_TEMPLATE_VARS: [&str; 6] =
-    ["command", "scope", "trace_id", "phase", "timestamp", "ext"];
-
 #[derive(Debug, Clone, Default)]
 pub struct ScopeEvalResult {
     pub diagnostics: Vec<Diagnostic>,
@@ -398,6 +395,21 @@ fn find_marker(bytes: &[u8], marker: &str) -> Option<usize> {
         .position(|window| window == marker.as_bytes())
 }
 
+/// Fresh-fenced target shape for a repo with no `HEAD` commit yet: there is
+/// no HEAD blob to compare against, so the kernel fence markers themselves
+/// are the evidence of a kernel `init`/scaffold write (`lasagna init` writes
+/// the fenced sync target before the first commit exists). A work-tree file
+/// without a valid fence pair is not a kernel write and stays a tamper.
+pub fn fence_fresh_target(work: &[u8], fence_begin: &str, fence_end: &str) -> bool {
+    match (
+        find_marker(work, fence_begin),
+        find_marker(work, fence_end),
+    ) {
+        (Some(begin), Some(end)) => end >= begin,
+        _ => false,
+    }
+}
+
 pub fn evaluate_hard_locks(dirty: &[PathBuf], locks: &[String]) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for path in dirty {
@@ -651,53 +663,6 @@ pub fn is_live_unit_target(target: &Path, unit_roots: &[PathBuf]) -> bool {
         .iter()
         .any(|root| path_starts_with_os(&target, &normalize_lexical(root)))
 }
-
-
-
-pub fn validate_filename_template(template: &str) -> Result<(), String> {
-    let allowed = ALLOWED_TEMPLATE_VARS.join(", ");
-    let mut inside_variable = false;
-    let mut variable = String::new();
-    for character in template.chars() {
-        match character {
-            '{' => {
-                if inside_variable {
-                    return Err(format!(
-                        "invalid filename_template `{template}`: nested `{{` in `{{{variable}}}`"
-                    ));
-                }
-                inside_variable = true;
-                variable.clear();
-            }
-            '}' => {
-                if !inside_variable {
-                    return Err(format!(
-                        "invalid filename_template `{template}`: unmatched `}}`"
-                    ));
-                }
-                inside_variable = false;
-                if variable.is_empty() {
-                    return Err(format!(
-                        "invalid filename_template `{template}`: empty variable `{{}}`"
-                    ));
-                }
-                if !ALLOWED_TEMPLATE_VARS.contains(&variable.as_str()) {
-                    return Err(format!(
-                        "unknown filename_template variable `{{{variable}}}` (allowed: {allowed})"
-                    ));
-                }
-                variable.clear();
-            }
-            character if inside_variable => variable.push(character),
-            _ => {}
-        }
-    }
-    if inside_variable {
-        return Err(format!("invalid filename_template `{template}`: unterminated `{{`"));
-    }
-    Ok(())
-}
-
 
 
 

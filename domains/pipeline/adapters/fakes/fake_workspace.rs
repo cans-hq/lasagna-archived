@@ -83,8 +83,9 @@ impl CstPoolPort for FakeCstPool {
     fn stage_workspace(
         &self,
         _snap: &WorkspaceSnapshot,
+        _langs: &[&dyn LanguagePlugin],
     ) -> Result<Vec<crate::adapters::file_stage::StagedFile>, WorkspaceIoError> {
-        // The fake never touches the filesystem: no staged bytes exist, so
+        // The fake never touches the filesystem: no staged files exist, so
         // callers fall back to the reader's light module pass.
         Ok(Vec::new())
     }

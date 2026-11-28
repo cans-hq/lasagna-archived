@@ -102,13 +102,32 @@ pub fn run_l0_integrity(
     }
 }
 
+/// Modules of units whose effective PhaseSpec enables `stage`, matching
+/// `run_l3_static`'s per-stage gating (a P1 unit with ci_plan.stages
+/// `[0]` must not be evaluated by the L2 token rule pass).
+fn unit_modules_enabled_for_stage(
+    snap: &WorkspaceSnapshot,
+    modules: &[ParsedModule],
+    stage: u8,
+) -> Vec<ParsedModule> {
+    modules
+        .iter()
+        .filter(|module| match unit_of_path(snap, &module.path) {
+            Some((_, unit)) => unit_stage_enabled(snap, unit, stage),
+            None => true,
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn run_l1_static(
     hooks: &HookBundle<'_>,
     modules: &[ParsedModule],
     snap: &WorkspaceSnapshot,
 ) -> Vec<Diagnostic> {
+    let active = unit_modules_enabled_for_stage(snap, modules, 1);
     let empty_graph = DomainGraph { nodes: Vec::new(), edges: Vec::new() };
-    eval_rules_for_layer(hooks, modules, &empty_graph, snap, &[], PipelineLayer::L1)
+    eval_rules_for_layer(hooks, &active, &empty_graph, snap, &[], PipelineLayer::L1)
 }
 
 pub fn run_l2_static(
@@ -116,8 +135,9 @@ pub fn run_l2_static(
     modules: &[ParsedModule],
     snap: &WorkspaceSnapshot,
 ) -> Vec<Diagnostic> {
+    let active = unit_modules_enabled_for_stage(snap, modules, 2);
     let empty_graph = DomainGraph { nodes: Vec::new(), edges: Vec::new() };
-    eval_rules_for_layer(hooks, modules, &empty_graph, snap, &[], PipelineLayer::L2)
+    eval_rules_for_layer(hooks, &active, &empty_graph, snap, &[], PipelineLayer::L2)
 }
 
 fn unit_modules_enabled_for_l3(snap: &WorkspaceSnapshot, modules: &[ParsedModule]) -> Vec<ParsedModule> {
@@ -236,7 +256,8 @@ pub fn run_l4_compiler(
 ) -> Result<Vec<Diagnostic>, PipelineError> {
     let langs = language_index(hooks);
     let specs = collect_l4_specs(&langs, snap, scoped_units, affected_units);
-    let workers = resolve_max_workers(&snap.config.pipeline.l4_l5_max_workers);
+    let workers = resolve_max_workers(&snap.config.pipeline.l4_l5_max_workers)
+        .map_err(PipelineError::SnapshotFault)?;
     let mut compiler_diags = if specs.is_empty() { Vec::new() } else { ports.runner.run_compilers_batch(&specs, workers)? };
     let published = extract_published_contracts(snap);
     let mut semantic_diags = Vec::new();
@@ -304,7 +325,8 @@ pub fn run_l5_tests(
     let mut specs: Vec<CompilerSpec> = Vec::new();
     let active_owners = push_unit_tests(&langs, snap, scoped_units, affected_units, &mut specs);
     push_contract_tests(&langs, snap, &active_owners, &mut specs);
-    let workers = resolve_max_workers(&snap.config.pipeline.l4_l5_max_workers);
+    let workers = resolve_max_workers(&snap.config.pipeline.l4_l5_max_workers)
+        .map_err(PipelineError::SnapshotFault)?;
     if specs.is_empty() { Ok(Vec::new()) } else { Ok(ports.runner.run_tests_batch(&specs, workers)?) }
 }
 

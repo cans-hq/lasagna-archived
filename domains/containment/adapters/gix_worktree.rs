@@ -1,5 +1,6 @@
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: gix oracle breadth; split lock/restore/quarantine adapters at P4, until: P4, approved_by: p3-boot-slice)
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,117 @@ fn bstr_to_path(path: &BStr) -> PathBuf {
     {
         PathBuf::from(path.to_string_lossy().into_owned())
     }
+}
+/// System `git` binary, resolved through `which` (zero shell).
+fn system_git() -> Result<PathBuf, ContainmentFault> {
+    which::which("git").map_err(|err| {
+        ContainmentFault::GitFault(format!("system git not found on PATH: {err}"))
+    })
+}
+/// Wall-clock ceiling for one system-git mutation.
+const SYSTEM_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Paths per single `git checkout`/`git rm` invocation (argv-length bound).
+const SYSTEM_GIT_BATCH: usize = 64;
+/// Run one system-git mutation under `wait-timeout`, draining stderr on a
+/// helper thread so a chatty `git rm` cannot wedge on a full pipe.
+fn run_system_git(root: &Path, args: &[std::ffi::OsString]) -> Result<(), ContainmentFault> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use wait_timeout::ChildExt;
+    let git = system_git()?;
+    let mut command = Command::new(&git);
+    command
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let label = args
+        .first()
+        .map(|first| first.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut child = command
+        .spawn()
+        .map_err(|err| git_fault(format!("spawn git {label}"), err))?;
+    let stderr_thread = std::thread::spawn({
+        let mut err_pipe = child.stderr.take();
+        move || {
+            let mut buf = Vec::new();
+            if let Some(stream) = err_pipe.as_mut() {
+                let _ = stream.read_to_end(&mut buf);
+            }
+            buf
+        }
+    });
+    let status = match child.wait_timeout(SYSTEM_GIT_TIMEOUT) {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_thread.join();
+            return Err(ContainmentFault::GitFault(format!(
+                "git {label} timed out after {}s",
+                SYSTEM_GIT_TIMEOUT.as_secs()
+            )));
+        }
+        Err(err) => return Err(git_fault(format!("wait git {label}"), err)),
+    };
+    let stderr = stderr_thread.join().unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let mut detail = String::from_utf8_lossy(&stderr).into_owned();
+    if detail.len() > 400 {
+        detail.truncate(400);
+    }
+    Err(ContainmentFault::GitFault(format!(
+        "git {label} exited with {:?}: {detail}",
+        status.code()
+    )))
+}
+/// Repo-relative slash form of a unit root prefix (`domains/foo/`).
+fn unit_prefix(unit_root: &Path) -> String {
+    let text = unit_root.to_string_lossy().replace('\\', "/");
+    let text = text.trim_start_matches("./").trim_matches('/');
+    format!("{text}/")
+}
+/// Recursively walk a git tree (bounded), collecting repo-relative blob
+/// paths that live under `prefix` and are not in `keep`.
+fn tree_paths_under(
+    repo: &gix::Repository,
+    tree_id: gix::ObjectId,
+    prefix: &str,
+    keep: &BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), ContainmentFault> {
+    if out.len() >= MAX_SWEEP_FILES {
+        return Err(ContainmentFault::GitFault(format!(
+            "anchor tree walk exceeded the {MAX_SWEEP_FILES}-file cap under `{prefix}`"
+        )));
+    }
+    let tree_obj = repo
+        .find_object(tree_id)
+        .map_err(|err| git_fault("tree read", err))?
+        .try_into_tree()
+        .map_err(|err| git_fault("tree decode", err))?;
+    for entry in tree_obj.iter() {
+        let entry = entry.map_err(|err| git_fault("tree entry", err))?;
+        let name = entry.filename().to_str().unwrap_or_default().to_string();
+        let rel = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}{name}")
+        };
+        if entry.mode().is_tree() {
+            tree_paths_under(repo, entry.oid().to_owned(), &format!("{rel}/"), keep, out)?;
+        } else if !entry.mode().is_commit() {
+            let path = PathBuf::from(&rel);
+            if !keep.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
 }
 fn resolve_writable(path: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -221,6 +333,64 @@ fn anchor_tree<'a>(repo: &'a gix::Repository, anchor_sha: &str) -> Result<gix::T
         .tree()
         .map_err(|err| git_fault(format!("anchor tree `{anchor_sha}`"), err))
 }
+/// Change shape of one `from..to` tree diff entry, flattened for the
+/// restore flow (zombie detection + pre-restore diff hash).
+struct UnitTreeChange {
+    kind: TreeChangeKind,
+    path: String,
+    old_oid: gix::ObjectId,
+    new_oid: gix::ObjectId,
+}
+enum TreeChangeKind {
+    Added,
+    Modified,
+    Removed,
+}
+/// Every `from_ref..to_ref` tree change under `prefix`, sorted by path.
+/// Read-only in-process `gix` walk (the restore mutations themselves run
+/// through system git).
+fn unit_tree_changes(
+    repo: &gix::Repository,
+    from_ref: &str,
+    to_ref: &str,
+    prefix: &str,
+) -> Result<Vec<UnitTreeChange>, ContainmentFault> {
+    let base = anchor_tree(repo, from_ref)?;
+    let head = anchor_tree(repo, to_ref)?;
+    let changes = repo
+        .diff_tree_to_tree(Some(&base), Some(&head), None)
+        .map_err(|err| git_fault("unit tree diff", err))?;
+    let mut out: Vec<UnitTreeChange> = Vec::new();
+    for change in &changes {
+        let (location, old_oid, new_oid, kind) = match change {
+            ChangeDetached::Addition { location, id, .. } => {
+                (location.to_string(), None, Some(*id), TreeChangeKind::Added)
+            }
+            ChangeDetached::Deletion { location, id, .. } => {
+                (location.to_string(), Some(*id), None, TreeChangeKind::Removed)
+            }
+            ChangeDetached::Modification { location, previous_id, id, .. } => (
+                location.to_string(),
+                Some(*previous_id),
+                Some(*id),
+                TreeChangeKind::Modified,
+            ),
+            ChangeDetached::Rewrite { .. } => continue,
+        };
+        if prefix != "/" && !location.starts_with(prefix) {
+            continue;
+        }
+        let null_oid = gix::ObjectId::null(gix::hash::Kind::Sha1);
+        out.push(UnitTreeChange {
+            kind,
+            path: location,
+            old_oid: old_oid.unwrap_or(null_oid),
+            new_oid: new_oid.unwrap_or(null_oid),
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
 fn quarantine_candidate(
     root: &Path,
     rel: &Path,
@@ -238,6 +408,12 @@ fn quarantine_candidate(
     };
     if metadata.is_dir() {
         quarantine_tree(&src, rel, quarantine_root, legacy_paths, auto_purge_patterns, hard_control_locks, entries, 0)?;
+        // Prune the emptied candidate dir itself (never the repo root):
+        // `fs::remove_dir` refuses non-empty dirs, so this can never drop
+        // anything that was not moved to `.lasagna/quarantine/<id>/`.
+        if src != root {
+            let _ = fs::remove_dir(&src);
+        }
     } else {
         quarantine_file(&src, rel, quarantine_root, legacy_paths, auto_purge_patterns, hard_control_locks, entries)?;
     }
@@ -312,6 +488,11 @@ fn quarantine_tree(
             quarantine_file(&child, &child_rel, quarantine_root, legacy_paths, auto_purge_patterns, hard_control_locks, entries)?;
         }
     }
+    // Prune this dir once every child moved to quarantine: an emptied
+    // directory left behind would keep the unit's layer layout alive on
+    // disk with zero files. `fs::remove_dir` only succeeds when empty, so
+    // a concurrent write is never destroyed.
+    let _ = fs::remove_dir(src_dir);
     Ok(())
 }
 impl WorktreePort for GixWorktreeAdapter {
@@ -326,11 +507,13 @@ impl WorktreePort for GixWorktreeAdapter {
         let mut held = HELD_TRANSITION_LOCK
             .lock()
             .map_err(|_| ContainmentFault::LockBusy)?;
-        if let Some((held_path, file)) = held.as_ref() {
-            if held_path == &target {
-                let _ = file;
-                return Ok(());
-            }
+        // In-process re-entrancy guard (HELD_TRANSITION_LOCK hazard): a
+        // second thread (e.g. `lasagna-mcp`) asking for the same or any
+        // other transition lock while one is held must get `LockBusy`, not
+        // `Ok(())` — the previous `held_path == target` early-return let
+        // concurrent callers both believe they own the transition.
+        if held.is_some() {
+            return Err(ContainmentFault::LockBusy);
         }
         // OS-kernel lock on every platform (`std::fs::File::try_lock` is
         // `flock(LOCK_EX|LOCK_NB)` on Unix and `LockFileEx` on Windows): the
@@ -600,6 +783,129 @@ impl WorktreePort for GixWorktreeAdapter {
     }
 
 
+    fn anchor_unit_paths(
+        &self,
+        root: &Path,
+        anchor_sha: &str,
+        unit_root: &Path,
+        keep: &[PathBuf],
+    ) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let repo = open_repo(root)?;
+        let tree = anchor_tree(&repo, anchor_sha)?;
+        let keep_set: BTreeSet<PathBuf> = keep
+            .iter()
+            .map(|path| {
+                PathBuf::from(path.to_string_lossy().replace('\\', "/"))
+            })
+            .collect();
+        let mut out = Vec::new();
+        tree_paths_under(&repo, tree.id().into(), &unit_prefix(unit_root), &keep_set, &mut out)?;
+        out.sort();
+        Ok(out)
+    }
+
+    fn checkout_paths_at(
+        &self,
+        root: &Path,
+        sha: &str,
+        paths: &[PathBuf],
+    ) -> Result<(), ContainmentFault> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let _ = system_git()?;
+        for batch in paths.chunks(SYSTEM_GIT_BATCH.max(1)) {
+            let mut args: Vec<std::ffi::OsString> = vec![
+                "checkout".into(),
+                sha.into(),
+                "--".into(),
+            ];
+            args.extend(batch.iter().map(|path| path.as_os_str().to_os_string()));
+            run_system_git(root, &args)?;
+        }
+        Ok(())
+    }
+
+    fn diff_added_paths(
+        &self,
+        root: &Path,
+        from_sha: &str,
+        to_ref: &str,
+        unit_root: &Path,
+    ) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let repo = open_repo(root)?;
+        let prefix = unit_prefix(unit_root);
+        let changes = unit_tree_changes(&repo, from_sha, to_ref, &prefix)?;
+        let mut added: Vec<PathBuf> = changes
+            .into_iter()
+            .filter_map(|change| match change.kind {
+                TreeChangeKind::Added => Some(PathBuf::from(change.path)),
+                _ => None,
+            })
+            .collect();
+        added.sort();
+        Ok(added)
+    }
+
+    fn remove_from_disk_and_index(
+        &self,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> Result<(), ContainmentFault> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let _ = system_git()?;
+        for batch in paths.chunks(SYSTEM_GIT_BATCH.max(1)) {
+            let mut args: Vec<std::ffi::OsString> = vec!["rm".into(), "-f".into(), "--".into()];
+            args.extend(batch.iter().map(|path| path.as_os_str().to_os_string()));
+            run_system_git(root, &args)?;
+        }
+        // Prune directories the deletions emptied: walk every removed
+        // path's ancestors (stopping at the repo root), removing bottom-up
+        // while `fs::remove_dir` (empty-only) keeps winning.
+        let mut dirs: Vec<&Path> = paths
+            .iter()
+            .filter_map(|path| path.parent())
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .collect();
+        dirs.sort_unstable();
+        dirs.dedup();
+        for dir in dirs {
+            let mut current = dir.to_path_buf();
+            while !current.as_os_str().is_empty() {
+                if fs::remove_dir(&current).is_err() {
+                    break;
+                }
+                let Some(parent) = current.parent() else { break };
+                if parent.as_os_str().is_empty() {
+                    break;
+                }
+                current = parent.to_path_buf();
+            }
+        }
+        Ok(())
+    }
+
+    fn tree_diff_hash(
+        &self,
+        root: &Path,
+        from_sha: &str,
+        to_ref: &str,
+        unit_root: &Path,
+    ) -> Result<[u8; 32], ContainmentFault> {
+        let repo = open_repo(root)?;
+        let prefix = unit_prefix(unit_root);
+        let changes = unit_tree_changes(&repo, from_sha, to_ref, &prefix)?;
+        let mut hasher = blake3::Hasher::new();
+        for change in &changes {
+            hasher.update(change.path.as_bytes());
+            hasher.update(change.old_oid.as_bytes());
+            hasher.update(change.new_oid.as_bytes());
+        }
+        Ok(*hasher.finalize().as_bytes())
+    }
+
     fn sync_harnesses_batch(
         &self,
         updates: &[(PathBuf, String)],
@@ -721,19 +1027,131 @@ fn serialize_manifest(manifest: &DomainManifest) -> Result<Vec<u8>, ContainmentF
         .map(|body| body.into_bytes())
         .map_err(|err| ContainmentFault::GitFault(format!("manifest serialize: {err}")))
 }
-/// Minimal detached-signature adapter: signature approval is an explicit
-/// `--sig <path>` file produced by a human signer — its presence (and
-/// non-emptiness) is the check. No signing subprocess theater (`ssh-add` /
-/// `ssh-keygen`) runs here: an unattended agent must never be able to
-/// self-approve a signed transition.
+/// Detached-signature adapter backed by real `ssh-keygen -Y verify`
+/// execution (fail closed). Verification runs against the
+/// `.lasagna/allowed_signers` principal list with the `lasagna` signature
+/// namespace; the binary is resolved via `which` (zero shell) and bounded by
+/// `wait-timeout`. Any failure — `ssh-keygen` missing, an absent or empty
+/// allowed-signers file, a missing/empty signature, a timeout, or a non-zero
+/// exit — rejects the signature (`SignatureInvalid` / `SignatureRequired`);
+/// an unattended agent must never be able to self-approve a signed
+/// transition.
 #[derive(Debug, Default)]
 pub struct DetachedSignerAdapter;
+/// Signature namespace for kernel transitions: signatures must be produced
+/// with `ssh-keygen -Y sign -n lasagna` to verify here.
+const SIGN_NAMESPACE: &str = "lasagna";
+/// Ceiling for one `ssh-keygen -Y verify` invocation.
+const SIGN_VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Principal cap: a pathological allowed-signers file must not turn
+/// verification into an unbounded spawn loop.
+const MAX_SIGNER_PRINCIPALS: usize = 16;
+fn signer_principals(allowed_signers: &Path) -> Result<Vec<String>, ContainmentFault> {
+    let body = fs::read(allowed_signers).map_err(|err| {
+        ContainmentFault::SignatureInvalid(format!(
+            "allowed_signers {} unreadable: {err}",
+            allowed_signers.display()
+        ))
+    })?;
+    let mut out: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(&body).lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(principal) = line.split_whitespace().next() else {
+            continue;
+        };
+        if !out.iter().any(|known| known == principal) {
+            out.push(principal.to_string());
+        }
+        if out.len() >= MAX_SIGNER_PRINCIPALS {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return Err(ContainmentFault::SignatureInvalid(format!(
+            "allowed_signers {} declares no principals",
+            allowed_signers.display()
+        )));
+    }
+    Ok(out)
+}
+impl DetachedSignerAdapter {
+    /// Run `ssh-keygen -Y verify -f <allowed_signers> -I <principal> -n
+    /// lasagna -s <sig>` with `payload` on stdin, bounded by
+    /// `wait-timeout`. Zero shell: the binary comes from `which` and is
+    /// executed directly. Returns the verified principal.
+    fn verify_one_principal(
+        ssh_keygen: &Path,
+        allowed_signers: &Path,
+        principal: &str,
+        sig: &Path,
+        payload: &[u8],
+    ) -> Result<String, ContainmentFault> {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        use wait_timeout::ChildExt;
+        let mut child = Command::new(ssh_keygen)
+            .arg("-Y")
+            .arg("verify")
+            .arg("-f")
+            .arg(allowed_signers)
+            .arg("-I")
+            .arg(principal)
+            .arg("-n")
+            .arg(SIGN_NAMESPACE)
+            .arg("-s")
+            .arg(sig)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| {
+                ContainmentFault::SignatureInvalid(format!(
+                    "ssh-keygen spawn failed: {err}"
+                ))
+            })?;
+        // The payload write may hit EPIPE when ssh-keygen exits early on a
+        // bad signature; that still fails closed through the exit status.
+        let payload_written = child
+            .stdin
+            .take()
+            .map(|mut stdin| stdin.write_all(payload).is_ok())
+            .unwrap_or(false);
+        let status = match child.wait_timeout(SIGN_VERIFY_TIMEOUT) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ContainmentFault::SignatureInvalid(format!(
+                    "ssh-keygen -Y verify timed out after {}s",
+                    SIGN_VERIFY_TIMEOUT.as_secs()
+                )));
+            }
+            Err(err) => {
+                return Err(ContainmentFault::SignatureInvalid(format!(
+                    "ssh-keygen wait fault: {err}"
+                )))
+            }
+        };
+        let _ = child.wait();
+        if !status.success() || !payload_written {
+            return Err(ContainmentFault::SignatureInvalid(format!(
+                "signature {} rejected for principal `{principal}` (exit {:?})",
+                sig.display(),
+                status.code()
+            )));
+        }
+        Ok(principal.to_string())
+    }
+}
 impl SignerVerifyPort for DetachedSignerAdapter {
     fn verify_signature(
         &self,
-        _allowed_signers: &Path,
+        allowed_signers: &Path,
         sig_path: Option<&Path>,
-        _payload: &[u8],
+        payload: &[u8],
     ) -> Result<String, ContainmentFault> {
         let Some(sig_path) = sig_path else {
             return Err(ContainmentFault::SignatureRequired(
@@ -742,17 +1160,46 @@ impl SignerVerifyPort for DetachedSignerAdapter {
             ));
         };
         let sig = resolve_writable(sig_path);
-        let readable = fs::metadata(&sig)
-            .map(|meta| meta.is_file())
-            .unwrap_or(false)
-            && fs::read(&sig).map(|bytes| !bytes.is_empty()).unwrap_or(false);
-        if !readable {
+        let allowed = resolve_writable(allowed_signers);
+        let sig_bytes = fs::read(&sig).map_err(|err| {
+            ContainmentFault::SignatureInvalid(format!(
+                "detached signature {} unreadable: {err}",
+                sig.display()
+            ))
+        })?;
+        if sig_bytes.is_empty() {
             return Err(ContainmentFault::SignatureInvalid(format!(
-                "detached signature {} is missing or empty",
+                "detached signature {} is empty",
                 sig.display()
             )));
         }
-        Ok("detached-signature".to_string())
+        let principals = signer_principals(&allowed)?;
+        let ssh_keygen = which::which("ssh-keygen").map_err(|err| {
+            ContainmentFault::SignatureInvalid(format!(
+                "ssh-keygen not found on PATH: {err}"
+            ))
+        })?;
+        let mut last: Option<ContainmentFault> = None;
+        for principal in &principals {
+            match Self::verify_one_principal(
+                &ssh_keygen,
+                &allowed,
+                principal,
+                &sig,
+                payload,
+            ) {
+                Ok(verified) => return Ok(verified),
+                Err(ContainmentFault::SignatureInvalid(reason)) => {
+                    last = Some(ContainmentFault::SignatureInvalid(reason))
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        Err(last.unwrap_or_else(|| {
+            ContainmentFault::SignatureInvalid(
+                "signature rejected by every allowed signer principal".to_string(),
+            )
+        }))
     }
     fn write_manifest_atomic(
         &self,
@@ -768,7 +1215,42 @@ impl SignerVerifyPort for DetachedSignerAdapter {
         &self,
         updates: &[(PathBuf, DomainManifest)],
     ) -> Result<(), ContainmentFault> {
+        // Staging home for the batch: `.lasagna/tmp/`, never the unit
+        // dirs — a tempfile lingering inside a unit pollutes the layer
+        // layout (and the snapshot) if a crash lands between create and
+        // persist.
+        let stage_root = resolve_writable(Path::new(".lasagna/tmp"));
+        fs::create_dir_all(&stage_root)
+            .map_err(|err| io_fault("manifest stage mkdir", &stage_root, &err))?;
         let mut staged: Vec<(tempfile::NamedTempFile, PathBuf)> = Vec::new();
+        // Rollback of an interrupted batch swap: restore the original
+        // bytes (or delete net-new files) of every already-persisted
+        // target, in order, and REPORT a failed rollback write instead of
+        // silently dropping it (the old path was `drop(fs::write(...))`).
+        fn rollback_manifests(
+            originals: &[(PathBuf, Option<Vec<u8>>)],
+            failed_index: usize,
+            fault: ContainmentFault,
+        ) -> ContainmentFault {
+            let mut reported = fault;
+            for (done_target, original) in originals.iter().take(failed_index) {
+                let restore = match original {
+                    Some(bytes) => fs::write(done_target, bytes),
+                    None => match fs::remove_file(done_target) {
+                        Ok(()) => Ok(()),
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(err) => Err(err),
+                    },
+                };
+                if let Err(err) = restore {
+                    reported = ContainmentFault::GitFault(format!(
+                        "manifest rollback of {} failed: {err} (original fault: {reported:?})",
+                        done_target.display()
+                    ));
+                }
+            }
+            reported
+        }
         (|| -> Result<(), ContainmentFault> {
             for (path, manifest) in updates {
                 let target = resolve_writable(path);
@@ -779,7 +1261,7 @@ impl SignerVerifyPort for DetachedSignerAdapter {
                 };
                 fs::create_dir_all(&parent)
                     .map_err(|err| io_fault("manifest mkdir", &parent, &err))?;
-                let mut tmp = tempfile::NamedTempFile::new_in(&parent)
+                let mut tmp = tempfile::NamedTempFile::new_in(&stage_root)
                     .map_err(|err| io_fault("manifest stage", &target, &err))?;
                 tmp.write_all(&body)
                     .and_then(|()| tmp.flush())
@@ -793,12 +1275,11 @@ impl SignerVerifyPort for DetachedSignerAdapter {
                 .collect();
             for (idx, (tmp, target)) in staged.into_iter().enumerate() {
                 if let Err(err) = tmp.persist(&target) {
-                    for (done_target, original) in originals.iter().take(idx) {
-                        if let Some(bytes) = original {
-                            drop(fs::write(done_target, bytes));
-                        }
-                    }
-                    return Err(io_fault("manifest swap", &target, &err.error));
+                    return Err(rollback_manifests(
+                        &originals,
+                        idx,
+                        io_fault("manifest swap", &target, &err.error),
+                    ));
                 }
             }
             Ok(())

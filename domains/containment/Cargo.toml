@@ -15,5 +15,7 @@ gix.workspace = true
 serde_json.workspace = true
 serde_yml.workspace = true
 tempfile.workspace = true
+which.workspace = true
+wait-timeout.workspace = true
 
 [target.'cfg(unix)'.dependencies]

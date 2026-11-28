@@ -80,8 +80,17 @@ pub(crate) fn normalized_ast_hash(module: &kernel_ir::idl::module_ir::ParsedModu
 /// Full rule id of the PhaseSpec rule with the given leaf name, if the
 /// spec activates it. Freeze/debt/badge behavior is driven by the spec:
 /// the diagnostic carries the rule id exactly as the spec declares it, so
-/// a preset that renames `rule-topology/freeze-baseline` (or the debt
-/// rule) flows through instead of a hardcoded literal.
+/// a preset that renames the gate rule flows through instead of a
+/// scattered literal.
+///
+/// The two leaf selectors below are the ARCH §3.1 baseline gates
+/// (`rule-topology/freeze-baseline`, `rule-topology/zero-baselined-debt`) —
+/// PhaseSpec `ConfiguredRule` metadata carries no freeze/debt marker
+/// field, so the canonical gate ids (one named constant each) are the
+/// classification source; everything else classifies structurally by
+/// `Diagnostic.pipeline_layer` / `exit_code` / message code.
+const BASELINE_FREEZE_RULE_LEAF: &str = "freeze-baseline";
+const BASELINE_DEBT_RULE_LEAF: &str = "zero-baselined-debt";
 fn spec_rule_id<'a>(spec: &'a PhaseSpec, leaf: &str) -> Option<&'a str> {
     spec.rules
         .iter()
@@ -96,7 +105,7 @@ pub fn build_baseline_debt_diagnostics(
     let mut diags = Vec::new();
     for (uid, unit) in &snap.units {
         let Some(debt_rule_id) = effective_phase_spec(snap, &unit.manifest.phase)
-            .and_then(|spec| spec_rule_id(&spec, "zero-baselined-debt").map(str::to_string))
+            .and_then(|spec| spec_rule_id(&spec, BASELINE_DEBT_RULE_LEAF).map(str::to_string))
         else {
             continue;
         };
@@ -197,7 +206,7 @@ pub fn apply_baseline_ratchet(
         .filter_map(|entry| {
             let (owner, unit) = unit_of_path(snap, &entry.file)?;
             let frozen_rule = effective_phase_spec(snap, &unit.manifest.phase)
-                .and_then(|spec| spec_rule_id(&spec, "freeze-baseline").map(str::to_string));
+                .and_then(|spec| spec_rule_id(&spec, BASELINE_FREEZE_RULE_LEAF).map(str::to_string));
             if frozen_rule_id.is_none() {
                 frozen_rule_id = frozen_rule.clone();
             }
@@ -420,9 +429,13 @@ pub fn build_check_report(
         baseline_debt_count,
         is_baseline_frozen,
         dirty_files_count,
-        hard_lock_violations: count_rule_family(diags, &["HARD_LOCK", "LOCK_TAMPER", "LOCKFILE"]),
-        zero_loc_violations: count_rule_family(diags, &["ZERO_LOC"]),
-        scope_violations: count_scope_violations(diags),
+        // Hard-lock violations classify structurally: the L0 integrity
+        // layer is exactly the hard-control-lock surface (containment
+        // HARD_LOCK_TAMPER, pipeline lockfile integrity, frozen-lockfile
+        // parity) — never a plugin rule-id string match.
+        hard_lock_violations: count_layer(diags, PipelineLayer::L0),
+        zero_loc_violations: count_code_family(diags, &["ZERO_LOC"]),
+        scope_violations: count_layer(diags, PipelineLayer::L6),
     };
     let pagination = PaginationState::PageLimit {
         page: diagnostics_page.page,
@@ -638,13 +651,14 @@ fn unit_phase_status(
                 .collect()
         })
         .unwrap_or_default();
-    // Stub-rule hits counted by normalized rule leaf family (rule metadata,
-    // not a raw substring of the rule id).
+    // Stub-rule hits classified by kernel message code family (the stable
+    // diagnostic taxonomy every rule plugin stamps into its message
+    // prefix), not by plugin rule-id leaves.
     let stubs_illegal = diags
         .iter()
         .filter(|diag| {
             diag.severity == Severity::Error
-                && leaf_in_family(&normalized_rule_leaf(&diag.rule_id), &["STUB", "ZERO_STUBS"])
+                && code_family_hit(diag, &["STUB", "ZERO_STUBS", "MAX_STUBS", "IMPL_FORBIDDEN"])
                 && (diag.unit.as_deref() == Some(uid.0.as_str())
                     || layer_of_file_in_unit(unit, &diag.file).is_some())
         })
@@ -691,7 +705,7 @@ fn check_unit_detail(
     // freeze-baseline rule — never a phase-rank threshold: a preset may
     // freeze at any rank, and a high-rank phase without the rule stays open.
     let lock_badge = if effective_phase_spec(snap, &unit.manifest.phase)
-        .is_some_and(|spec| spec_rule_id(&spec, "freeze-baseline").is_some())
+        .is_some_and(|spec| spec_rule_id(&spec, BASELINE_FREEZE_RULE_LEAF).is_some())
     {
         "baseline-frozen"
     } else {
@@ -791,45 +805,33 @@ fn build_clusters(diags: &[Diagnostic]) -> Vec<DiagnosticCluster> {
         })
         .collect()
 }
-/// Leaf of a rule id (`rule-topology/freeze-baseline` -> `freeze-baseline`),
-/// normalized so kebab-case plugin ids and SCREAMING kernel codes compare
-/// on the same footing.
-fn normalized_rule_leaf(rule_id: &str) -> String {
-    rule_id
-        .rsplit('/')
-        .next()
-        .unwrap_or(rule_id)
-        .to_uppercase()
-        .replace('-', "_")
+/// Kernel message code of a diagnostic: rule plugins stamp the stable code
+/// taxonomy into the message prefix (`"CODE (detail)"`), which is the
+/// classification axis for hygiene counters — independent of how any
+/// preset spells a rule id.
+fn message_code(diag: &Diagnostic) -> &str {
+    diag.message
+        .split_once(" (")
+        .map(|(code, _)| code)
+        .unwrap_or(diag.message.as_str())
 }
-
-fn leaf_in_family(leaf: &str, needles: &[&str]) -> bool {
-    needles
+/// Does the diagnostic's kernel message code start with one of the
+/// families (`ZERO_LOC` covers `ZERO_LOC_FILE_FORBIDDEN` etc.)?
+fn code_family_hit(diag: &Diagnostic, families: &[&str]) -> bool {
+    let code = message_code(diag);
+    families
         .iter()
-        .any(|needle| leaf == *needle || leaf.starts_with(&format!("{needle}_")))
+        .any(|family| code == *family || code.starts_with(&format!("{family}_")))
 }
-
-fn count_rule_family(diags: &[Diagnostic], needles: &[&str]) -> u32 {
+fn count_layer(diags: &[Diagnostic], layer: PipelineLayer) -> u32 {
     diags
         .iter()
-        .filter(|diag| leaf_in_family(&normalized_rule_leaf(&diag.rule_id), needles))
+        .filter(|diag| diag.pipeline_layer == layer)
         .count() as u32
 }
-fn count_scope_violations(diags: &[Diagnostic]) -> u32 {
-    // Scope is a layer/family property, not a substring: L6 diagnostics, or
-    // a rule whose leaf belongs to the scope/containment families, or one of
-    // the kernel scope codes that carry no SCOPE_ prefix.
-    const SCOPE_KERNEL_CODES: [&str; 2] =
-        ["OUT_OF_SCOPE_WRITE_FORBIDDEN", "GLOBAL_SCOPE_DEFAULT"];
+fn count_code_family(diags: &[Diagnostic], families: &[&str]) -> u32 {
     diags
         .iter()
-        .filter(|diag| {
-            diag.pipeline_layer == PipelineLayer::L6
-                || leaf_in_family(
-                    &normalized_rule_leaf(&diag.rule_id),
-                    &["SCOPE", "CONTAINMENT"],
-                )
-                || SCOPE_KERNEL_CODES.contains(&normalized_rule_leaf(&diag.rule_id).as_str())
-        })
+        .filter(|diag| code_family_hit(diag, families))
         .count() as u32
 }

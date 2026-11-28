@@ -6,11 +6,16 @@ use std::path::Path;
 
 use kernel_ir::idl::module_ir::ParsedModule;
 use kernel_ir::idl::telemetry::Diagnostic;
-use serde_json::Value;
-
 use crate::core::spatial_units::UnitCtx;
-use crate::core::whitelist::{codegen_paths, diagnostic, diagnostic_exit, normalize_rel, str_list, u32_of, EXIT_TOPOLOGY};
+use crate::core::whitelist::{diagnostic, diagnostic_exit, normalize_rel, EXIT_TOPOLOGY};
 
+/// BPE-to-LOC conversion: `ParsedModule::bpe_tokens` is estimated as
+/// `bytes / 4` (`file_stage::estimate_bpe_tokens` — the workspace-wide
+/// staging estimate), and an average source line across the kernel's
+/// languages runs ~36 bytes, so ~36/4 = 9 BPE tokens model one LOC.
+/// `max_loc_per_unit` (global default 8000) is therefore enforced on the
+/// SAME axis every other LOC budget uses (`flat_max_loc`, `dir_required_loc`):
+/// `est_loc = bpe_tokens / 9`.
 const TOKENS_PER_LOC: u64 = 9;
 
 pub(crate) struct SpatialLimits {
@@ -24,39 +29,32 @@ pub(crate) struct SpatialLimits {
     pub(crate) max_loc_per_unit: Option<u32>,
     pub(crate) banned_filenames: Vec<String>,
     pub(crate) root_allowlist: Vec<String>,
-    pub(crate) codegen: Option<Vec<String>>,
     pub(crate) barrel_policy: String,
 }
 
-pub(crate) fn spatial_limits(topo: Option<&Value>) -> SpatialLimits {
-    let file_limits = topo.and_then(|t| t.get("file_limits"));
-    let dir_layer = file_limits.and_then(|f| f.get("dir_layer"));
+/// Typed topology read (WO A2 task 1): every limit comes straight off
+/// `TopologyConfig` — no `cfg.get("file_limits")` Value walking, and the
+/// dead `exemptions.codegen` key (rejected by the strict config schema)
+/// is gone.
+pub(crate) fn spatial_limits(topo: &kernel_ir::idl::config::TopologyConfig) -> SpatialLimits {
     SpatialLimits {
-        dir_min: dir_layer.and_then(|d| u32_of(d.get("min"))),
-        dir_max: dir_layer.and_then(|d| u32_of(d.get("max"))),
-        min_exempt: dir_layer
-            .and_then(|d| d.get("min_exempt_layers"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
-        contract_max: file_limits.and_then(|f| u32_of(f.get("contract_max"))),
-        tests_max: file_limits.and_then(|f| u32_of(f.get("tests_max"))),
-        flat_max_loc: topo.and_then(|t| u32_of(t.get("flat_max_loc"))),
-        dir_required_loc: topo.and_then(|t| u32_of(t.get("dir_required_loc"))),
-        max_loc_per_unit: topo.and_then(|t| u32_of(t.get("max_loc_per_unit"))),
-        banned_filenames: topo
-            .and_then(|t| t.get("banned_filenames"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
-        root_allowlist: topo
-            .and_then(|t| t.get("root_allowlist"))
-            .map(|v| str_list(Some(v)))
-            .unwrap_or_default(),
-        codegen: codegen_paths(topo),
-        barrel_policy: topo
-            .and_then(|t| t.get("barrel_policy"))
-            .and_then(Value::as_str)
-            .unwrap_or("domain_root_only")
-            .to_string(),
+        dir_min: Some(u32::from(topo.file_limits.dir_layer.min)),
+        dir_max: Some(u32::from(topo.file_limits.dir_layer.max)),
+        min_exempt: topo
+            .file_limits
+            .dir_layer
+            .min_exempt_layers
+            .iter()
+            .map(|l| crate::core::spatial_units::layer_name(*l).to_string())
+            .collect(),
+        contract_max: Some(u32::from(topo.file_limits.contract_max)),
+        tests_max: Some(u32::from(topo.file_limits.tests_max)),
+        flat_max_loc: Some(topo.flat_max_loc),
+        dir_required_loc: Some(topo.dir_required_loc),
+        max_loc_per_unit: Some(topo.max_loc_per_unit),
+        banned_filenames: topo.banned_filenames.clone(),
+        root_allowlist: topo.root_allowlist.clone(),
+        barrel_policy: topo.barrel_policy.clone(),
     }
 }
 

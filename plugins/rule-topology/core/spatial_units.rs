@@ -1,9 +1,9 @@
 
 use std::collections::BTreeMap;
+use kernel_ir::idl::config::ResolvedGlobalConfig;
 use kernel_ir::idl::workspace::UnitId;
-use serde_json::Value;
+use plugin_abi::idl::hooks::RuleEvalInput;
 
-use crate::core::whitelist::{str_list, topology_of, u32_of};
 
 pub(crate) const KNOWN_LAYERS: [&str; 15] = [
     "flow", "core", "ports", "adapters", "assets", "tests", "idl", "gen", "routes", "workers",
@@ -16,26 +16,29 @@ pub(crate) enum LayoutSpec {
     PerLayer(BTreeMap<String, String>),
 }
 
-fn layout_spec(v: Option<&Value>) -> Option<LayoutSpec> {
-    let v = v?;
-    if let Some(style) = v.as_str() {
-        if style == "flat" || style == "dir" {
-            return Some(LayoutSpec::Uniform(style.to_string()));
+fn layout_spec(v: &kernel_ir::idl::workspace::LayoutOverride) -> Option<LayoutSpec> {
+    use kernel_ir::idl::workspace::{LayoutOverride as LO, LayoutStyle as LS};
+    match v {
+        LO::Uniform(LS::Flat) => Some(LayoutSpec::Uniform("flat".to_string())),
+        LO::Uniform(LS::Dir) => Some(LayoutSpec::Uniform("dir".to_string())),
+        LO::PerLayer(map) => {
+            let mut per = BTreeMap::new();
+            for (layer, style) in map {
+                let style = match style {
+                    LS::Flat => "flat",
+                    LS::Dir => "dir",
+                };
+                let key = layer_name(*layer).to_string();
+                if KNOWN_LAYERS.contains(&key.as_str()) {
+                    per.insert(key, style.to_string());
+                }
+            }
+            if per.is_empty() {
+                return None;
+            }
+            Some(LayoutSpec::PerLayer(per))
         }
-        return None;
     }
-    let map = v.as_object()?;
-    let mut per = BTreeMap::new();
-    for (layer, style) in map {
-        let Some(style) = style.as_str() else { continue };
-        if (style == "flat" || style == "dir") && KNOWN_LAYERS.contains(&layer.as_str()) {
-            per.insert(layer.clone(), style.to_string());
-        }
-    }
-    if per.is_empty() {
-        return None;
-    }
-    Some(LayoutSpec::PerLayer(per))
 }
 
 /// Per-unit LOC/file caps declared on the unit's manifest
@@ -113,12 +116,11 @@ impl UnitCtx {
     }
 }
 
-pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
-    let topo = topology_of(cfg);
-    let defaults = topo.and_then(|t| t.get("defaults"));
-    let ranks = super::typed::phase_ranks(cfg);
+pub(crate) fn collect_units(input: &RuleEvalInput<'_>) -> Vec<UnitCtx> {
+    let snap = input.snapshot;
+    let topo = &snap.config.topology;
+    let defaults = &topo.defaults;
     let mut by_root_len: BTreeMap<usize, Vec<UnitCtx>> = BTreeMap::new();
-    let Some(snap) = super::typed::typed_snapshot(cfg) else { return Vec::new(); };
     for (_uid, us) in &snap.units {
         let root = us
             .root_dir
@@ -133,11 +135,11 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
         let kind = manifest
             .kind
             .map(|k| unit_kind_str(k).to_string());
-        let manifest_layout = manifest.layout.as_ref().map(typed_layout);
+        let manifest_layout = manifest.layout.as_ref().and_then(layout_spec);
         let allowed_layers = manifest
             .allowed_layers
             .as_ref()
-            .map(|layers| layers.iter().map(|l| layer_str(*l).to_string()).collect::<Vec<_>>())
+            .map(|layers| layers.iter().map(|l| layer_name(*l).to_string()).collect::<Vec<_>>())
             .filter(|v| !v.is_empty());
         let contract_mode = Some(
             match manifest.contract_mode {
@@ -146,14 +148,17 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
             }
             .to_string(),
         );
-        let phase_rank = u32::from(ranks.get(&manifest.phase.0).copied().unwrap_or(0));
+        let phase_rank = snap
+            .lifecycle_schema
+            .phase_rank(&manifest.phase)
+            .unwrap_or(0);
         let mut layers = BTreeMap::new();
         for (layer, files) in &us.layers {
             let file_list = files
                 .iter()
                 .map(|f| f.to_string_lossy().replace('\\', "/").trim_start_matches("./").to_string())
                 .collect::<Vec<_>>();
-            layers.insert(layer_str(*layer).to_string(), file_list);
+            layers.insert(layer_name(*layer).to_string(), file_list);
         }
         let root_files = us
             .root_files
@@ -178,16 +183,14 @@ pub(crate) fn collect_units(cfg: &Value) -> Vec<UnitCtx> {
         .collect();
         let kind_defaults = kind
             .as_deref()
-            .and_then(|k| defaults.and_then(|d| d.get(k)));
+            .and_then(|k| defaults.get(k));
         let kind_allowed_layers = kind_defaults
-            .and_then(|d| d.get("allowed_layers"))
-            .map(|v| str_list(Some(v)))
+            .map(|d| d.allowed_layers.iter().map(|l| layer_name(*l).to_string()).collect::<Vec<_>>())
             .filter(|v| !v.is_empty());
-        let kind_layout = layout_spec(kind_defaults.and_then(|d| d.get("layout")));
-        let kind_max_depth = kind_defaults.and_then(|d| u32_of(d.get("max_depth")));
+        let kind_layout = kind_defaults.and_then(|d| layout_spec(&d.layout));
+        let kind_max_depth = kind_defaults.and_then(|d| d.max_depth);
         let enforce_flat_pattern = kind_defaults
-            .and_then(|d| d.get("enforce_flat_pattern"))
-            .and_then(Value::as_bool)
+            .and_then(|d| d.enforce_flat_pattern)
             .unwrap_or(true);
         let layer_caps = manifest.layer_caps.as_ref().map(|caps| LayerCaps {
             max_loc_per_unit: caps.max_loc_per_unit,
@@ -235,7 +238,12 @@ fn unit_kind_str(kind: kernel_ir::idl::workspace::UnitKind) -> &'static str {
     }
 }
 
-fn layer_str(kind: kernel_ir::idl::workspace::LayerKind) -> &'static str {
+pub(crate) fn reject_phantom_claims(config: &ResolvedGlobalConfig) -> bool {
+    config.namespaces.locks.reject_phantom_claims
+}
+
+/// Layer name of a `LayerKind` (shared with `spatial_limits`).
+pub(crate) fn layer_name(kind: kernel_ir::idl::workspace::LayerKind) -> &'static str {
     match kind {
         kernel_ir::idl::workspace::LayerKind::Flow => "flow",
         kernel_ir::idl::workspace::LayerKind::Core => "core",
@@ -253,37 +261,5 @@ fn layer_str(kind: kernel_ir::idl::workspace::LayerKind) -> &'static str {
         kernel_ir::idl::workspace::LayerKind::Manifests => "manifests",
         kernel_ir::idl::workspace::LayerKind::Charts => "charts",
     }
-}
-
-/// Typed `LayoutOverride` -> the plugin's layout view (mirrors
-/// `layout_spec` on the raw JSON form).
-fn typed_layout(override_: &kernel_ir::idl::workspace::LayoutOverride) -> LayoutSpec {
-    use kernel_ir::idl::workspace::{LayoutOverride as LO, LayoutStyle as LS};
-    match override_ {
-        LO::Uniform(LS::Flat) => LayoutSpec::Uniform("flat".to_string()),
-        LO::Uniform(LS::Dir) => LayoutSpec::Uniform("dir".to_string()),
-        LO::PerLayer(map) => {
-            let mut per = BTreeMap::new();
-            for (layer, style) in map {
-                let style = match style {
-                    LS::Flat => "flat",
-                    LS::Dir => "dir",
-                };
-                let key = layer_str(*layer).to_string();
-                if KNOWN_LAYERS.contains(&layer_str(*layer)) {
-                    per.insert(key, style.to_string());
-                }
-            }
-            LayoutSpec::PerLayer(per)
-        }
-    }
-}
-
-pub(crate) fn reject_phantom_claims(cfg: &Value) -> bool {
-    super::whitelist::section(cfg, "namespaces")
-        .and_then(|n| n.get("locks"))
-        .and_then(|l| l.get("reject_phantom_claims"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
 }
 
