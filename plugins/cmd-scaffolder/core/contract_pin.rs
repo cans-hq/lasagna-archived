@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use kernel_ir::idl::module_ir::hex_encode;
 use kernel_ir::idl::workspace::{UnitId, WorkspaceSnapshot};
 use plugin_abi::idl::hooks::PluginErr;
 
@@ -39,7 +40,7 @@ pub fn contract_pin_targets(
         code: "SCAFFOLD_USAGE".into(),
         message: format!("contract `{qualified}` not found in the workspace snapshot"),
     })?;
-    let new_hash = state.abi_hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let new_hash = hex_encode(&state.abi_hash);
     let mut targets = Vec::new();
     for (unit_id, unit) in &snapshot.units {
         let pinned = unit.manifest.depends_on.iter().any(|pin| pin.contract_id.0 == qualified);
@@ -62,149 +63,141 @@ pub fn contract_pin_targets(
     Ok((new_hash, targets))
 }
 
-/// YAML-aware splice: replace the `pinned_abi_hash` paired with
-/// `contract_id: contracts.<id>` in a consumer manifest, preserving file
-/// format. The `contract_id` scalar may be bare or quoted (single/double)
-/// and the pair may sit in a block mapping or an inline flow mapping
-/// (`- { contract_id: ..., pinned_abi_hash: "..." }`). The document is
-/// parsed with `serde_yml` before and after the edit so a splice that
-/// would break YAML is refused instead of committed.
+/// YAML-aware structural splice (WO Agent 2): the consumer manifest is
+/// parsed as a `serde_yml::Value` document, the `depends_on` entry pinning
+/// `contract_id` gets its `pinned_abi_hash` replaced in-place, and the
+/// edited document is re-serialized and strict re-parsed so a splice that
+/// would break YAML (or smuggle anchors/aliases/duplicate keys) is refused
+/// instead of committed. No line matching: quoted or bare `contract_id`
+/// scalars, block or flow mappings, and any entry order all behave the
+/// same because the transform walks the parsed structure.
 pub fn splice_pinned_hash(text: &str, contract_id: &str, new_hash: &str) -> Result<String, PluginErr> {
-    parse_yaml(text)?;
-    let mut out: Vec<String> = Vec::new();
-    let mut lines = text.lines().peekable();
-    let mut spliced = false;
-    while let Some(line) = lines.next() {
-        if contract_id_on_line(line).as_deref() != Some(contract_id) {
-            out.push(line.to_string());
-            continue;
-        }
-        if line.contains("pinned_abi_hash:") {
-            out.push(splice_hash_on_line(line, new_hash));
-            spliced = true;
-            continue;
-        }
-        let next_is_pin = lines
-            .peek()
-            .is_some_and(|next| next.trim_start().starts_with("pinned_abi_hash:"));
-        if next_is_pin {
-            let next = lines.next().unwrap_or_default();
-            out.push(line.to_string());
-            out.push(splice_hash_on_line(next, new_hash));
-            spliced = true;
-            continue;
-        }
-        out.push(line.to_string());
-    }
-    if !spliced {
+    let mut doc = parse_strict_manifest(text)?;
+    let pinned = splice_depends_on_hash(&mut doc, contract_id, new_hash)?;
+    if !pinned {
         return Err(PluginErr {
             code: "SCAFFOLD_PIN_FAULT".into(),
             message: format!("no `pinned_abi_hash` pair found for `{contract_id}`"),
         });
     }
-    let mut result = out.join("\n");
-    if text.ends_with('\n') {
-        result.push('\n');
-    }
-    parse_yaml(&result)?;
-    Ok(result)
+    serialize_strict_manifest(&doc)
 }
 
-fn parse_yaml(text: &str) -> Result<(), PluginErr> {
-    serde_yml::from_str::<serde_yml::Value>(text).map_err(|err| PluginErr {
+/// Strict parse honoring `yaml_strict`: anchors/aliases and duplicate
+/// mapping keys reject the document before `serde_yml` resolves them.
+fn parse_strict_manifest(text: &str) -> Result<serde_yml::Value, PluginErr> {
+    super::init_support::parse_strict_value(text)
+        .map_err(|err| PluginErr {
+            code: "SCAFFOLD_PIN_FAULT".into(),
+            message: err,
+        })
+}
+
+/// Re-serialize + strict re-parse guard: the spliced manifest must load
+/// back exactly as written.
+fn serialize_strict_manifest(doc: &serde_yml::Value) -> Result<String, PluginErr> {
+    let out = serde_yml::to_string(doc).map_err(|err| PluginErr {
         code: "SCAFFOLD_PIN_FAULT".into(),
-        message: format!("manifest is not valid YAML: {err}"),
+        message: format!("manifest re-serialization failed: {err}"),
     })?;
-    Ok(())
+    parse_strict_manifest(&out)?;
+    Ok(out)
 }
 
-/// The `contract_id` scalar on a line, unquoted: `contract_id:
-/// "contracts.x"` and `{ contract_id: contracts.x, ... }` both yield
-/// `contracts.x`. Returns `None` when the line carries no `contract_id:`
-/// key.
-fn contract_id_on_line(line: &str) -> Option<String> {
-    let key = line.find("contract_id:")?;
-    let rest = line[key + "contract_id:".len()..].trim_start();
-    scalar_value(rest)
-}
-
-/// A YAML scalar at the start of `rest`: quoted (single/double) or bare
-/// (terminated by `,`, `}`, or whitespace).
-fn scalar_value(rest: &str) -> Option<String> {
-    let rest = rest.trim_start();
-    if rest.is_empty() {
-        return None;
-    }
-    let first = rest.chars().next()?;
-    if first == '"' || first == '\'' {
-        let end = rest[1..].find(first)?;
-        return Some(rest[1..1 + end].to_string());
-    }
-    let end = rest
-        .find(|c: char| c == ',' || c == '}' || c.is_whitespace())
-        .unwrap_or(rest.len());
-    let value = &rest[..end];
-    if value.is_empty() {
-        return None;
-    }
-    Some(value.to_string())
-}
-
-/// Replace the hash literal on a `pinned_abi_hash:` line while preserving
-/// the leading indent and any trailing tail (inline `}` form). Handles
-/// quoted and bare old values; a missing value gets a quoted one appended.
-fn splice_hash_on_line(line: &str, new_hash: &str) -> String {
-    let Some(start) = line.find("pinned_abi_hash:") else { return line.to_string() };
-    let head = &line[..start];
-    let rest = &line[start + "pinned_abi_hash:".len()..];
-    let value_start = rest.len() - rest.trim_start().len();
-    let value_rest = &rest[value_start..];
-    if value_rest.is_empty() {
-        return format!("{head}pinned_abi_hash: \"{new_hash}\"");
-    }
-    let first = value_rest.chars().next().unwrap_or('"');
-    if first == '"' || first == '\'' {
-        let Some(close) = value_rest[1..].find(first) else {
-            return format!("{head}pinned_abi_hash: \"{new_hash}\"");
-        };
-        let tail = &value_rest[1 + close + 1..];
-        return format!("{head}pinned_abi_hash: \"{new_hash}\"{tail}");
-    }
-    let end = value_rest
-        .find(|c: char| c == ',' || c == '}' || c.is_whitespace())
-        .unwrap_or(value_rest.len());
-    let tail = &value_rest[end..];
-    format!("{head}pinned_abi_hash: \"{new_hash}\"{tail}")
-}
-
-/// Pure text splice: append a `depends_on` entry binding the owner to a
-/// newly extracted contract (block form when expanding `[]`).
-pub fn splice_new_contract_dep(text: &str, contract_id: &str, hash: &str) -> Result<String, PluginErr> {
-    if text.lines().any(|line| contract_id_on_line(line).as_deref() == Some(contract_id)) {
-        return splice_pinned_hash(text, contract_id, hash);
-    }
-    let entry = format!("  - {{ contract_id: {contract_id}, pinned_abi_hash: \"{hash}\" }}");
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let mut spliced = false;
-    if let Some(idx) = lines.iter().position(|line| line.trim() == "depends_on: []") {
-        lines[idx] = "depends_on:".into();
-        lines.insert(idx + 1, entry);
-        spliced = true;
-    } else if let Some(idx) = lines.iter().position(|line| line.trim_end() == "depends_on:") {
-        lines.insert(idx + 1, entry);
-        spliced = true;
-    }
-    if !spliced {
+/// Replace the `pinned_abi_hash` of the `depends_on` entry pinning
+/// `contract_id`. Returns whether an entry was found and updated.
+fn splice_depends_on_hash(
+    doc: &mut serde_yml::Value,
+    contract_id: &str,
+    new_hash: &str,
+) -> Result<bool, PluginErr> {
+    let Some(depends_on) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_mut("depends_on"))
+        .and_then(|depends_on| depends_on.as_sequence_mut())
+    else {
         return Err(PluginErr {
             code: "SCAFFOLD_PIN_FAULT".into(),
-            message: format!("no `depends_on:` block found to bind `{contract_id}`"),
+            message: format!("manifest declares no `depends_on` sequence to pin `{contract_id}`"),
         });
+    };
+    let mut pinned = false;
+    for entry in depends_on {
+        let Some(pin) = entry.as_mapping_mut() else { continue };
+        let matches = pin
+            .get("contract_id")
+            .and_then(serde_yml::Value::as_str)
+            .is_some_and(|pinned_id| pinned_id == contract_id);
+        if !matches {
+            continue;
+        }
+        pin.insert(
+            serde_yml::Value::String("pinned_abi_hash".into()),
+            serde_yml::Value::String(new_hash.to_string()),
+        );
+        pinned = true;
     }
-    let mut result = lines.join("\n");
-    if text.ends_with('\n') {
-        result.push('\n');
+    Ok(pinned)
+}
+
+/// Pure structural splice (WO Agent 2): parse the owner manifest, then
+/// either update the existing `depends_on` pin for `contract_id` or append
+/// a fresh `depends_on` entry binding it. An empty `depends_on: []`
+/// becomes the one-entry sequence. No line matching — `depends_on:
+/// []`, `depends_on:` with block entries, and already-pinned manifests all
+/// go through the same `serde_yml::Value` walk.
+pub fn splice_new_contract_dep(text: &str, contract_id: &str, hash: &str) -> Result<String, PluginErr> {
+    let mut doc = parse_strict_manifest(text)?;
+    if pin_exists(&doc, contract_id) {
+        return splice_pinned_hash(text, contract_id, hash);
     }
-    Ok(result)
+    let root = doc.as_mapping_mut().ok_or_else(|| PluginErr {
+        code: "SCAFFOLD_PIN_FAULT".into(),
+        message: "manifest is not a YAML mapping".to_string(),
+    })?;
+    let mut entry = serde_yml::Mapping::new();
+    entry.insert(
+        serde_yml::Value::String("contract_id".into()),
+        serde_yml::Value::String(contract_id.to_string()),
+    );
+    entry.insert(
+        serde_yml::Value::String("pinned_abi_hash".into()),
+        serde_yml::Value::String(hash.to_string()),
+    );
+    match root.get_mut("depends_on") {
+        Some(depends_on) if depends_on.is_sequence() => {
+            depends_on
+                .as_sequence_mut()
+                .ok_or_else(|| PluginErr {
+                    code: "SCAFFOLD_PIN_FAULT".into(),
+                    message: "depends_on is not a sequence".to_string(),
+                })?
+                .push(serde_yml::Value::Mapping(entry));
+        }
+        _ => {
+            root.insert(
+                serde_yml::Value::String("depends_on".into()),
+                serde_yml::Value::Sequence(vec![serde_yml::Value::Mapping(entry)]),
+            );
+        }
+    }
+    serialize_strict_manifest(&doc)
+}
+
+/// Whether a `depends_on` entry already pins `contract_id`.
+fn pin_exists(doc: &serde_yml::Value, contract_id: &str) -> bool {
+    doc.as_mapping()
+        .and_then(|root| root.get("depends_on"))
+        .and_then(serde_yml::Value::as_sequence)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry
+                    .as_mapping()
+                    .and_then(|pin| pin.get("contract_id"))
+                    .and_then(serde_yml::Value::as_str)
+                    .is_some_and(|pinned_id| pinned_id == contract_id)
+            })
+        })
 }
 
 /// Diamond parity: any other consumer pinning a different abi hash for the

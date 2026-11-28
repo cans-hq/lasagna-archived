@@ -13,6 +13,7 @@ use super::scaffold_plan::{
     augment_snapshot, schema_rank, BANNED_ID_SUFFIXES, BASELINE_REL, LOCKFILE_REL, REPO_MAP_REL,
 };
 use super::init_support::InitFlagPlan;
+use super::harness_render as harness;
 
 /// Scaffold mass floor below which `init` emits the low-mass ROI warning
 /// (ARCH §8.6: repos under 5,000 LOC).
@@ -20,12 +21,12 @@ pub const LOW_MASS_LOC_FLOOR: u64 = 5_000;
 
 /// Render `REPO_MAP.md` from a `WorkspaceSnapshot`.
 ///
-/// Byte-identical to `sync-harnesses`' `render_repo_map_markdown` (p3stab
-/// A4-T2: one canonical 3-column schema — `| Unit | Phase | Depends On |`
-/// — so `init`/`domain add`/`contract` and `check`/`promote` emit the
-/// exact same `REPO_MAP.md`). Both are pure functions over the same IR;
-/// `cmd-scaffolder` cannot bind `plugins/sync-harnesses` or `domains/*`
-/// per the DAG law, so the table format is mirrored here.
+/// p3stab A4-T2 / WO Agent 2 (dedup): the renderer lives ONCE in
+/// `core/harness_render.rs` (the parity-mirrored module golden-tested
+/// against `sync-harnesses`, the canonical renderer the pipeline and
+/// containment write through). `cmd-scaffolder` cannot bind
+/// `plugins/sync-harnesses` or `domains/*` per the DAG law, so the render
+/// call delegates instead of duplicating the table format here.
 pub fn render_repo_map(snapshot: &WorkspaceSnapshot) -> String {
     let units: Vec<RepoMapUnitEntry> = snapshot
         .units
@@ -36,40 +37,7 @@ pub fn render_repo_map(snapshot: &WorkspaceSnapshot) -> String {
             depends_on: unit.manifest.depends_on.iter().map(|pin| pin.contract_id.clone()).collect(),
         })
         .collect();
-    render_repo_map_markdown(&RepoMapSummary { units, config: snapshot.config.clone() })
-}
-
-/// Mirror of `sync-harnesses/core/fence_render::render_repo_map_markdown`
-/// (byte-identical output; the sync plugin is the canonical renderer the
-/// pipeline and containment write through — p3stab A4-T2 parity).
-fn render_repo_map_markdown(map: &RepoMapSummary) -> String {
-    let top = map
-        .units
-        .iter()
-        .map(|u| u.phase.0.as_str())
-        .max()
-        .unwrap_or("P0");
-    let mut lines: Vec<String> = vec![
-        format!("# REPO_MAP.md (Phase: {top})"),
-        String::new(),
-        "| Unit | Phase | Depends On |".to_string(),
-        "|---|---|---|".to_string(),
-    ];
-    for unit in &map.units {
-        let deps: Vec<String> = unit
-            .depends_on
-            .iter()
-            .map(|d| format!("`{}`", d.0))
-            .collect();
-        lines.push(format!(
-            "| `{}` | `{}` | {} |",
-            unit.unit.0,
-            unit.phase.0,
-            if deps.is_empty() { "—".to_string() } else { deps.join(", ") }
-        ));
-    }
-    lines.push(String::new());
-    lines.join("\n")
+    harness::render_repo_map_markdown(&RepoMapSummary { units, config: snapshot.config.clone() })
 }
 
 fn parse_init_flag_value(args: &[String], flag: &str) -> Result<Option<String>, PluginErr> {

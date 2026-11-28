@@ -33,9 +33,9 @@ pub fn plan_sweep_targets(
         let rel_path = normalize_lexical(path);
         // A kernel-stamped repo map is never sweepable; a hand-edited one is
         // a tamper finding for L6, not a sweep candidate.
-        if crate::core::scope_guard::REPO_MAP_PATHS
+        if crate::core::scope_guard::repo_map_paths()
             .iter()
-            .any(|candidate| rel_path == Path::new(candidate))
+            .any(|candidate| rel_path == *candidate)
             && exempt_repo_maps.iter().any(|exempt| rel_path == *exempt)
         {
             continue;

@@ -523,7 +523,7 @@ fn run_demote_locked(
     let (kind, pre_hash, cascade, restored_from) = match opts.mode {
         DemoteMode::Soft { cascade } => (TransitionKind::DemoteSoft, None, cascade, None),
         DemoteMode::Restore { forced } => {
-            run_demote_restore(root, unit, target, plan, forced, ports)?
+            run_demote_restore(root, unit, target, plan, forced, snap, ports)?
         }
     };
     let sha = ports.worktree.head_sha(root)?;
@@ -558,24 +558,63 @@ fn run_demote_locked(
 /// forced, pre-restore diff hash + anchor captured before any mutation,
 /// `manifest.yaml` excluded from the checkout, zombie files added after the
 /// anchor deleted from disk AND the git index with emptied dirs pruned).
+/// Linked restore roots (the unit's owned `contracts/<dom>/` dir and every
+/// app/frontend unit mounting a contract this unit owns — the DemotionPlan
+/// consumer surface) rewind at the same anchor, so the restore cannot leave
+/// linked zombie files behind (WO Agent 2).
 /// The manifest re-write below stamps `phase_anchors.<from_phase>` with the
 /// pre-demote HEAD and preserves the historical `phase_anchors.<target>`.
+fn linked_restore_roots(unit: &UnitState, snap: &WorkspaceSnapshot) -> Vec<PathBuf> {
+    let units: Vec<UnitState> = snap.units.values().cloned().collect();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(contract_dir) = resolve_unit_contract_dir(unit, &snap.contracts, &units) {
+        roots.push(contract_dir);
+    }
+    for candidate in snap.units.values() {
+        if !matches!(
+            candidate.manifest.kind,
+            Some(UnitKind::App) | Some(UnitKind::Frontend)
+        ) {
+            continue;
+        }
+        let mounts_owned = candidate.manifest.depends_on.iter().any(|pin| {
+            snap.contracts
+                .get(&pin.contract_id)
+                .is_some_and(|contract| contract.owner_domain == unit.manifest.id)
+        });
+        if mounts_owned && !roots.contains(&candidate.root_dir) {
+            roots.push(candidate.root_dir.clone());
+        }
+    }
+    roots
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_demote_restore(
     root: &Path,
     unit: &UnitState,
     target: &PhaseId,
     plan: &DemotionPlan,
     forced: bool,
+    snap: &WorkspaceSnapshot,
     ports: &ContainmentPorts<'_>,
 ) -> Result<(TransitionKind, Option<[u8; 32]>, bool, Option<String>), ContainmentError> {
     let state = ports.worktree.dirty_state(root)?;
-    let unit_root = normalize_lexical(&unit.root_dir);
-    let unit_dirty = state
+    let restore_roots: Vec<PathBuf> = {
+        let mut roots = vec![unit.root_dir.clone()];
+        roots.extend(linked_restore_roots(unit, snap));
+        roots
+    };
+    let linked_dirty = state
         .dirty
         .iter()
         .chain(state.added.iter())
-        .any(|path| path_starts_with_os(&normalize_lexical(path), &unit_root));
-    if unit_dirty && !forced {
+        .any(|path| {
+            restore_roots.iter().any(|root_dir| {
+                path_starts_with_os(&normalize_lexical(path), &normalize_lexical(root_dir))
+            })
+        });
+    if linked_dirty && !forced {
         return Err(ContainmentError::DirtyTreeRequiresForce);
     }
     // Anchor: the manifest's own `phase_anchors.<target>` SHA (the plan's
@@ -594,12 +633,22 @@ fn run_demote_restore(
             ))
         })?
         .clone();
-    let pre_hash = ports.worktree.tree_diff_hash(root, &anchor, "HEAD", &unit.root_dir)?;
-    let keep = vec![unit.root_dir.join("manifest.yaml")];
-    let paths = ports.worktree.anchor_unit_paths(root, &anchor, &unit.root_dir, &keep)?;
-    ports.worktree.checkout_paths_at(root, &anchor, &paths)?;
-    let zombies = ports.worktree.diff_added_paths(root, &anchor, "HEAD", &unit.root_dir)?;
-    ports.worktree.remove_from_disk_and_index(root, &zombies)?;
+    // Pre-restore diff hash across EVERY restore root (unit + linked
+    // contract/apps): one BLAKE3 over the per-root change lists, captured
+    // before any mutation for the audit trail.
+    let mut pre_hasher = blake3::Hasher::new();
+    for root_dir in &restore_roots {
+        let per_root = ports.worktree.tree_diff_hash(root, &anchor, "HEAD", root_dir)?;
+        pre_hasher.update(&per_root);
+    }
+    let pre_hash = *pre_hasher.finalize().as_bytes();
+    for root_dir in &restore_roots {
+        let keep = vec![root_dir.join("manifest.yaml")];
+        let paths = ports.worktree.anchor_unit_paths(root, &anchor, root_dir, &keep)?;
+        ports.worktree.checkout_paths_at(root, &anchor, &paths)?;
+        let zombies = ports.worktree.diff_added_paths(root, &anchor, "HEAD", root_dir)?;
+        ports.worktree.remove_from_disk_and_index(root, &zombies)?;
+    }
     Ok((
         TransitionKind::DemoteRestore,
         Some(pre_hash),

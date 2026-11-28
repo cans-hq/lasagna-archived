@@ -1,6 +1,6 @@
 
 // lasagna-ignore: ctx-bpe/token-budget (reason: gix oracle breadth; split lock/restore/quarantine adapters at P4, until: P4, approved_by: p3-boot-slice)
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,12 +15,21 @@ use kernel_ir::idl::workspace::DomainManifest;
 use crate::core::quarantine::classify_quarantine_reason;
 use crate::core::scope_guard::{normalize_lexical, path_starts_with_os};
 use crate::ports::git_containment::{
-    ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort, REPO_MAP_STAMP_REL,
+    ContainmentFault, DirtyState, HardLockArtifactState, HardLockLedgerEntry, SignerVerifyPort,
+    WorktreePort, HARD_LOCK_LEDGER_REL, REPO_MAP_STAMP_REL, SYNC_FENCE_STAMP_REL,
 };
-static HELD_TRANSITION_LOCK: std::sync::Mutex<Option<(PathBuf, fs::File)>> =
-    std::sync::Mutex::new(None);
+/// Held transition locks keyed by canonical lock path (WO Agent 2: a
+/// single process-global slot made unrelated transitions fight over one
+/// `Mutex`, and `release_lock` ignored `lock_path`). Each distinct lock
+/// file is held independently; a second acquire of the SAME canonical path
+/// is `LockBusy` while held.
+static HELD_TRANSITION_LOCKS: std::sync::Mutex<BTreeMap<PathBuf, fs::File>> =
+    std::sync::Mutex::new(BTreeMap::new());
 const MAX_SWEEP_TREE_DEPTH: usize = 16;
 const MAX_SWEEP_FILES: usize = 10_000;
+/// Read ceiling for `.lasagna/**` control artifacts inspected for the
+/// hard-lock digest ledger (baseline ratchet, allowed signers, audit log).
+const MAX_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug, Default)]
 pub struct GixWorktreeAdapter;
 fn git_fault(context: impl std::fmt::Display, err: impl std::fmt::Display) -> ContainmentFault {
@@ -167,6 +176,36 @@ fn resolve_writable(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Canonical hold key for a transition lock: the `fs::canonicalize`d
+/// path when it can be resolved (aliasing two relative spellings of the
+/// same lock must not fork the hold), falling back to the resolved path.
+fn canonical_lock_key(target: &Path) -> PathBuf {
+    fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf())
+}
+
+/// Bounded read of one control file (shared by `read_worktree_blob` and the
+/// hard-lock ledger inspection — one internal helper, not two copies).
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ContainmentFault> {
+    let file = fs::File::open(path)
+        .map_err(|err| io_fault("control read", path, &err))?;
+    let len = file
+        .metadata()
+        .map_err(|err| io_fault("control stat", path, &err))?
+        .len();
+    if len > limit {
+        return Err(ContainmentFault::GitFault(format!(
+            "{} exceeds the {} MiB control-file ceiling",
+            path.display(),
+            limit / (1024 * 1024)
+        )));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|err| io_fault("control read", path, &err))?;
+    Ok(bytes)
+}
+
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = match path.parent() {
@@ -243,6 +282,13 @@ fn is_safe_component(name: &str) -> bool {
 }
 fn is_content_dirty<T, U>(status: &EntryStatus<T, U>) -> bool {
     !matches!(status, EntryStatus::NeedsUpdate(_))
+}
+/// BLAKE3 hex of the fenced region carried by one rendered harness body:
+/// the kernel-rendered fence the L0 inside-fence check stamps. `None` when
+/// the body carries no valid fence pair (nothing to stamp).
+fn rendered_fence_digest(body: &str, fence_begin: &str, fence_end: &str) -> Option<String> {
+    let fenced = crate::core::scope_guard::fence_body(body.as_bytes(), fence_begin, fence_end)?;
+    Some(kernel_ir_hex(blake3::hash(fenced).as_bytes()))
 }
 fn collect_dirty(
     repo: &gix::Repository,
@@ -504,15 +550,15 @@ impl WorktreePort for GixWorktreeAdapter {
                     .map_err(|err| io_fault("lock mkdir", parent, &err))?;
             }
         }
-        let mut held = HELD_TRANSITION_LOCK
+        let key = canonical_lock_key(&target);
+        let mut held = HELD_TRANSITION_LOCKS
             .lock()
             .map_err(|_| ContainmentFault::LockBusy)?;
-        // In-process re-entrancy guard (HELD_TRANSITION_LOCK hazard): a
-        // second thread (e.g. `lasagna-mcp`) asking for the same or any
-        // other transition lock while one is held must get `LockBusy`, not
-        // `Ok(())` — the previous `held_path == target` early-return let
-        // concurrent callers both believe they own the transition.
-        if held.is_some() {
+        // Per-path re-entrancy guard: the same canonical lock held twice is
+        // `LockBusy` (two flows believing they own the same transition),
+        // while a DIFFERENT lock path acquires independently — the old
+        // single-slot guard needlessly serialized unrelated transitions.
+        if held.contains_key(&key) {
             return Err(ContainmentFault::LockBusy);
         }
         // OS-kernel lock on every platform (`std::fs::File::try_lock` is
@@ -520,8 +566,8 @@ impl WorktreePort for GixWorktreeAdapter {
         // kernel releases it when the process dies, so a `panic = "abort"`
         // crash can never wedge `.lasagna/.lock` the way the old
         // `create_new(true)` fallback did. The `File` stays in
-        // `HELD_TRANSITION_LOCK` for the whole hold so the lock is not
-        // dropped (and the file unlinked) while still held.
+        // `HELD_TRANSITION_LOCKS` for the whole hold so the lock is not
+        // dropped while still held.
         let file = fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -533,18 +579,22 @@ impl WorktreePort for GixWorktreeAdapter {
         }
         let _ = file.set_len(0);
         let _ = (&file).write_all(std::process::id().to_string().as_bytes());
-        *held = Some((target, file));
+        held.insert(key, file);
         Ok(())
     }
     fn release_lock(&self, lock_path: &Path) -> Result<(), ContainmentFault> {
         // The lockfile is never unlinked: the hold is the OS-kernel lock on
         // the open `File`, released by dropping it. Unlinking a lockfile
         // races concurrent acquirers into mutual "I hold the lock" states.
-        let _target = resolve_writable(lock_path);
-        let mut held = HELD_TRANSITION_LOCK
+        // Release is keyed by the canonical path: a lock the process does
+        // not hold is a no-op (idempotent release), never a release of some
+        // OTHER transition's lock (the old code ignored `lock_path`).
+        let target = resolve_writable(lock_path);
+        let key = canonical_lock_key(&target);
+        let mut held = HELD_TRANSITION_LOCKS
             .lock()
             .map_err(|_| ContainmentFault::LockBusy)?;
-        if let Some((_held_path, file)) = held.take() {
+        if let Some(file) = held.remove(&key) {
             let _ = file.set_len(0);
             drop(file);
         }
@@ -685,32 +735,9 @@ impl WorktreePort for GixWorktreeAdapter {
     }
 
     fn read_worktree_blob(&self, root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
-        // Adapters own all FS I/O: bounded read of a working-tree control file.
-        const MAX_CONTROL_BYTES: u64 = 4 * 1024 * 1024;
-        let file = std::fs::File::open(root.join(path)).map_err(|err| {
-            ContainmentFault::GitFault(format!("worktree read {}: {err}", path.display()))
-        })?;
-        let len = file
-            .metadata()
-            .map_err(|err| {
-                ContainmentFault::GitFault(format!("worktree stat {}: {err}", path.display()))
-            })?
-            .len();
-        if len > MAX_CONTROL_BYTES {
-            return Err(ContainmentFault::GitFault(format!(
-                "{} exceeds the {} MiB control-file ceiling",
-                path.display(),
-                MAX_CONTROL_BYTES / (1024 * 1024)
-            )));
-        }
-        use std::io::Read;
-        let mut bytes = Vec::with_capacity(len as usize);
-        file.take(MAX_CONTROL_BYTES)
-            .read_to_end(&mut bytes)
-            .map_err(|err| {
-                ContainmentFault::GitFault(format!("worktree read {}: {err}", path.display()))
-            })?;
-        Ok(bytes)
+        // Adapters own all FS I/O: bounded read of a working-tree control
+        // file through the shared `read_bounded` helper.
+        read_bounded(&root.join(path), MAX_CONTROL_BYTES)
     }
 
     fn tracked_files(&self, root: &Path) -> Result<Vec<PathBuf>, ContainmentFault> {
@@ -913,12 +940,78 @@ impl WorktreePort for GixWorktreeAdapter {
         // Updates carry fully rendered bodies: the caller (SyncPlugin)
         // already injected the fence into the existing content, so this is
         // a plain atomic write — no fence logic lives in the adapter.
+        let mut fence_digest: Option<String> = None;
+        let (fence_begin, fence_end) = match GixWorktreeAdapter.read_sync_fence(
+            &gix::discover(".")
+                .ok()
+                .and_then(|repo| repo.work_dir().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from(".")),
+        ) {
+            Ok(fence) => (fence.fence_begin, fence.fence_end),
+            Err(_) => (
+                crate::core::scope_guard::SYNC_FENCE_BEGIN.to_string(),
+                crate::core::scope_guard::SYNC_FENCE_END.to_string(),
+            ),
+        };
         for (path, body) in updates {
             let target = resolve_writable(path);
             atomic_write(&target, body.as_bytes())
                 .map_err(|err| io_fault("harness write", &target, &err))?;
+            if let Some(digest) = rendered_fence_digest(body, &fence_begin, &fence_end) {
+                fence_digest = Some(digest);
+            }
+        }
+        // Stamp the rendered fence body (WO Agent 2, unstamped fence-rewrite
+        // bypass): every harness write carries the same kernel-rendered
+        // fenced region, whose BLAKE3 becomes the L0 inside-fence baseline
+        // at `.lasagna/cache/sync_fence.blake3` (mirroring `repo_map.blake3`).
+        if let Some(digest) = fence_digest {
+            let root = gix::discover(".")
+                .ok()
+                .and_then(|repo| repo.work_dir().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let stamp_path = resolve_writable(&root.join(SYNC_FENCE_STAMP_REL));
+            atomic_write(&stamp_path, format!("{digest}\n").as_bytes())
+                .map_err(|err| io_fault("sync-fence stamp write", &stamp_path, &err))?;
         }
         Ok(())
+    }
+
+    fn inspect_hard_lock_artifacts(
+        &self,
+        root: &Path,
+        artifacts: &[PathBuf],
+    ) -> Result<Vec<HardLockArtifactState>, ContainmentFault> {
+        let mut out = Vec::new();
+        for rel in artifacts {
+            let abs = root.join(rel);
+            match fs::symlink_metadata(&abs) {
+                // Missing artifact: nothing on disk, nothing to digest (a
+                // later kernel write adopts it at the next record point).
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(io_fault("hard-lock artifact stat", &abs, &err)),
+                Ok(_) => {}
+            }
+            let bytes = read_bounded(&abs, MAX_CONTROL_BYTES)?;
+            let digest = kernel_ir_hex(blake3::hash(&bytes).as_bytes());
+            out.push(HardLockArtifactState {
+                path: normalize_lexical(rel),
+                digest,
+                bytes: bytes.len() as u64,
+            });
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
+    fn record_hard_lock_ledger(
+        &self,
+        root: &Path,
+        entries: &[HardLockLedgerEntry],
+    ) -> Result<(), ContainmentFault> {
+        let ledger = resolve_writable(&root.join(HARD_LOCK_LEDGER_REL));
+        atomic_write(&ledger, HardLockLedgerEntry::render(entries).as_bytes())
+            .map_err(|err| io_fault("hard-lock ledger write", &ledger, &err))
     }
 
     fn write_repo_map_atomic(&self, path: &Path, content: &str) -> Result<(), ContainmentFault> {
@@ -1179,7 +1272,13 @@ impl SignerVerifyPort for DetachedSignerAdapter {
                 "ssh-keygen not found on PATH: {err}"
             ))
         })?;
-        let mut last: Option<ContainmentFault> = None;
+        // One spawn per DISTINCT, VALID principal (duplicates, comments and
+        // blank lines are filtered by `signer_principals`; the list is
+        // capped at `MAX_SIGNER_PRINCIPALS`). Every rejection reason is
+        // aggregated into the final diagnostic — surfacing only the last
+        // principal's verdict hid which signers were actually tried
+        // (WO Agent 2, signer-loop diagnostics).
+        let mut rejections: Vec<String> = Vec::new();
         for principal in &principals {
             match Self::verify_one_principal(
                 &ssh_keygen,
@@ -1190,16 +1289,17 @@ impl SignerVerifyPort for DetachedSignerAdapter {
             ) {
                 Ok(verified) => return Ok(verified),
                 Err(ContainmentFault::SignatureInvalid(reason)) => {
-                    last = Some(ContainmentFault::SignatureInvalid(reason))
+                    rejections.push(reason);
                 }
                 Err(other) => return Err(other),
             }
         }
-        Err(last.unwrap_or_else(|| {
-            ContainmentFault::SignatureInvalid(
-                "signature rejected by every allowed signer principal".to_string(),
-            )
-        }))
+        Err(ContainmentFault::SignatureInvalid(format!(
+            "signature {} rejected by all {} allowed signer principal(s): {}",
+            sig.display(),
+            principals.len(),
+            rejections.join("; ")
+        )))
     }
     fn write_manifest_atomic(
         &self,

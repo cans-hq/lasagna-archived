@@ -6,7 +6,13 @@ use kernel_ir::idl::audit::{QuarantineEntry, QuarantineManifest};
 use kernel_ir::idl::workspace::DomainManifest;
 
 use crate::core::quarantine::classify_quarantine_reason;
-use crate::ports::git_containment::{ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort};
+use crate::ports::git_containment::{
+    ContainmentFault, DirtyState, SignerVerifyPort, WorktreePort,
+};
+
+fn poison<T>(_: T) -> ContainmentFault {
+    ContainmentFault::GitFault("fake lock poisoned".into())
+}
 
 #[derive(Default)]
 pub struct FakeWorktreeAdapter {
@@ -18,6 +24,31 @@ pub struct FakeWorktreeAdapter {
     pub harness_writes: Mutex<Vec<(PathBuf, String)>>,
     pub repo_map: Mutex<Option<String>>,
     pub repo_map_stamp: Mutex<Option<String>>,
+    /// In-memory hard-lock digest ledger + fence stamp: the fake mirrors
+    /// the gix adapter's on-disk ledger/stamp files so L0 ledger and
+    /// fence-stamp logic is exercisable without a git repo (WO Agent 2).
+    pub hard_lock_ledger: Mutex<Vec<crate::ports::git_containment::HardLockLedgerEntry>>,
+    pub sync_fence_stamp: Mutex<Option<String>>,
+    /// Paths rewound (`checkout_paths_at`) and deleted
+    /// (`remove_from_disk_and_index`) by restore-path tests: the fake has
+    /// no git index, so the recorded paths ARE its observable restore
+    /// surface (`dirty` is a plain snapshot Vec, not mutable state).
+    pub rewound: Mutex<Vec<PathBuf>>,
+    /// In-memory file overlay for `read_worktree_blob` / `read_head_blob`:
+    /// L0 tests supply the control plane, the fenced harness and the stamp
+    /// bytes without any git repository.
+    pub blobs: Mutex<Vec<(PathBuf, Vec<u8>)>>,
+}
+
+impl FakeWorktreeAdapter {
+    fn overlay(&self, path: &Path) -> Option<Vec<u8>> {
+        self.blobs
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(blob_path, _)| blob_path == path)
+            .map(|(_, bytes)| bytes.clone())
+    }
 }
 
 impl WorktreePort for FakeWorktreeAdapter {
@@ -132,11 +163,16 @@ impl WorktreePort for FakeWorktreeAdapter {
 
     
     fn read_head_blob(&self, _root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
-        let _ = path;
-        Ok(Vec::new())
+        match self.overlay(path) {
+            Some(bytes) => Ok(bytes),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn read_worktree_blob(&self, _root: &Path, path: &Path) -> Result<Vec<u8>, ContainmentFault> {
+        if let Some(bytes) = self.overlay(path) {
+            return Ok(bytes);
+        }
         if path == Path::new("REPO_MAP.md") {
             if let Ok(repo_map) = self.repo_map.lock() {
                 if let Some(content) = repo_map.as_ref() {
@@ -155,6 +191,73 @@ impl WorktreePort for FakeWorktreeAdapter {
         Ok(Vec::new())
     }
 
+    // WO Agent 2 (fake blind spot): the restore-path port methods default to
+    // `Err(ContainmentFault::NotImplemented)` on the trait, so a fake used
+    // by `run_demote_restore` tests faulted on every call. They are pure
+    // ledger-shaped fakes now — no FS touched, everything recorded.
+    fn anchor_unit_paths(
+        &self,
+        _root: &Path,
+        _anchor_sha: &str,
+        unit_root: &Path,
+        keep: &[PathBuf],
+    ) -> Result<Vec<PathBuf>, ContainmentFault> {
+        let base = unit_root.to_path_buf();
+        Ok(self
+            .dirty
+            .iter()
+            .filter(|path| path.starts_with(&base) && !keep.contains(path))
+            .cloned()
+            .collect())
+    }
+
+    fn checkout_paths_at(
+        &self,
+        _root: &Path,
+        _sha: &str,
+        paths: &[PathBuf],
+    ) -> Result<(), ContainmentFault> {
+        // The fake has no git objects: the rewind is recorded, not applied
+        // to a worktree (its `dirty` Vec is a read-only snapshot input).
+        let mut rewound = self.rewound.lock().map_err(poison)?;
+        rewound.extend_from_slice(paths);
+        Ok(())
+    }
+
+    fn diff_added_paths(
+        &self,
+        _root: &Path,
+        _from_sha: &str,
+        _to_ref: &str,
+        _unit_root: &Path,
+    ) -> Result<Vec<PathBuf>, ContainmentFault> {
+        Ok(Vec::new())
+    }
+
+    fn remove_from_disk_and_index(
+        &self,
+        _root: &Path,
+        paths: &[PathBuf],
+    ) -> Result<(), ContainmentFault> {
+        let mut rewound = self.rewound.lock().map_err(poison)?;
+        rewound.extend_from_slice(paths);
+        Ok(())
+    }
+
+    fn tree_diff_hash(
+        &self,
+        _root: &Path,
+        _from_sha: &str,
+        _to_ref: &str,
+        _unit_root: &Path,
+    ) -> Result<[u8; 32], ContainmentFault> {
+        let mut hasher = blake3::Hasher::new();
+        for path in &self.dirty {
+            hasher.update(path.to_string_lossy().as_bytes());
+        }
+        Ok(*hasher.finalize().as_bytes())
+    }
+
     fn sync_harnesses_batch(
         &self,
         updates: &[(PathBuf, String)],
@@ -163,6 +266,82 @@ impl WorktreePort for FakeWorktreeAdapter {
             Ok(mut writes) => writes.extend_from_slice(updates),
             Err(_) => return Err(ContainmentFault::GitFault("fake harness slot poisoned".into())),
         }
+        // Mirror the gix adapter: stamp the rendered fence body so the L0
+        // inside-fence check is exercisable against the fake too.
+        let digest = updates
+            .iter()
+            .find_map(|(_, body)| {
+                crate::core::scope_guard::fence_body(
+                    body.as_bytes(),
+                    crate::core::scope_guard::SYNC_FENCE_BEGIN,
+                    crate::core::scope_guard::SYNC_FENCE_END,
+                )
+                .map(|fenced| kernel_ir::idl::module_ir::hex_encode(blake3::hash(fenced).as_bytes()))
+            })
+            .map(|digest| digest.to_string());
+        if let Some(digest) = digest {
+            let mut stamp = self
+                .sync_fence_stamp
+                .lock()
+                .map_err(|_| ContainmentFault::GitFault("fake fence stamp poisoned".into()))?;
+            *stamp = Some(digest);
+        }
+        Ok(())
+    }
+
+    fn sync_fence_stamp(&self, _root: &Path) -> Result<Option<String>, ContainmentFault> {
+        Ok(self
+            .sync_fence_stamp
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake fence stamp poisoned".into()))?
+            .clone())
+    }
+
+    fn inspect_hard_lock_artifacts(
+        &self,
+        _root: &Path,
+        artifacts: &[PathBuf],
+    ) -> Result<Vec<crate::ports::git_containment::HardLockArtifactState>, ContainmentFault> {
+        // The fake has no FS: an artifact's "bytes" are its path text, so
+        // the digest is stable per path. A tamper test pre-loads
+        // `hard_lock_ledger` with a different digest for the same path and
+        // asserts the L0 verdict flips.
+        Ok(artifacts
+            .iter()
+            .map(|rel| {
+                let path_text = rel.to_string_lossy().replace('\\', "/");
+                crate::ports::git_containment::HardLockArtifactState {
+                    digest: kernel_ir::idl::module_ir::hex_encode(
+                        blake3::hash(path_text.as_bytes()).as_bytes(),
+                    ),
+                    bytes: path_text.len() as u64,
+                    path: PathBuf::from(&path_text),
+                }
+            })
+            .collect())
+    }
+
+    fn read_hard_lock_ledger(
+        &self,
+        _root: &Path,
+    ) -> Result<Vec<crate::ports::git_containment::HardLockLedgerEntry>, ContainmentFault> {
+        Ok(self
+            .hard_lock_ledger
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake hard-lock ledger poisoned".into()))?
+            .clone())
+    }
+
+    fn record_hard_lock_ledger(
+        &self,
+        _root: &Path,
+        entries: &[crate::ports::git_containment::HardLockLedgerEntry],
+    ) -> Result<(), ContainmentFault> {
+        let mut ledger = self
+            .hard_lock_ledger
+            .lock()
+            .map_err(|_| ContainmentFault::GitFault("fake hard-lock ledger poisoned".into()))?;
+        *ledger = entries.to_vec();
         Ok(())
     }
 

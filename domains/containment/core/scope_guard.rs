@@ -12,8 +12,54 @@ use kernel_ir::idl::workspace::{ContractId, ContractState, DomainId, UnitKind, U
 /// Repo-map locations whose only legal mutation is the kernel's own
 /// `write_repo_map_atomic` write, recognized by the BLAKE3 stamp at
 /// `.lasagna/cache/repo_map.blake3` (see `repo_map_digest_matches`). The two
-/// entries are the two values of `kernel_ir::repo_map_rel_for_branch`.
-pub const REPO_MAP_PATHS: [&str; 2] = ["REPO_MAP.md", ".lasagna/cache/REPO_MAP.md"];
+/// entries are the two values of `kernel_ir::repo_map_rel_for_branch`,
+/// derived from the contract via `crate::repo_map_paths` — no literal
+/// pair lives in this module.
+pub fn repo_map_paths() -> [PathBuf; 2] {
+    let [main, other] = crate::repo_map_paths();
+    [PathBuf::from(main), PathBuf::from(other)]
+}
+
+/// Verdict of comparing a hard-control artifact's on-disk state against
+/// its ledger entry (pure decision — adapters produce the state, flow turns
+/// the verdict into diagnostics).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardLockVerdict {
+    /// Digest matches the ledger: kernel state, nothing to report.
+    Clean,
+    /// Byte length grew beyond the ledgered prefix: an append-only kernel
+    /// log (`.jsonl` audit log) may only grow — a kernel append, not a
+    /// rewrite. Recorded digests adopt the new state at the next record
+    /// point.
+    Appended,
+    /// Anything else: the artifact changed outside a stamped transaction.
+    Tampered,
+}
+
+/// Compare one inspected artifact against its recorded ledger entry.
+/// A missing ledger entry (`None`) is `Clean` (first-seen adoption — a
+/// fresh repo has no ledger yet and adoption happens at the next record
+/// point).
+pub fn hard_lock_verdict(
+    ledgered: Option<&crate::ports::git_containment::HardLockLedgerEntry>,
+    current: &crate::ports::git_containment::HardLockArtifactState,
+) -> HardLockVerdict {
+    let Some(ledgered) = ledgered else {
+        return HardLockVerdict::Clean;
+    };
+    if ledgered.digest == current.digest {
+        return HardLockVerdict::Clean;
+    }
+    let append_only_log = current
+        .path
+        .extension()
+        .map(|ext| ext.eq_ignore_ascii_case("jsonl"))
+        .unwrap_or(false);
+    if append_only_log && current.bytes > ledgered.bytes {
+        return HardLockVerdict::Appended;
+    }
+    HardLockVerdict::Tampered
+}
 
 /// Kernel-produced repo-map digest check: the working-tree bytes of a repo
 /// map match the stamp only when the map was written by the kernel in the
@@ -37,7 +83,9 @@ fn is_kernel_sync_exempt(rel_path: &Path, exempt_repo_maps: &[PathBuf]) -> bool 
 }
 
 fn is_repo_map_path(rel_path: &Path) -> bool {
-    REPO_MAP_PATHS.iter().any(|candidate| rel_path == Path::new(candidate))
+    repo_map_paths()
+        .iter()
+        .any(|candidate| rel_path == candidate)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -393,6 +441,40 @@ fn find_marker(bytes: &[u8], marker: &str) -> Option<usize> {
     bytes
         .windows(marker.len())
         .position(|window| window == marker.as_bytes())
+}
+
+/// The fenced region of a harness file (between the begin and end markers,
+/// exclusive): the bytes the kernel owns. `None` when the file carries no
+/// valid fence pair.
+pub fn fence_body<'a>(bytes: &'a [u8], fence_begin: &str, fence_end: &str) -> Option<&'a [u8]> {
+    let begin = find_marker(bytes, fence_begin)?;
+    let end = find_marker(bytes, fence_end)?;
+    if end < begin {
+        return None;
+    }
+    let body_start = (begin + fence_begin.len()).min(end);
+    let body_end = end.max(body_start);
+    Some(&bytes[body_start..body_end])
+}
+
+/// Inside-fence digest check (unstamped-fence-rewrite bypass, WO Agent 2):
+/// the working-tree fence body must hash to the kernel-written sync-fence
+/// stamp (`.lasagna/cache/sync_fence.blake3`). Outside-fence parity alone
+/// tolerates an arbitrary rewrite of the fenced region; this check closes
+/// that hole. A file without a fence pair never matches (fail closed).
+pub fn fence_body_digest_matches(
+    work: &[u8],
+    stamp_hex: &str,
+    fence_begin: &str,
+    fence_end: &str,
+) -> bool {
+    match fence_body(work, fence_begin, fence_end) {
+        Some(body) => {
+            let digest = blake3::hash(body);
+            hex_encode(digest.as_bytes()) == stamp_hex.trim()
+        }
+        None => false,
+    }
 }
 
 /// Fresh-fenced target shape for a repo with no `HEAD` commit yet: there is

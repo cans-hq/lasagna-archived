@@ -17,5 +17,3 @@ serde_yml.workspace = true
 tempfile.workspace = true
 which.workspace = true
 wait-timeout.workspace = true
-
-[target.'cfg(unix)'.dependencies]

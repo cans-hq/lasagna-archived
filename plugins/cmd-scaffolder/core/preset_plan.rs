@@ -53,11 +53,11 @@ fn source_uri_text(uri: &kernel_ir::idl::workspace::SourceUri) -> String {
 }
 
 fn hex32(bytes: &[u8; 32]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    kernel_ir::idl::module_ir::hex_encode(bytes)
 }
 
 fn hex20(bytes: &[u8; 20]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    kernel_ir::idl::module_ir::hex_encode(bytes)
 }
 
 
@@ -151,7 +151,7 @@ pub fn preset_list_lines(snapshot: &WorkspaceSnapshot) -> Vec<String> {
     }
     lines.push("locked presets:".into());
     for (id, preset) in &snapshot.locked_presets {
-        let sha: String = preset.sha256.iter().map(|byte| format!("{byte:02x}")).collect();
+        let sha = kernel_ir::idl::module_ir::hex_encode(&preset.sha256);
         lines.push(format!("  {id}  sha256:{sha}"));
     }
     lines

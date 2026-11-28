@@ -20,10 +20,11 @@ const LOC_SKIP_DIRS: [&str; 5] = [".git", ".lasagna", "target", "node_modules", 
 /// `acquire_lock` and `release_lock`. The kernel releases it if the
 /// process dies (including `panic = "abort"`), so an aborted run can
 /// never wedge the next one (codegendrop: `unsafe { libc::flock }`
-/// retired). `release_lock` unlinks the idle anchor so the frozen L0
-/// hard-control gate (`.lasagna/**` mutation check) stays green — the
-/// never-unlink form lands with Agent 2's containment-side lockfile
-/// tolerance, not before the gate can see it.
+/// retired). p3 (WO Agent 2): the idle lockfile is NEVER unlinked —
+/// deleting it after unlock races a concurrent acquirer into mutual
+/// "I hold the lock" states, and containment's L0 now tolerates the
+/// persisted `.lasagna/.lock` anchor (it is excluded from the hard-lock
+/// ledger's inspected control artifacts).
 #[derive(Debug, Default)]
 pub struct FsScaffolderAdapter {
     lock_file: Mutex<Option<fs::File>>,
@@ -79,11 +80,12 @@ impl ScaffoldIoPort for FsScaffolderAdapter {
             let _ = file.unlock();
             drop(file);
         }
-        // Unlink the idle anchor: the L0 hard-control gate faults on
-        // `.lasagna/**` mutations, so the idle lockfile may not outlive
-        // the 2PC flow (see the struct doc — Agent 2 owns the gate change
-        // that makes the persisted lockfile legal).
-        let _ = fs::remove_file(root.join(LOCK_REL));
+        // The lockfile itself stays on disk (WO Agent 2, POSIX flock race):
+        // unlocking then unlinking lets a concurrent acquirer lock a file
+        // that is about to vanish, so two flows can each believe they hold
+        // `.lasagna/.lock`. The hold is the kernel lock on the open file
+        // description — the idle anchor is inert and L0-tolerated.
+        let _ = root;
     }
 
     fn read_text(&self, path: &Path) -> Result<String, String> {
@@ -147,6 +149,7 @@ impl ScaffoldIoPort for FsScaffolderAdapter {
         };
         if let Err(err) = plan() {
             purge(&stage);
+            purge(&root.join(BACKUP_REL));
             return Err(err);
         }
         // Commit phase: atomic same-filesystem renames; any fault rolls the
@@ -161,11 +164,19 @@ impl ScaffoldIoPort for FsScaffolderAdapter {
                 Err(err) => {
                     rollback(&backups, &staged, &committed);
                     purge(&stage);
+                    purge(&root.join(BACKUP_REL));
                     return Err(format!("commit {}: {err}", target.display()));
                 }
             }
         }
+        // Success path: BOTH staging trees are cleaned explicitly — the
+        // stage root and the backup dir — so a crash between the two
+        // purges never leaves orphaned pre-init copies under
+        // `.lasagna/tmp/` (WO Agent 2; the backups live under
+        // `.lasagna/tmp/init/backup` but are purged by path, not by
+        // assumption that one `remove_dir_all` covers both).
         purge(&stage);
+        purge(&root.join(BACKUP_REL));
         Ok(())
     }
 }
@@ -195,10 +206,29 @@ fn rollback(backups: &[(PathBuf, PathBuf)], staged: &[(PathBuf, PathBuf)], commi
         match backups.iter().find(|(_, backup_target)| backup_target == target) {
             Some((backup, _)) => {
                 let _ = fs::copy(backup, target);
+                prune_emptied_dir(target.parent());
             }
             None => {
                 let _ = fs::remove_file(target);
+                prune_emptied_dir(target.parent());
             }
+        }
+    }
+}
+
+/// Prune directories a rollback emptied (bottom-up while `fs::remove_dir`
+/// keeps winning — an empty-only remove can never drop a dir a concurrent
+/// write still occupies), so a rolled-back `domain add` leaves no
+/// zero-file unit skeleton behind (WO Agent 2).
+fn prune_emptied_dir(start: Option<&Path>) {
+    let Some(mut current) = start.map(Path::to_path_buf) else { return };
+    loop {
+        if fs::remove_dir(&current).is_err() {
+            break;
+        }
+        match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => current = parent.to_path_buf(),
+            _ => break,
         }
     }
 }

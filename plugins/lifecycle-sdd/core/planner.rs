@@ -101,6 +101,58 @@ fn mutability_shift(spec: &PhaseSpec) -> MutabilityShift {
         app_mount: mount_label(spec.ci_plan.app_mount_policy).to_string(),
     }
 }
+/// Stub-sentinel severity at a phase, derived from the phase's own
+/// `PhaseSpec` properties instead of rank thresholds (WO Agent 2,
+/// microkernel leak):
+/// - `Error` when the phase forbids fake fallback
+///   (`quarantine.allow_fake_fallback: false`), or schedules
+///   `rule-dag-purity/zero-stubs` covering the module's layer dir;
+/// - `Warning` when the phase schedules the stub-tolerant rules
+///   (`stubs-with-sentinels`, `max-stubs-per-file`) covering the layer;
+/// - `Info` otherwise.
+fn stub_severity(spec: &PhaseSpec, unit: &UnitState, module: &kernel_ir::idl::module_ir::ParsedModule) -> Severity {
+    if !spec.quarantine.allow_fake_fallback {
+        return Severity::Error;
+    }
+    let layer_dir = module
+        .path
+        .strip_prefix(&unit.root_dir)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let schedules = |rule_id: &str| {
+        spec.rules.iter().any(|configured| {
+            configured.rule_id.0 == rule_id
+                && configured
+                    .target
+                    .split('|')
+                    .any(|target| layer_rule_covers(target.trim(), &layer_dir))
+        })
+    };
+    if schedules("rule-dag-purity/zero-stubs") {
+        Severity::Error
+    } else if schedules("rule-dag-purity/stubs-with-sentinels")
+        || schedules("rule-dag-purity/max-stubs-per-file")
+    {
+        Severity::Warning
+    } else {
+        Severity::Info
+    }
+}
+
+/// Whether a phase rule target (`"flow/**"`, `"core/**|adapters/**"`, …)
+/// names a unit layer dir.
+fn layer_rule_covers(target: &str, layer_dir: &str) -> bool {
+    if layer_dir.is_empty() {
+        return false;
+    }
+    let trimmed = target.trim_end_matches("/**").trim_end_matches("/*");
+    trimmed
+        .split('/')
+        .next()
+        .is_some_and(|segment| segment == layer_dir)
+}
 fn module_in_unit(module: &kernel_ir::idl::module_ir::ParsedModule, unit: &UnitState) -> bool {
     module.domain.as_ref() == Some(&unit.manifest.id)
         || module.path.strip_prefix(&unit.root_dir).is_ok()
@@ -282,12 +334,7 @@ pub fn evaluate_unit_lifecycle(input: &LifecycleEvalInput<'_>) -> Vec<Diagnostic
         }
         let stub_hits = module.captures.get("stubs").map(|hits| hits.len()).unwrap_or(0);
         if stub_hits > 0 {
-            let severity = match (module.layer, rank) {
-                (Some(kernel_ir::idl::workspace::LayerKind::Flow), r) if r >= 2 => Severity::Error,
-                (_, r) if r >= 3 => Severity::Error,
-                (_, 2) => Severity::Warning,
-                _ => Severity::Info,
-            };
+            let severity = stub_severity(spec, unit, module);
             diags.push(lifecycle_diag(
                 "lifecycle-sdd/phase-incomplete",
                 severity,
@@ -461,8 +508,9 @@ pub fn plan_promote_unit(
         },
     ));
     blockers.append(&mut pin_blockers);
-    let zero_stubs = target_spec.rank < 3 || unit.manifest.quarantined_fakes.is_empty();
-    if target_spec.rank >= 3 && !unit.manifest.quarantined_fakes.is_empty() {
+    let zero_stubs = target_spec.quarantine.allow_fake_fallback
+        || unit.manifest.quarantined_fakes.is_empty();
+    if !target_spec.quarantine.allow_fake_fallback && !unit.manifest.quarantined_fakes.is_empty() {
         blockers.push(lifecycle_diag(
             "lifecycle-sdd/stubs-remaining",
             Severity::Error,
@@ -484,7 +532,8 @@ pub fn plan_promote_unit(
             target_spec.quarantine.allow_fake_fallback
         ),
     ));
-    let (target_gates, target_blockers) = target_phase_entry_gates(unit, current, target, target_spec);
+    let (target_gates, target_blockers) =
+        target_phase_entry_gates(unit, current, target, target_spec, snap);
     gates.extend(target_gates);
     blockers.extend(target_blockers);
     let (mount_gates, mount_blockers) = app_mount_gates(unit, target, target_spec, snap);
@@ -527,6 +576,7 @@ fn target_phase_entry_gates(
     current: &PhaseId,
     target: &PhaseId,
     target_spec: &PhaseSpec,
+    snap: &WorkspaceSnapshot,
 ) -> (Vec<GateCheckItem>, Vec<Diagnostic>) {
     let mut gates = Vec::new();
     let mut blockers = Vec::new();
@@ -560,7 +610,12 @@ fn target_phase_entry_gates(
         missing.is_empty(),
         format!("{} canonical rules scheduled at {}", required.len(), target.0),
     ));
-    let families = [".unit.", ".prop.", ".integration."];
+    // Required test tiers are CONFIG-DERIVED (WO Agent 2, microkernel
+    // leak): `topology.naming.test_tiers` names the tier globs
+    // (`unit: "*.unit.*"`, …) and a tier is required at the target phase
+    // exactly when the phase's `ci_plan.test_globs` schedule covers it
+    // (`*` covers every tier; a named tier glob is covered when a test
+    // glob names its stem). No hardcoded `*.unit.*` list, no `rank >= 4`.
     let test_names: Vec<String> = unit
         .layers
         .get(&kernel_ir::idl::workspace::LayerKind::Tests)
@@ -572,33 +627,76 @@ fn target_phase_entry_gates(
                 .collect()
         })
         .unwrap_or_default();
-    if target_spec.rank >= 4 {
-        let missing_families: Vec<String> = families
+    let required_tiers: Vec<(String, String)> = snap
+        .config
+        .topology
+        .naming
+        .test_tiers
+        .iter()
+        .filter(|(tier, glob)| phase_schedules_tier(&target_spec.ci_plan.test_globs, tier, glob))
+        .map(|(tier, glob)| (tier.clone(), glob.clone()))
+        .collect();
+    if !required_tiers.is_empty() {
+        let missing_tiers: Vec<String> = required_tiers
             .iter()
-            .filter(|family| !test_names.iter().any(|name| name.contains(*family)))
-            .map(|family| format!("*{family}*"))
+            .filter(|(tier, _)| {
+                let stem = format!(".{tier}.");
+                !test_names.iter().any(|name| name.contains(&stem))
+            })
+            .map(|(tier, glob)| format!("{tier} ({glob})"))
             .collect();
-        if !missing_families.is_empty() {
+        if !missing_tiers.is_empty() {
             blockers.push(lifecycle_diag(
-                "lifecycle-sdd/target-test-globs",
+                "lifecycle-sdd/target-test-tiers",
                 Severity::Error,
                 unit,
                 current,
                 format!(
-                    "target phase {} requires authored test families: {}",
+                    "target phase {} requires authored test tiers: {}",
                     target.0,
-                    missing_families.join(", ")
+                    missing_tiers.join(", ")
                 ),
-                "author the missing *.unit.* / *.prop.* / *.integration.* suites in tests/ before promoting to P4",
+                format!(
+                    "author the missing {} suites in tests/ before promoting to {}",
+                    required_tiers
+                        .iter()
+                        .map(|(tier, _)| format!("`*.{tier}.*`"))
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                    target.0
+                )
+                .as_str(),
             ));
         }
         gates.push(gate(
-            "target-test-globs",
-            missing_families.is_empty(),
-            format!("{} test file(s) in tests/ layer", test_names.len()),
+            "target-test-tiers",
+            missing_tiers.is_empty(),
+            format!(
+                "{} required tier(s) from topology.naming.test_tiers; {} test file(s) in tests/ layer",
+                required_tiers.len(),
+                test_names.len()
+            ),
         ));
     }
     (gates, blockers)
+}
+
+/// Whether a phase's `ci_plan.test_globs` schedule covers a configured
+/// test tier: `*` covers every tier; otherwise a test glob covers the tier
+/// when it names the tier's stem (`.unit.` etc.) or equals the tier's own
+/// glob. Config-driven — no phase-rank magic.
+fn phase_schedules_tier(test_globs: &[String], tier: &str, tier_glob: &str) -> bool {
+    let tier_stem = format!(".{tier}.");
+    test_globs.iter().any(|glob| {
+        glob == "*"
+            || glob == tier_glob
+            || glob.split(',').any(|alternative| {
+                let alternative = alternative.trim();
+                alternative == "*"
+                    || alternative == tier_glob
+                    || alternative.contains(&tier_stem)
+            })
+    })
 }
 fn app_mount_gates(
     unit: &UnitState,
@@ -732,12 +830,7 @@ pub fn evaluate_target_phase_entry(input: &LifecycleEvalInput<'_>, target: &Phas
         }
         let stub_hits = module.captures.get("stubs").map(|hits| hits.len()).unwrap_or(0);
         if stub_hits > 0 {
-            let severity = match (module.layer, rank) {
-                (Some(kernel_ir::idl::workspace::LayerKind::Flow), r) if r >= 2 => Severity::Error,
-                (_, r) if r >= 3 => Severity::Error,
-                (_, 2) => Severity::Warning,
-                _ => Severity::Info,
-            };
+            let severity = stub_severity(spec, unit, module);
             diags.push(lifecycle_diag(
                 "lifecycle-sdd/target-phase-incomplete",
                 severity,

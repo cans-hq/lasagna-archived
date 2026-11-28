@@ -67,7 +67,7 @@ fn run_init_flow(
         // p3stab A4-T2: the synthesized control plane carries the parsed
         // topology flags (`--unit-root`/`--allow`/`--legacy`) so bootstrap
         // init leaves behind a flag-aware, loadable `lasagna.yaml`.
-        let plane = crate::core::init_support::apply_init_flags_to_control_plane(
+        let plane = crate::apply_init_flags_to_control_plane(
             crate::core::init_support::default_control_plane_yaml(),
             &flags,
         );
@@ -304,5 +304,121 @@ pub fn run_scaffold(
         Some("contract") => run_contract_flow(&args[1..], snap, port),
         Some("preset") => run_preset_flow(&args[1..], snap, port),
         _ => commit_plan(scaffold_plan::plan_scaffold(args, snap), snap, port, "scaffold"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::core::init_support::{apply_init_flags_structural, InitFlagPlan};
+    use crate::core::contract_pin;
+    use plugin_abi::idl::hooks::{RepoMapSummary, RepoMapUnitEntry};
+    use kernel_ir::idl::lifecycle::PhaseId;
+    use kernel_ir::idl::workspace::UnitId;
+
+    fn summary(phases: &[(&str, &str)]) -> RepoMapSummary {
+        let config = serde_yml::from_str(
+            crate::core::init_support::default_control_plane_yaml(),
+        )
+        .expect("default control plane template must parse");
+        RepoMapSummary {
+            units: phases
+                .iter()
+                .map(|(unit, phase)| RepoMapUnitEntry {
+                    unit: UnitId((*unit).to_string()),
+                    phase: PhaseId((*phase).to_string()),
+                    depends_on: Vec::new(),
+                })
+                .collect(),
+            config,
+        }
+    }
+
+    /// Golden parity (part 1 of 2, repo map): the canonical
+    /// `sync-harnesses::render_repo_map_markdown` bytes via the single
+    /// cmd-scaffolder copy (`core/harness_render`).
+    #[test]
+    fn repo_map_golden_bytes() {
+        let map = summary(&[("containment", "P3"), ("cli", "P4")]);
+        assert_eq!(
+            crate::core::harness_render::render_repo_map_markdown(&map),
+            "# REPO_MAP.md (Phase: P4)\n\n| Unit | Phase | Depends On |\n|---|---|---|\n| \
+             `containment` | `P3` | — |\n| `cli` | `P4` | — |\n"
+        );
+    }
+
+    /// Golden parity (part 2 of 2, fence body + injection): the canonical
+    /// `sync-harnesses::render_summary_fence` / `inject_with_markers` bytes
+    /// via the single cmd-scaffolder copy.
+    #[test]
+    fn fence_golden_bytes() {
+        let map = summary(&[("containment", "P3"), ("cli", "P4")]);
+        let body = crate::core::harness_render::render_summary_fence_body(&map);
+        assert!(body.starts_with("- **Active Phase:** `P4` (2 unit(s) at the top phase)."));
+        assert!(body.contains("- **Phase Posture:** `P3:1 P4:1`."));
+        let existing = "before\n<!-- lasagna:begin -->\nold\n<!-- lasagna:end -->\nafter";
+        assert_eq!(
+            crate::core::harness_render::inject_fence(existing, "NEW BODY"),
+            "before\n<!-- lasagna:begin -->\nNEW BODY\n<!-- lasagna:end -->\nafter"
+        );
+        assert_eq!(
+            crate::core::harness_render::inject_fence("existing text", "B"),
+            "existing text\n\n<!-- lasagna:begin -->\nB\n<!-- lasagna:end -->\n"
+        );
+    }
+
+    /// WO Agent 2 (structural YAML): the init flag splice is a
+    /// `serde_yml::Value` transform — no line literals — and the synthesized
+    /// control plane loads back under the resolved schema.
+    #[test]
+    fn init_flags_splice_structurally() {
+        let plan = InitFlagPlan {
+            unit_roots: vec!["services".to_string()],
+            allow: vec!["extra/**".to_string()],
+            legacy: vec!["legacy/**".to_string()],
+            adopt: false,
+        };
+        let out = apply_init_flags_structural(
+            crate::core::init_support::default_control_plane_yaml(),
+            &plan,
+        )
+        .unwrap_or_else(|err| panic!("structural splice failed: {err}"));
+        assert!(out.contains("extra/**"), "allow entry must be present");
+        assert!(out.contains("legacy/**"), "legacy entry must be present");
+        assert!(out.contains("services/*"), "normalized unit root must be present");
+        assert!(out.contains("from_manifest: true"));
+        // Round-trip: the synthesized plane still parses as the resolved
+        // config (deny_unknown_fields).
+        assert!(crate::core::init_support::default_control_plane().is_ok());
+        let parsed = serde_yml::from_str::<serde_yml::Value>(&out);
+        assert!(parsed.is_ok(), "synthesized plane must strict-parse: {parsed:?}");
+        // yaml_strict: anchors and duplicate keys refuse the splice.
+        let anchored = "topology:\n  root_allowlist: &anchor []\n  legacy_paths: *anchor\n";
+        assert!(apply_init_flags_structural(anchored, &plan).is_err());
+        let duplicated = "topology:\n  legacy_paths: []\n  legacy_paths: []\n";
+        assert!(apply_init_flags_structural(duplicated, &plan).is_err());
+    }
+
+    /// WO Agent 2 (structural YAML): pin splices walk the parsed
+    /// `depends_on` sequence — quoted ids, block entries and empty `[]`\n/// lists all behave the same; no line matching.
+    #[test]
+    fn pin_splices_walk_the_parsed_structure() {
+        let manifest = "id: foo\nkind: domain\ndepends_on:\n  - contract_id: contracts.bar\n    pinned_abi_hash: \"old\"\nphase: P3\n";
+        let spliced = contract_pin::splice_pinned_hash(manifest, "contracts.bar", "new")
+            .unwrap_or_else(|err| panic!("pin splice failed: {}", err.message));
+        assert!(spliced.contains("new"));
+        assert!(!spliced.contains("\"old\""));
+        // Inline flow form, quoted id.
+        let inline = "id: foo\ndepends_on: [ { contract_id: 'contracts.bar', pinned_abi_hash: zz } ]\n";
+        let spliced = contract_pin::splice_pinned_hash(inline, "contracts.bar", "new")
+            .unwrap_or_else(|err| panic!("inline pin splice failed: {}", err.message));
+        assert!(spliced.contains("new"));
+        // Fresh dep on an empty `depends_on: []`.
+        let empty = "id: foo\ndepends_on: []\n";
+        let spliced = contract_pin::splice_new_contract_dep(empty, "contracts.baz", "hash1")
+            .unwrap_or_else(|err| panic!("dep splice failed: {}", err.message));
+        assert!(spliced.contains("contracts.baz"));
+        assert!(spliced.contains("hash1"));
+        // Unknown contract id refuses (no fabricated pins).
+        assert!(contract_pin::splice_pinned_hash(manifest, "contracts.nope", "new").is_err());
     }
 }

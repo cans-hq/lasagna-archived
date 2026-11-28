@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use kernel_ir::idl::config::UnitRootRule;
 use kernel_ir::idl::workspace::{BaselineEntry, BaselineFile, ContractMode, UnitKind, UnitState, WorkspaceSnapshot};
+use plugin_abi::idl::hooks::{PluginErr, RepoMapSummary, RepoMapUnitEntry};
 
 /// p3stab A4-T2: the `lasagna init` topology flags (`--unit-root`, `--allow`,
 /// `--legacy`, `--adopt`), parsed once and applied to both the augmented
@@ -102,54 +103,240 @@ pub fn apply_init_flags_to_snapshot(
     flagged
 }
 
-/// Splice the flag plan into a control-plane YAML (the bootstrap synthesis
-/// writes this text as `lasagna.yaml`): `root_allowlist` gains the `--allow`
-/// entries, `legacy_paths` the `--legacy` dirs, and `unit_roots` the
-/// `--unit-root` globs (as `from_manifest: true` rules). A default plan
-/// returns the template untouched.
-pub fn apply_init_flags_to_control_plane(raw: &str, plan: &InitFlagPlan) -> String {
+/// Pure structural splice of the flag plan into a control-plane YAML
+/// (the bootstrap synthesis writes this text as `lasagna.yaml`):
+/// `root_allowlist` gains the `--allow` entries, `legacy_paths` the
+/// `--legacy` dirs, and `unit_roots` the `--unit-root` globs (as
+/// `from_manifest: true` rules). A default plan returns the template
+/// untouched.
+///
+/// p3 (WO Agent 2): the splice is a `serde_yml::Value` STRUCTURAL transform
+/// (parse → mutate mappings/sequences → re-serialize → re-parse guard) —
+/// the old line-matcher keyed on brittle template literals like
+/// `- "docs/**"`, `legacy_paths: []` and `"infra/*":`. The transform honors
+/// `yaml_strict` (reject anchors/aliases and duplicate mapping keys before
+/// parsing; the serializer never emits any). A raw text that fails the
+/// strict parse is an `Err` — the caller decides whether to pass it through
+/// untouched (never a partial, line-level guess).
+pub fn apply_init_flags_structural(raw: &str, plan: &InitFlagPlan) -> Result<String, String> {
     if plan.is_default() {
-        return raw.to_string();
+        return Ok(raw.to_string());
     }
-    let mut out_lines: Vec<String> = Vec::new();
-    let mut in_allowlist = false;
+    apply_init_flags_to_value(raw, plan)
+}
+
+/// Strict YAML parse for control-plane edits: rejects anchor/alias tokens
+/// and duplicate mapping keys (`yaml_strict`) before `serde_yml` resolves
+/// them, then parses the document.
+fn parse_strict_yaml(raw: &str, label: &str) -> Result<serde_yml::Value, String> {
+    reject_anchor_alias_tokens(raw, label)?;
+    reject_duplicate_mapping_keys(raw, label)?;
+    serde_yml::from_str(raw).map_err(|err| format!("{label} is not valid YAML: {err}"))
+}
+
+/// Strict parse used by the consumer-manifest splices
+/// (`core/contract_pin`): one shared `yaml_strict` gate for every control
+/// document the scaffolder mutates (no duplicated checks per splice).
+pub fn parse_strict_value(text: &str) -> Result<serde_yml::Value, String> {
+    parse_strict_yaml(text, "manifest")
+}
+
+/// `yaml_strict.reject_anchors_aliases`: any anchor (`&name`) or alias
+/// (`*name`) token outside quoted scalars and comments rejects the
+/// document — anchors would let one blob alias control-plane state that
+/// the kernel cannot attribute to a single source.
+fn reject_anchor_alias_tokens(raw: &str, label: &str) -> Result<(), String> {
     for line in raw.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("- \"") && in_allowlist {
-            out_lines.push(line.to_string());
-            // Insert extra allowlist entries after the last list item of the
-            // block: the template's root_allowlist ends with `- "docs/**"`.
-            if trimmed == "- \"docs/**\"" {
-                for entry in &plan.allow {
-                    out_lines.push(format!("    - \"{entry}\""));
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        // Strip quoted spans so glob keys like "infra/*" or strings
+        // containing `&`/`*` do not false-positive.
+        let unquoted = strip_quoted_spans(line);
+        let mut chars = unquoted.char_indices();
+        while let Some((idx, ch)) = chars.next() {
+            if (ch == '&' || ch == '*')
+                && unquoted[idx + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| next.is_alphanumeric() || next == '_')
+                && (idx == 0 || {
+                    let prev = unquoted[..idx].chars().next_back().unwrap_or(' ');
+                    prev.is_whitespace() || prev == ':' || prev == '-'
+                })
+            {
+                return Err(format!(
+                    "{label} uses YAML anchors/aliases (`{}`), rejected by yaml_strict",
+                    unquoted.trim()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strip_quoted_spans(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
                 }
             }
-            continue;
-        }
-        in_allowlist = line.trim_start().starts_with("root_allowlist:");
-        if line.trim_start() == "legacy_paths: []" {
-            let quoted: Vec<String> = plan.legacy.iter().map(|d| format!("\"{d}\"")).collect();
-            let indent = line[..line.find("legacy_paths").unwrap_or(0)].to_string();
-            out_lines.push(format!("{indent}legacy_paths: [{}]", quoted.join(", ")));
-            continue;
-        }
-        if trimmed.starts_with("\"infra/*\":") {
-            out_lines.push(line.to_string());
-            for glob in &plan.unit_roots {
-                let key = normalize_unit_root_key(glob);
-                out_lines.push(format!("      \"{key}\": {{ from_manifest: true }}"));
+            None => {
+                if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                } else {
+                    out.push(ch);
+                }
             }
-            continue;
         }
-        out_lines.push(line.to_string());
-    }
-    let mut out = out_lines.join("\n");
-    if raw.ends_with('\n') {
-        out.push('\n');
     }
     out
 }
 
+/// `yaml_strict.reject_duplicate_keys`: the same mapping key under the
+/// same parent rejects the document (`serde_yml` silently keeps the last
+/// one, which would let a duplicated pin or allowlist entry shadow its
+/// twin — the old line-splicer never looked). Parent-aware: a stack tracks
+/// the enclosing block keys so `defaults.<kind>.allowed_layers` repeating
+/// across sibling kinds is legal, and sequence items get unique sentinels
+/// so identical keys inside different `depends_on` entries are too.
+fn reject_duplicate_mapping_keys(raw: &str, label: &str) -> Result<(), String> {
+    // (indent, parent-path) of every mapping key seen, keyed by parent path.
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut item_seq = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        if trimmed.starts_with("- ") || trimmed == "-" {
+            // A new sequence item: unique sentinel so the item's inner keys
+            // never collide across entries at the same indent.
+            item_seq += 1;
+            while stack.last().is_some_and(|(item_indent, _)| *item_indent >= indent) {
+                stack.pop();
+            }
+            stack.push((indent, format!("#item{item_seq}")));
+            continue;
+        }
+        let Some((key, _rest)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        while stack.last().is_some_and(|(item_indent, _)| *item_indent >= indent) {
+            stack.pop();
+        }
+        let parent: String = stack
+            .iter()
+            .map(|(_, key)| key.as_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        let occurrence = format!("{parent}/{key}");
+        if !seen.insert(occurrence) {
+            return Err(format!(
+                "{label} declares mapping key `{key}` twice under `{parent}`, rejected by yaml_strict",
+            ));
+        }
+        stack.push((indent, key.to_string()));
+    }
+    Ok(())
+}
+
+fn yaml_mapping_mut<'v>(
+    value: &'v mut serde_yml::Value,
+    key: &str,
+) -> Option<&'v mut serde_yml::Mapping> {
+    value.as_mapping_mut().and_then(|mapping| mapping.get_mut(key))?.as_mapping_mut()
+}
+
+fn append_unique_strings(sequence: &mut serde_yml::Value, entries: &[String]) {
+    let Some(list) = sequence.as_sequence_mut() else { return };
+    for entry in entries {
+        let value = serde_yml::Value::String(entry.clone());
+        if !list.contains(&value) {
+            list.push(value);
+        }
+    }
+}
+
+fn apply_init_flags_to_value(raw: &str, plan: &InitFlagPlan) -> Result<String, String> {
+    let mut doc = parse_strict_yaml(raw, "control plane")?;
+    {
+        let topology = yaml_mapping_mut(&mut doc, "topology")
+            .ok_or_else(|| "control plane has no `topology` mapping".to_string())?;
+        // `--allow` → topology.root_allowlist (sequence, appended when new).
+        if !plan.allow.is_empty() {
+            if let Some(allowlist) = topology.get_mut("root_allowlist") {
+                append_unique_strings(allowlist, &plan.allow);
+            }
+        }
+        // `--legacy` → topology.legacy_paths (empty `[]` becomes the entries).
+        if !plan.legacy.is_empty() {
+            let entries: Vec<serde_yml::Value> = plan
+                .legacy
+                .iter()
+                .map(|dir| serde_yml::Value::String(dir.clone()))
+                .collect();
+            match topology.get_mut("legacy_paths") {
+                Some(legacy) => {
+                    if let Some(list) = legacy.as_sequence_mut() {
+                        for entry in entries {
+                            if !list.contains(&entry) {
+                                list.push(entry);
+                            }
+                        }
+                    }
+                }
+                None => {
+                    topology.insert(
+                        serde_yml::Value::String("legacy_paths".into()),
+                        serde_yml::Value::Sequence(entries),
+                    );
+                }
+            }
+        }
+    }
+    // `--unit-root` → topology.units.unit_roots (new `from_manifest: true`
+    // rule keys; an existing key is left untouched — its rule wins).
+    if !plan.unit_roots.is_empty() {
+        if let Some(roots) = yaml_mapping_mut(&mut doc, "topology")
+            .and_then(|topology| topology.get_mut("units"))
+            .and_then(|units| units.as_mapping_mut())
+            .and_then(|units| units.get_mut("unit_roots"))
+            .and_then(|roots| roots.as_mapping_mut())
+        {
+            for glob in &plan.unit_roots {
+                let key = normalize_unit_root_key(glob);
+                let key_value = serde_yml::Value::String(key);
+                if !roots.contains_key(&key_value) {
+                    let mut rule = serde_yml::Mapping::new();
+                    rule.insert(
+                        serde_yml::Value::String("from_manifest".into()),
+                        serde_yml::Value::Bool(true),
+                    );
+                    roots.insert(key_value, serde_yml::Value::Mapping(rule));
+                }
+            }
+        }
+    }
+    let out = serde_yml::to_string(&doc)
+        .map_err(|err| format!("control plane re-serialization failed: {err}"))?;
+    // Round-trip guard: the synthesized text must strict-parse again (and
+    // therefore load under ResolvedGlobalConfig's deny_unknown_fields).
+    parse_strict_yaml(&out, "synthesized control plane")?;
+    Ok(out)
+}
 
 /// Day-1 baseline entries from in-memory L1–L3 static checks over the
 /// snapshot (no pipeline binding: `cmd-scaffolder` cannot call
@@ -211,55 +398,32 @@ pub fn render_baseline(entries: &[BaselineEntry]) -> String {
     serde_json::to_string_pretty(&baseline).unwrap_or_else(|_| "{\n  \"schema_version\": 1,\n  \"entries\": []\n}".into())
 }
 
-/// AGENTS.md fence body for `init`, byte-identical in shape to
-/// `sync-harnesses`' `render_summary_fence` (mirrored here because the DAG
-/// law forbids `cmd-scaffolder` binding that plugin).
+/// Fenced summary body for `init`, rendered by the parity-mirrored
+/// `core/harness_render` module (single cmd-scaffolder copy of the
+/// `sync-harnesses::render_summary_fence` bytes; the DAG law forbids
+/// binding that plugin).
 pub fn render_init_fence_body(snapshot: &WorkspaceSnapshot) -> String {
-    let mut phases: Vec<(String, usize)> = Vec::new();
-    for unit in snapshot.units.values() {
-        match phases.iter_mut().find(|(p, _)| *p == unit.manifest.phase.0) {
-            Some((_, count)) => *count += 1,
-            None => phases.push((unit.manifest.phase.0.clone(), 1)),
-        }
-    }
-    phases.sort();
-    let posture: Vec<String> = phases
-        .iter()
-        .map(|(p, c)| format!("{p}:{c}"))
+    let units: Vec<RepoMapUnitEntry> = snapshot
+        .units
+        .values()
+        .map(|unit| RepoMapUnitEntry {
+            unit: kernel_ir::idl::workspace::UnitId(unit.manifest.id.0.clone()),
+            phase: unit.manifest.phase.clone(),
+            depends_on: unit.manifest.depends_on.iter().map(|pin| pin.contract_id.clone()).collect(),
+        })
         .collect();
-    let top = posture
-        .last()
-        .map(|p| p.split(':').next().unwrap_or("P0").to_string())
-        .unwrap_or_else(|| "P0".into());
-    let total: usize = phases.iter().map(|(_, c)| c).sum();
-    let mut lines: Vec<String> = Vec::new();
-    lines.push(format!("- **Active Phase:** `{top}` ({total} unit(s) at the top phase)."));
-    lines.push(format!("- **Phase Posture:** `{}`.", posture.join(" ")));
-    lines.push("- **DAG Law:** `domains/*` and `plugins/*` bind ONLY via `contracts/kernel-ir` and `contracts/plugin-abi`.".into());
-    lines.push("- **Resource Profile:** Default `LASAGNA_RES=min` (`just check`, `just build`).".into());
-    lines.join("\n")
+    super::harness_render::render_summary_fence_body(&RepoMapSummary {
+        units,
+        config: snapshot.config.clone(),
+    })
 }
 
 /// Inject (or append) the `<!-- lasagna:begin -->` fenced body into
-/// `AGENTS.md`, mirroring `sync-harnesses`' fence injection.
+/// `AGENTS.md`, via the parity-mirrored single copy in
+/// `core/harness_render` (byte-identical to `sync-harnesses`
+/// injection).
 pub fn inject_fence(existing: &str, fence_body: &str) -> String {
-    const BEGIN: &str = "<!-- lasagna:begin -->";
-    const END: &str = "<!-- lasagna:end -->";
-    match (existing.find(BEGIN), existing.find(END)) {
-        (Some(b), Some(e)) if e > b => {
-            let head = &existing[..b + BEGIN.len()];
-            let tail = &existing[e..];
-            format!("{head}\n{fence_body}\n{tail}")
-        }
-        _ => {
-            let mut out = existing.trim_end().to_string();
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&format!("\n{BEGIN}\n{fence_body}\n{END}\n"));
-            out
-        }
-    }
+    super::harness_render::inject_fence(existing, fence_body)
 }
 
 /// Canonical default control plane for bootstrap `lasagna init` on a repo
