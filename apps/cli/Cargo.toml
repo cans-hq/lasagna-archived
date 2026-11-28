@@ -43,6 +43,10 @@ plugin-sync-harnesses = { path = "../../plugins/sync-harnesses" }
 plugin-cmd-scaffolder = { path = "../../plugins/cmd-scaffolder" }
 blake3.workspace = true
 clap.workspace = true
+# p3 Agent 4 build-fix: `cli.wiring.rs` derives `Deserialize` on the
+# app-local lockfile ledger schema; `serde` was used without a direct
+# dependency, so the development baseline did not compile.
+serde.workspace = true
 serde_yml.workspace = true
 serde_json.workspace = true
 hex.workspace = true

@@ -13,7 +13,7 @@ use super::scaffold_plan::{
     augment_snapshot, schema_rank, BANNED_ID_SUFFIXES, BASELINE_REL, LOCKFILE_REL, REPO_MAP_REL,
 };
 use super::init_support::InitFlagPlan;
-use super::harness_render as harness;
+use super::templates as harness;
 
 /// Scaffold mass floor below which `init` emits the low-mass ROI warning
 /// (ARCH §8.6: repos under 5,000 LOC).

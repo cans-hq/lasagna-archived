@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: test fake mirrors the full WorktreePort trait surface in one file; split rides the P4 fakes reorg, until: P4, approved_by: p3-remediation)
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

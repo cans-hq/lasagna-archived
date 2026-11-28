@@ -2,7 +2,7 @@ use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::UnitState;
 use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
-use plugin_abi::idl::lang_shared::{module_in_unit, phase_schedules};
+use plugin_abi::idl::lang_eval::{module_in_unit, phase_schedules};
 use plugin_abi::idl::workspace_index::semantic_diag;
 use super::toml_text::{array_string_items, gather_value, pyproject_of, strip_env_marker, table_field, unquote_toml_key, unquote_value, strip_toml_comment};
 

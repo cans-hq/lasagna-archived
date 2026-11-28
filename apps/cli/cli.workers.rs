@@ -27,6 +27,11 @@ use domain_containment::ContainmentScopeHook;
 use domain_pipeline::adapters::fs_workspace::{
     FsWorkspaceReader, FsWorkspaceWriter, RayonTreeSitterPool,
 };
+// p3 Agent 4 build-fix: `WorkspaceReaderPort` (load_baseline) and
+// `ContractDiffHook` (diff_contracts) are trait methods used below; the
+// development baseline did not compile without their imports.
+use domain_pipeline::adapters::WorkspaceReaderPort;
+use plugin_abi::idl::hooks::ContractDiffHook;
 use domain_pipeline::flow::run_check::{execute_check_full, PipelinePorts};
 use plugin_ctx_bpe::CtxBpePlugin;
 use plugin_lang_go::LangGoPlugin;
@@ -37,14 +42,14 @@ use plugin_lifecycle_sdd::LifecycleSddPlugin;
 use plugin_rule_dag_purity::{RuleDagPurityCstPlugin, RuleDagPurityPlugin};
 use plugin_rule_topology::{RuleTopologyCstPlugin, RuleTopologyPlugin};
 use plugin_sync_harnesses::SyncHarnessesPlugin;
-use platform_cache::adapters::memory_store::MemoryCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 
 use super::wiring::{
     builtin_command_specs, builtin_rule_taxa, combined_window, containment_exit, decode_hex32,
     delegate_runner, die, emit_state_footer, format_str, format_str_cfg, graph_of, has_git_head,
-    hex_trace, parse_locked_source_uri, prep_die, prepare, prepare_for_check, report_page_window,
-    run_scaffolder_command, write_report, EXIT_FAULT, EXIT_LIFECYCLE, EXIT_TOPOLOGY, EXIT_USAGE,
+    hex_trace, parse_locked_source_uri, prep_die, prepare, prepare_for_check,
+    report_page_window, resolve_lifecycle_schema, run_scaffolder_command, unit_root_guards,
+    write_report, ModuleCache, EXIT_FAULT, EXIT_LIFECYCLE, EXIT_TOPOLOGY, EXIT_USAGE,
 };
 
 /// Window a `PromoteReport`'s blockers for display (WO Agent 4 task 2):
@@ -188,7 +193,10 @@ pub fn run_check_command(
     if l0_clean {
         ports = ports.with_l0_verified();
     }
-    let cache = MemoryCacheStore::default();
+    // Persistent module cache (p3 Agent 4 D1): `.lasagna/cache/modules/**`
+    // populated on cold runs and hit on warm runs, with a safe in-memory
+    // fallback when the cache dir is read-only/unwritable.
+    let cache = ModuleCache::open(root, &cfg);
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -226,7 +234,7 @@ pub fn run_check_command(
         prune_reason,
         hard_control_locks: cfg.containment.hard_control_locks.clone(),
     };
-    match execute_check_full(root, &opts, &ports, &hooks, Some(&scope_hook), Some(&cache)) {
+    match execute_check_full(root, &opts, &ports, &hooks, Some(&scope_hook), Some(cache.hook())) {
         Ok(mut report) => {
             let resolved = JsonlTelemetrySink::resolve_pagination(
                 page,
@@ -252,11 +260,16 @@ pub fn run_check_command(
                 Err(err) => return die(EXIT_FAULT, &format!("report render fault: {err:?}")),
             };
             let strip = output_path.is_some();
-            let live_files: Vec<PathBuf> = snap
-                .units
-                .values()
-                .flat_map(|u| u.layers.values().flatten().chain(u.root_files.iter()).cloned())
-                .collect();
+            // Live-source guard (p3 Agent 4 D2): unit ROOT dirs, not just
+            // the files that exist today — `--output domains/foo/new.json`
+            // lands under a unit root and is rejected even though the file
+            // itself does not exist yet.
+            let mut live_files: Vec<PathBuf> = unit_root_guards(&snap);
+            live_files.extend(
+                snap.units
+                    .values()
+                    .flat_map(|u| u.layers.values().flatten().chain(u.root_files.iter()).cloned()),
+            );
             let scope_label = scope_label(&opts.scope);
             if let Some(code) = write_report(
                 root,
@@ -321,7 +334,7 @@ pub fn run_ctx_command(
     // The assembled snapshot carries an empty lifecycle schema (phases are
     // resolved by LifecycleSddPlugin.describe); without this, ctx-bpe's
     // write_boundary sees no phases and writable_now/locked come out blank.
-    if let Err(err) = resolve_lifecycle_schema(&mut snap) {
+    if let Err(err) = resolve_lifecycle_schema(root, &mut snap) {
         return die(EXIT_LIFECYCLE, &err);
     }
     let reader = FsWorkspaceReader;
@@ -338,17 +351,18 @@ pub fn run_ctx_command(
         contract_diff: None,
     };
     let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), None, Some(snap.clone()));
-    // `check` and `ctx` share the module cache: the same staged CST
-    // modules back both commands instead of `ctx` re-parsing from scratch
-    // (codegendrop: dead None-cache inconsistency removed).
-    let cache = MemoryCacheStore::default();
+    // `check` and `ctx` share the persistent module cache (p3 Agent 4 D1):
+    // the same staged CST modules back both commands, cold runs populate
+    // `.lasagna/cache/modules/**` and warm runs hit it (the dead
+    // `None`-cache / ephemeral-cache inconsistency is gone).
+    let cache = ModuleCache::open(root, &cfg);
     let baseline = match reader.load_baseline(root) {
         Ok(baseline) => baseline,
         Err(err) => return die(EXIT_USAGE, &format!("baseline read fault: {err:?}")),
     };
     let baseline_digest = *blake3::hash(&serde_json::to_vec(&baseline).unwrap_or_default()).as_bytes();
     let modules = match domain_pipeline::flow::stage_dispatch::collect_cst_modules(
-        &ports, &hooks, &snap, Some(&cache), Some(baseline_digest),
+        &ports, &hooks, &snap, Some(cache.hook()), Some(baseline_digest),
     ) {
         Ok((modules, _)) => modules,
         Err(err) => return die(EXIT_USAGE, &format!("module staging fault: {err:?}")),
@@ -398,7 +412,7 @@ pub fn run_ctx_command(
                 output_path,
                 allow_out_of_scope,
                 output_path.is_some(),
-                &[],
+                &unit_root_guards(&snap),
             ) {
                 return die(code, "report sink rejected the output target");
             }
@@ -428,7 +442,7 @@ pub fn run_promote_command(
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
-    if let Err(err) = resolve_lifecycle_schema(&mut snap) {
+    if let Err(err) = resolve_lifecycle_schema(root, &mut snap) {
         return die(EXIT_LIFECYCLE, &err);
     }
     let Some(phase_raw) = phase else {
@@ -582,6 +596,7 @@ pub fn run_promote_command(
         output_path,
         allow_out_of_scope,
         exit_code,
+        &unit_root_guards(&snap),
     )
 }
 
@@ -641,6 +656,7 @@ fn promote_verify_failure(
         output_path,
         allow_out_of_scope,
         exit_code,
+        &[unit.root_dir.clone()],
     )
 }
 
@@ -765,6 +781,7 @@ fn emit_screen_report(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
     exit_code: u8,
+    unit_guards: &[PathBuf],
 ) -> ExitCode {
     let format = format_str(cfg, cli_format);
     let rendered = match JsonlTelemetrySink::render_screen_output_with_taxa(
@@ -785,7 +802,7 @@ fn emit_screen_report(
         output_path,
         allow_out_of_scope,
         output_path.is_some(),
-        &[],
+        unit_guards,
     ) {
         return die(code, "report sink rejected the output target");
     }
@@ -864,7 +881,8 @@ fn verify_unit_before_promote(
     // full L1–L5 check runs against a snapshot where this unit already
     // carries the target phase, plus the lifecycle entry gates and the
     // TransitionPlan gates. L0 was verified once by the caller's prepare().
-    let cache = MemoryCacheStore::default();
+    // Persistent module cache (p3 Agent 4 D1), same as `check`.
+    let cache = ModuleCache::open(root, cfg);
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -882,7 +900,7 @@ fn verify_unit_before_promote(
         target,
         &hooks,
         Some(&scope_hook),
-        Some(&cache),
+        Some(cache.hook()),
         &lifecycle,
         true,
         JsonlTelemetrySink::new_trace_id(),
@@ -909,7 +927,8 @@ fn verify_wave_before_promote(
     snap: &WorkspaceSnapshot,
     target: &PhaseId,
 ) -> Result<(), (u8, Vec<Diagnostic>, UnitId)> {
-    let cache = MemoryCacheStore::default();
+    // Persistent module cache (p3 Agent 4 D1), same as `check`.
+    let cache = ModuleCache::open(root, cfg);
     let scope_hook = ContainmentScopeHook;
     let languages: [&dyn plugin_abi::idl::hooks::LanguagePlugin; 4] =
         [&LangRustPlugin, &LangTypeScriptPlugin, &LangGoPlugin, &LangPythonPlugin];
@@ -926,7 +945,7 @@ fn verify_wave_before_promote(
         target,
         &hooks,
         Some(&scope_hook),
-        Some(&cache),
+        Some(cache.hook()),
         &lifecycle,
         JsonlTelemetrySink::new_trace_id(),
     ) {
@@ -1000,7 +1019,7 @@ pub fn run_demote_command(
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
-    if let Err(err) = resolve_lifecycle_schema(&mut snap) {
+    if let Err(err) = resolve_lifecycle_schema(root, &mut snap) {
         return die(EXIT_LIFECYCLE, &err);
     }
     let target = PhaseId(phase.to_string());
@@ -1087,6 +1106,7 @@ pub fn run_demote_command(
         output_path,
         allow_out_of_scope,
         exit_code,
+        &unit_root_guards(&snap),
     )
 }
 
@@ -1237,7 +1257,7 @@ pub fn run_sweep_command(
                 output_path,
                 allow_out_of_scope,
                 output_path.is_some(),
-                &[],
+                &unit_root_guards(&_snap),
             ) {
                 return die(code, "report sink rejected the output target");
             }
@@ -1264,6 +1284,7 @@ pub fn run_external_command(
     args: &[String],
     scope: ExecutionScope,
     output_path: Option<&str>,
+    cli_format: Option<&str>,
 ) -> ExitCode {
     let Some(verb) = args.first() else {
         return die(EXIT_USAGE, "external command requires a verb");
@@ -1291,7 +1312,7 @@ pub fn run_external_command(
             &format!("command `{verb}` does not opt into --scope (supports_scope: false)"),
         );
     }
-    super::wiring::dispatch_builtin_command(&spec, root, args, &scope, output_path)
+    super::wiring::dispatch_builtin_command(&spec, root, args, &scope, output_path, cli_format)
 }
 
 /// `lasagna init` (bootstrap + already-initialized paths).
@@ -1309,7 +1330,7 @@ pub fn run_init_command(
     // runs unchanged (no verification re-run: a re-stamped lockfile is
     // a working-tree mutation the L0 gate would rightly fault).
     if root.join("lasagna.yaml").is_file() {
-        return run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None);
+        return run_scaffolder_command(root, &argv, cli_format, output_path, allow_out_of_scope, None);
     }
     let exit = super::wiring::bootstrap_init(root, &argv, output_path, allow_out_of_scope);
     if exit != ExitCode::SUCCESS {
@@ -1357,19 +1378,19 @@ pub fn run_init_command(
 }
 
 pub fn run_scaffold_command(
-    root: &Path, args: &[String], _cli_format: Option<&str>, output_path: Option<&str>,
+    root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
-    run_scaffolder_command(root, args, output_path, allow_out_of_scope, None)
+    run_scaffolder_command(root, args, cli_format, output_path, allow_out_of_scope, None)
 }
 
 pub fn run_domain_command(
-    root: &Path, args: &[String], _cli_format: Option<&str>, output_path: Option<&str>,
+    root: &Path, args: &[String], cli_format: Option<&str>, output_path: Option<&str>,
     allow_out_of_scope: bool,
 ) -> ExitCode {
     let mut argv = vec!["domain".to_string()];
     argv.extend_from_slice(args);
-    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None)
+    run_scaffolder_command(root, &argv, cli_format, output_path, allow_out_of_scope, None)
 }
 
 pub fn run_preset_command(
@@ -1386,7 +1407,7 @@ pub fn run_preset_command(
         limit,
         format: format_str_cfg(cli_format),
     };
-    run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, Some(pagination))
+    run_scaffolder_command(root, &argv, cli_format, output_path, allow_out_of_scope, Some(pagination))
 }
 
 pub fn run_contract_command(
@@ -1444,7 +1465,7 @@ pub fn run_contract_command(
                 output_path,
                 allow_out_of_scope,
                 output_path.is_some(),
-                &[],
+                &unit_root_guards(&snap),
             ) {
                 return die(code, "report sink rejected the output target");
             }
@@ -1453,7 +1474,7 @@ pub fn run_contract_command(
         "add" | "extract" | "pin" => {
             let mut argv = vec!["contract".to_string()];
             argv.extend_from_slice(args);
-            run_scaffolder_command(root, &argv, output_path, allow_out_of_scope, None)
+            run_scaffolder_command(root, &argv, cli_format, output_path, allow_out_of_scope, None)
         }
         other => die(EXIT_USAGE, &format!("unknown contract subcommand `{other}` (diff|add|extract|pin)")),
     }
@@ -1645,6 +1666,7 @@ fn plugin_doctor(
         output_path,
         allow_out_of_scope,
         exit_code,
+        &unit_root_guards(&snap),
     )
 }
 
@@ -1655,7 +1677,7 @@ fn plugin_doctor(
 /// refused offline (Exit 7) — the frozen `PluginsConfig` contract carries
 /// no remote section, so remote fetch stays unwired.
 fn plugin_remote_verb(root: &Path, verb: &str, args: &[String]) -> ExitCode {
-    let (cfg, _snap) = match prepare(root) {
+    let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
@@ -1690,10 +1712,26 @@ fn plugin_remote_verb(root: &Path, verb: &str, args: &[String]) -> ExitCode {
         }
         None => {}
     }
+    // p3 Agent 4 D2 (remote plugin verbs): `fetch`/`add`/`update`/
+    // `remove` refuse the mutation offline (Exit 7) — remote plugin
+    // materialization is Post-v1.0 (there is no dynamic loading surface;
+    // built-ins are statically linked). The refusal message is the help/
+    // error CONTRACT: it names the exact offline reason, the local
+    // alternatives (`plugin list` / `plugin doctor`), and — when the
+    // lockfile carries locked pins — says so explicitly instead of a
+    // generic "registry is unwired" stub.
+    let locked_count = snap.locked_plugins.len();
     die(
         7,
         &format!(
-            "plugin {verb} refused: offline runtime — the remote plugin registry is unwired (frozen plugins config has no remote section); built-ins are statically linked and the lasagna.lock plugin ledger is local-only. Pin validation ran: OK."
+            "plugin {verb} refused: offline runtime — remote plugin sources are not materialized in this build (Post-v1.0). {}Run `lasagna plugin doctor` to verify the locked pins or `lasagna plugin list` to enumerate them. Pin validation ran: OK.",
+            if locked_count > 0 {
+                format!(
+                    "The lockfile carries {locked_count} locked plugin pin(s) whose sources stay immutable in lasagna.lock; fetching their bytes requires the unwired remote materializer. "
+                )
+            } else {
+                "No locked remote plugins are recorded in lasagna.lock. ".to_string()
+            }
         ),
     )
 }

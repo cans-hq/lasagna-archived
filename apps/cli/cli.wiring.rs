@@ -15,7 +15,7 @@ use kernel_ir::idl::workspace::{
     DomainId, LockfilePresetEntry, LockedPlugin, LockedPreset, PluginHookKind, SourceUri,
     WorkspaceSnapshot,
 };
-use plugin_abi::idl::hooks::{CommandPlugin, CommandSpec, ReportSink, ScopeVerifyHook};
+use plugin_abi::idl::hooks::{CommandPlugin, CommandSpec, LifecyclePlugin, ReportSink, ScopeVerifyHook};
 use serde::Deserialize;
 
 use domain_containment::flow::guard_scope::check_out_of_scope_output;
@@ -24,7 +24,7 @@ use domain_pipeline::adapters::fs_workspace::{FsWorkspaceReader, OsDelegateRunne
 use domain_pipeline::adapters::{SnapshotAssemblerPort, WorkspaceReaderPort};
 use plugin_cmd_scaffolder::CmdScaffolderPlugin;
 use plugin_lifecycle_sdd::LifecycleSddPlugin;
-use platform_cache::adapters::ModuleCacheStore;
+use platform_cache::adapters::{DiskCacheStore, ModuleCacheStore};
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 use platform_telemetry::core::sarif::RuleTaxonomy;
 
@@ -181,6 +181,57 @@ pub(crate) fn delegate_runner(cfg: &ResolvedGlobalConfig) -> OsDelegateRunner {
     OsDelegateRunner::new().with_env_scrub(cfg.containment.isolation.env_scrub.clone())
 }
 
+/// Persistent module cache for every CLI worker (p3 Agent 4 D1):
+/// `DiskCacheStore::open(root/<platform.cache_dir>)` layers
+/// `.lasagna/cache/modules/**` on the in-process map so cold runs populate
+/// the disk tier and warm runs hit it. A read-only or unwritable cache
+/// dir must not fail the check: opening falls back to the ephemeral
+/// `MemoryCacheStore` with a stderr WARN (pipeline cache-write errors are
+/// already non-fatal; corrupt entries are dropped as misses).
+pub(crate) enum ModuleCache {
+    Disk(DiskCacheStore),
+    Memory(platform_cache::adapters::MemoryCacheStore),
+}
+
+impl ModuleCache {
+    pub(crate) fn open(root: &Path, cfg: &ResolvedGlobalConfig) -> Self {
+        match DiskCacheStore::open(root.join(&cfg.platform.cache_dir)) {
+            Ok(store) => ModuleCache::Disk(store),
+            Err(err) => {
+                eprintln!(
+                    "lasagna: WARN disk cache at {} unavailable ({:?}); using the in-memory cache for this run",
+                    root.join(&cfg.platform.cache_dir).display(),
+                    err
+                );
+                ModuleCache::Memory(platform_cache::adapters::MemoryCacheStore::default())
+            }
+        }
+    }
+
+    /// The pipeline-side view (`execute_check_full` / `collect_cst_modules`
+    /// take `Option<&dyn ModuleCacheHook>`).
+    pub(crate) fn hook(&self) -> &dyn kernel_ir::idl::module_ir::ModuleCacheHook {
+        match self {
+            ModuleCache::Disk(store) => store,
+            ModuleCache::Memory(store) => store,
+        }
+    }
+
+    fn get_lifecycle(&self, key: &[u8; 32]) -> Result<Option<kernel_ir::idl::lifecycle::LifecycleSchema>, kernel_ir::idl::module_ir::CacheError> {
+        match self {
+            ModuleCache::Disk(store) => ModuleCacheStore::get_lifecycle(store, key),
+            ModuleCache::Memory(store) => ModuleCacheStore::get_lifecycle(store, key),
+        }
+    }
+
+    fn put_lifecycle(&self, key: &[u8; 32], schema: &kernel_ir::idl::lifecycle::LifecycleSchema) -> Result<(), kernel_ir::idl::module_ir::CacheError> {
+        match self {
+            ModuleCache::Disk(store) => ModuleCacheStore::put_lifecycle(store, key, schema),
+            ModuleCache::Memory(store) => ModuleCacheStore::put_lifecycle(store, key, schema),
+        }
+    }
+}
+
 /// The `lasagna.lock` ledger (p3stab A4-T4): the app-local strict schema
 /// accepting the plugins ledger alongside presets. The frozen
 /// `LockfileManifest` contract is presets-only, so the app parses the
@@ -223,10 +274,29 @@ fn parse_hook_kind(raw: &str) -> Option<PluginHookKind> {
 fn locked_state_of(
     root: &Path,
     cfg: &ResolvedGlobalConfig,
+    bootstrap_init: bool,
 ) -> Result<(BTreeMap<String, LockedPreset>, BTreeMap<String, LockedPlugin>), String> {
     let mut presets = BTreeMap::new();
-    let Ok(raw) = fs::read_to_string(root.join(&cfg.plugins.lockfile)) else {
-        return Ok((presets, BTreeMap::new()));
+    // Fail closed on an unreadable lockfile (p3 Agent 4 D2): the CLI and
+    // MCP readers must behave identically — a configured `lasagna.lock`
+    // that cannot be read is a control-plane fault, never silent
+    // degradation to empty pins. The single exception is the initial
+    // `bootstrap_init` (a fresh repo has no lockfile yet; the scaffolder
+    // writes it in the same 2PC batch). A merely missing lockfile on a
+    // bootstrapped repo is already faulted by the L0 lockfile-presence
+    // gate before this reader runs.
+    let raw = match fs::read_to_string(root.join(&cfg.plugins.lockfile)) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && bootstrap_init => {
+            return Ok((presets, BTreeMap::new()));
+        }
+        Err(err) => {
+            return Err(format!(
+                "cannot read configured lockfile {} ({}): failing closed — empty pins would silently unpin every preset/plugin",
+                root.join(&cfg.plugins.lockfile).display(),
+                err
+            ));
+        }
     };
     // A present-but-malformed lockfile is a control-plane fault (strict
     // local schema: unknown fields fail loudly), never silently degraded
@@ -303,7 +373,7 @@ fn parse_source_uri(raw: &str) -> Option<SourceUri> {
     } else if let Some(rest) = raw.strip_prefix("https://") {
         parse_https_uri(rest)
     } else {
-        raw.strip_prefix("local:").map(parse_local_uri)
+        raw.strip_prefix("local:").and_then(parse_local_uri)
     }
 }
 
@@ -338,8 +408,22 @@ fn parse_https_uri(rest: &str) -> Option<SourceUri> {
     Some(SourceUri::Https { url: format!("https://{url_part}"), sha256 })
 }
 
-fn parse_local_uri(rest: &str) -> SourceUri {
-    SourceUri::Local { path: PathBuf::from(rest) }
+fn parse_local_uri(rest: &str) -> Option<SourceUri> {
+    // Strict local pins (p3 Agent 4 D2, parity with mcp-server.wiring.rs):
+    // empty, rooted, and parent-escaping paths are floating/unparsable —
+    // the CLI and MCP validators must reject the identical grammar.
+    if rest.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(rest);
+    let escapes = path.has_root()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::Prefix(_)));
+    if escapes {
+        return None;
+    }
+    Some(SourceUri::Local { path })
 }
 
 pub(crate) fn decode_hex32(raw: &str) -> Result<[u8; 32], String> {
@@ -352,7 +436,7 @@ fn assemble_workspace_snapshot(root: &Path, cfg: &ResolvedGlobalConfig) -> Resul
     // Snapshot assembly lives in the pipeline adapter behind
     // SnapshotAssemblerPort (WO-3.3.1); the app binds the lockfile's
     // preset pins into typed locked state.
-    let (locked_presets, locked_plugins) = locked_state_of(root, cfg)?;
+    let (locked_presets, locked_plugins) = locked_state_of(root, cfg, false)?;
     domain_pipeline::adapters::fs_snapshot::FsSnapshotAssembler
         .assemble_snapshot(root, cfg, &locked_presets, &locked_plugins)
         .map_err(|err| format!("{err:?}"))
@@ -527,6 +611,37 @@ fn ext_of(format: &str) -> &'static str {
     }
 }
 
+/// Resolve `target` against the canonical root with the deepest EXISTING
+/// ancestor canonicalized (p3 Agent 4 D2): `..` segments and symlinked
+/// directory components collapse to the physical path, while the tail the
+/// filesystem has not created yet is preserved verbatim so a not-yet-
+/// existing `--output domains/foo/new.json` still compares under the unit
+/// root guard.
+fn canonical_target(canon_root: &Path, target: &Path) -> PathBuf {
+    let absolute = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        canon_root.join(target)
+    };
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe = absolute.clone();
+    while !probe.exists() {
+        let Some(parent) = probe.parent().map(Path::to_path_buf) else {
+            break;
+        };
+        if let Some(name) = probe.file_name() {
+            tail.push(name.to_os_string());
+        }
+        probe = parent;
+    }
+    let base = fs::canonicalize(&probe).unwrap_or(probe);
+    let mut resolved = base;
+    for segment in tail.iter().rev() {
+        resolved.push(segment);
+    }
+    resolved
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_report(
     root: &Path,
@@ -539,7 +654,10 @@ pub(crate) fn write_report(
     output_path: Option<&str>,
     allow_out_of_scope: bool,
     strip_ansi: bool,
-    live_unit_files: &[PathBuf],
+    // Guarded live-source paths: callers pass unit ROOT DIRS (plus, for
+    // `check`, the staged live files) — a target under any of them is a
+    // live-source write even when the file does not exist yet.
+    live_unit_guards: &[PathBuf],
 ) -> Option<u8> {
     let format = format_str(cfg, cli_format);
     let cli_target = output_path
@@ -581,12 +699,21 @@ pub(crate) fn write_report(
     } else {
         PathBuf::from(raw_target)
     };
+    // Canonical comparison basis (p3 Agent 4 D2): lexical-only comparison
+    // misses real containment escapes through symlinked roots (`/var` vs
+    // `/private/var`) and relative targets. The root is canonicalized and
+    // the target's deepest EXISTING ancestor is canonicalized with the
+    // non-existing tail re-joined, so the guard evaluates the path the
+    // filesystem will actually write. The write itself still goes to the
+    // caller's original target path.
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_target = canonical_target(&canon_root, &target);
     if let Err(err) = check_out_of_scope_output(
-        root,
-        &target,
-        &root.join(&cfg.reporting.output_dir),
+        &canon_root,
+        &canon_target,
+        &canon_root.join(&cfg.reporting.output_dir),
         &cfg.containment.hard_control_locks,
-        live_unit_files,
+        live_unit_guards,
         &cfg.reporting.filename_template,
         allow_out_of_scope,
     ) {
@@ -672,10 +799,13 @@ pub(crate) fn graph_of(snap: &WorkspaceSnapshot) -> DomainGraph {
     }
     DomainGraph { nodes, edges }
 }
-pub(crate) fn resolve_lifecycle_schema(snap: &mut WorkspaceSnapshot) -> Result<(), String> {
+pub(crate) fn resolve_lifecycle_schema(
+    root: &Path,
+    snap: &mut WorkspaceSnapshot,
+) -> Result<(), String> {
     let lifecycle = LifecycleSddPlugin;
     let cfg_value = serde_json::to_value(&snap.config).map_err(|err| format!("config serialize: {err}"))?;
-    let cache = MemoryCacheStore::default();
+    let cache = ModuleCache::open(root, &snap.config);
     let mut key_parts: Vec<u8> = Vec::new();
     key_parts.extend_from_slice(snap.config.lifecycle.plugin.as_bytes());
     key_parts.extend_from_slice(snap.config.lifecycle.preset.as_bytes());
@@ -741,9 +871,18 @@ struct CliReportSink<'a> {
     root: &'a Path,
     cfg: &'a ResolvedGlobalConfig,
     command: &'a str,
+    /// The resolved `--format` (p3 Agent 4 D2): the sink used to hardcode
+    /// `"json"`, silently ignoring the requested format for extension
+    /// synthesis (`report-….{ext}`) and sarif bypass decisions.
+    format: String,
     output_path: Option<&'a str>,
     allow_out_of_scope: bool,
     pagination: Option<SinkPagination>,
+    /// Unit root dirs: any `--output` target landing under one of them is a
+    /// live-source write and is rejected (mirrors `run_check_command`'s
+    /// live-file guard, but covering whole unit roots, not just files that
+    /// happen to exist today).
+    unit_root_guards: Vec<PathBuf>,
 }
 impl CliReportSink<'_> {
     /// Apply the CLI page window to an `ActionReceiptReport` envelope when
@@ -789,7 +928,7 @@ impl ReportSink for CliReportSink<'_> {
         match write_report(
             self.root,
             self.cfg,
-            Some("json"),
+            Some(self.format.as_str()),
             self.command,
             "global",
             &hex_trace(trace),
@@ -797,7 +936,7 @@ impl ReportSink for CliReportSink<'_> {
             self.output_path,
             self.allow_out_of_scope,
             self.output_path.is_some(),
-            &[],
+            &self.unit_root_guards,
         ) {
             Some(code) => Err(plugin_abi::idl::hooks::PluginErr {
                 code: "REPORT_SINK_REJECTED".into(),
@@ -807,13 +946,33 @@ impl ReportSink for CliReportSink<'_> {
         }
     }
 }
+/// Statically linked `CommandPlugin`s (p3 Agent 4 D2): the registration
+/// table every builtin subcommand dispatch resolves against — the dispatch
+/// site no longer hardcodes `CmdScaffolderPlugin`, so a second command
+/// plugin joins by extending this one table (spec parity rides on
+/// `builtin_command_specs`, which derives from the same list).
+const BUILTIN_COMMAND_PLUGINS: [&dyn CommandPlugin; 1] = [&CmdScaffolderPlugin];
+
+fn command_plugin_for(spec: &plugin_abi::idl::hooks::CommandSpec) -> Option<&'static dyn CommandPlugin> {
+    BUILTIN_COMMAND_PLUGINS
+        .into_iter()
+        .find(|plugin| plugin.spec().name == spec.name)
+}
+
 pub(crate) fn dispatch_builtin_command(
-    _spec: &plugin_abi::idl::hooks::CommandSpec,
+    spec: &plugin_abi::idl::hooks::CommandSpec,
     root: &Path,
     args: &[String],
     scope: &kernel_ir::idl::telemetry::ExecutionScope,
     output_path: Option<&str>,
+    cli_format: Option<&str>,
 ) -> ExitCode {
+    let Some(plugin) = command_plugin_for(spec) else {
+        return die(
+            EXIT_USAGE,
+            &format!("command `{}` is registered in the spec table but has no linked CommandPlugin", spec.name),
+        );
+    };
     let (cfg, snap) = match prepare(root) {
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
@@ -821,17 +980,26 @@ pub(crate) fn dispatch_builtin_command(
     let sink = CliReportSink {
         root,
         cfg: &cfg,
-        command: "scaffold",
+        command: &spec.name,
+        format: format_str(&cfg, cli_format),
         output_path,
         allow_out_of_scope: false,
         pagination: None,
+        unit_root_guards: unit_root_guards(&snap),
     };
-    let exit = CommandPlugin::run(&CmdScaffolderPlugin, args, Some(&snap), Some(scope.clone()), Some(&sink));
+    let exit = CommandPlugin::run(plugin, args, Some(&snap), Some(scope.clone()), Some(&sink));
     ExitCode::from(exit.0)
 }
+/// Unit root dirs of every mapped unit — the live-source guard basis for
+/// report-sink targets (a path under any of these is a source-tree write).
+pub(crate) fn unit_root_guards(snap: &WorkspaceSnapshot) -> Vec<PathBuf> {
+    snap.units.values().map(|unit| unit.root_dir.clone()).collect()
+}
+
 pub(crate) fn run_scaffolder_command(
     root: &Path,
     argv: &[String],
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
     pagination: Option<SinkPagination>,
@@ -840,7 +1008,7 @@ pub(crate) fn run_scaffolder_command(
         Ok(pair) => pair,
         Err(err) => return prep_die(err),
     };
-    run_scaffolder_with_snapshot(root, argv, &cfg, &snap, output_path, allow_out_of_scope, pagination)
+    run_scaffolder_with_snapshot(root, argv, &cfg, &snap, cli_format, output_path, allow_out_of_scope, pagination)
 }
 
 fn run_scaffolder_with_snapshot(
@@ -848,6 +1016,7 @@ fn run_scaffolder_with_snapshot(
     argv: &[String],
     cfg: &ResolvedGlobalConfig,
     snap: &WorkspaceSnapshot,
+    cli_format: Option<&str>,
     output_path: Option<&str>,
     allow_out_of_scope: bool,
     pagination: Option<SinkPagination>,
@@ -856,9 +1025,11 @@ fn run_scaffolder_with_snapshot(
         root,
         cfg,
         command: "scaffold",
+        format: format_str(cfg, cli_format),
         output_path,
         allow_out_of_scope,
         pagination,
+        unit_root_guards: unit_root_guards(snap),
     };
     let exit = CommandPlugin::run(&CmdScaffolderPlugin, argv, Some(snap), None, Some(&sink));
     ExitCode::from(exit.0)
@@ -895,7 +1066,7 @@ pub(crate) fn bootstrap_init(
         Ok(cfg) => cfg,
         Err(err) => return die(EXIT_USAGE, &format!("default control plane template is not schema-valid: {err}")),
     };
-    let (presets, plugins) = match locked_state_of(root, &cfg) {
+    let (presets, plugins) = match locked_state_of(root, &cfg, true) {
         Ok(pair) => pair,
         Err(err) => return die(EXIT_USAGE, &err),
     };
@@ -905,10 +1076,10 @@ pub(crate) fn bootstrap_init(
         Ok(snap) => snap,
         Err(err) => return die(EXIT_USAGE, &format!("snapshot assembly fault: {err:?}")),
     };
-    if let Err(err) = resolve_lifecycle_schema(&mut snap) {
+    if let Err(err) = resolve_lifecycle_schema(root, &mut snap) {
         return die(EXIT_LIFECYCLE, &err);
     }
-    run_scaffolder_with_snapshot(root, argv, &cfg, &snap, output_path, allow_out_of_scope, None)
+    run_scaffolder_with_snapshot(root, argv, &cfg, &snap, None, output_path, allow_out_of_scope, None)
 }
 /// Does the repo have a resolvable git HEAD (a commit whose tree the L0
 /// scope verification can diff against)? `.git/HEAD` either points at a
@@ -935,7 +1106,10 @@ pub(crate) fn has_git_head(root: &Path) -> bool {
         .unwrap_or(false)
 }
 pub(crate) fn builtin_command_specs() -> Vec<CommandSpec> {
-    vec![CmdScaffolderPlugin.spec()]
+    BUILTIN_COMMAND_PLUGINS
+        .into_iter()
+        .map(|plugin| plugin.spec())
+        .collect()
 }
 
 /// `format_str` without a loaded config: the scaffolder path runs before a

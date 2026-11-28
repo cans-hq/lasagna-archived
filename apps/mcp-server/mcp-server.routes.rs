@@ -48,7 +48,7 @@ fn handle_request(root: &PathBuf, raw: &str, respond: &mut dyn FnMut(String)) ->
             "serverInfo": { "name": "lasagna-mcp", "version": env!("CARGO_PKG_VERSION") }
         }))),
         "ping" => respond(jsonrpc_ok(id, json!({}))),
-        "tools/list" => respond(jsonrpc_ok(id, json!({ "tools": wiring::list_tool_definitions(root) }))),
+        "tools/list" => respond(jsonrpc_ok(id, json!({ "tools": contracts::list_tool_definitions(root) }))),
         "tools/call" => {
             let tool = params.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
             let args = params.get("arguments").cloned().unwrap_or(json!({}));

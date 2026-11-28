@@ -150,6 +150,20 @@ plugins_config:
     # p3stab A4-T5: `purity_banned_in_core` intentionally absent — the
     # structural default (BANNED_PURE_CALLS) in rule-dag-purity is the
     # canonical ban list per lasagna.yaml.tmpl.
+  # p3 Agent 4 D3: explicit instead of implicit. `rule_of_three` declares
+  # the clone-detector knobs the plugin reads (enabled/min_domains/
+  # min_ast_nodes); the values mirror the structural defaults
+  # (MIN_DISTINCT_UNITS=3, MIN_SUBTREE_NODES=40) so behavior is unchanged
+  # while the config surface is now discoverable.
+  rule-topology:
+    rule_of_three: { enabled: true, min_domains: 3, min_ast_nodes: 40 }
+  # p3 Agent 4 D3: the rule-dag-purity section is declared explicitly, but
+  # the `non_suppressible_rules` / `max_pragma_horizon_phases` split keys
+  # stay OUT (codegendrop A1): the frozen kernel-ir contract test
+  # `plugins_config_carries_no_split_pragma_keys` forbids yaml-pinning
+  # them — the non-suppressible floor is the plugin's built-in default,
+  # not a list that can drift against it.
+  rule-dag-purity: {}
 lifecycle:
   plugin: lifecycle-sdd
   preset: "local:builtin/sdd-5"

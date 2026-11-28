@@ -112,7 +112,10 @@ fn sse_reader_rejects_oversized_content_length_with_413() {
     stream.flush().expect("flush request");
     let mut response = String::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !response.contains("\r\n\r\n") && std::time::Instant::now() < deadline {
+    // p3 Agent 4 test fix: read through the HEADERS until the JSON body
+    // lands (the old loop stopped at the `\r\n\r\n` terminator, so the
+    // 413 body was never asserted).
+    while !response.contains("payload too large") && std::time::Instant::now() < deadline {
         let mut byte = [0u8; 1];
         match stream.read(&mut byte) {
             Ok(0) | Err(_) => break,
@@ -169,9 +172,13 @@ fn tools_call_runs_l0_before_reading_lasagna_yaml() {
     }
     let _ = child.kill();
     let _ = child.wait();
+    // p3 Agent 4 test fix: the surfaced diagnostic is the L0 integrity
+    // fault (exit 6) — assert on the fault identity, not the literal word
+    // "tamper" (the kernel wording is "mutated outside a stamped
+    // transaction").
     let lowered = line.to_lowercase();
     assert!(
-        lowered.contains("hard_lock_tamper") || lowered.contains("tamper"),
-        "dirty lasagna.yaml surfaces the L0 tamper, got: {line}"
+        lowered.contains("l0 integrity fault") || lowered.contains("hard_lock_tamper") || lowered.contains("exit 6"),
+        "dirty lasagna.yaml surfaces the L0 hard-lock fault, got: {line}"
     );
 }

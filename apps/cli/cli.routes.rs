@@ -177,16 +177,27 @@ fn main() -> ExitCode {
     }
     // Parse-time flag rejections (Exit 1, never silent no-ops): `mcp`
     // rejects every report/pagination flag (JSON-RPC is the sink), `ctx`
-    // and the transition/report commands are not paginated — `--page` /
-    // `--limit` are honored by `check` only and refused everywhere else
-    // instead of being silently dropped (codegendrop: consistent reject).
+    // and the unpaginated scaffolder commands are refused `--page` /
+    // `--limit` instead of silently dropping them (codegendrop: consistent
+    // reject). ARCH §4.2 (p3 Agent 4 D2 drift fix): the paginated surface
+    // is `check`, `promote`, `demote`, `contract`, `preset`, `plugin` —
+    // the transition reports and list-shaped screens honor the window;
+    // `ctx`, `sweep`, `init`, `domain`, `scaffold` are not paginated.
     let (page_set, limit_set) = (cli.page.is_some(), cli.limit.is_some());
-    let paginated = matches!(cli.command, Commands::Check { .. });
+    let paginated = matches!(
+        cli.command,
+        Commands::Check { .. }
+            | Commands::Promote { .. }
+            | Commands::Demote { .. }
+            | Commands::Contract { .. }
+            | Commands::Preset { .. }
+            | Commands::Plugin { .. }
+    );
     if matches!(cli.command, Commands::Mcp { .. }) && (output.is_some() || page_set || limit_set) {
         return wiring::die(1, "`mcp` rejects --output/--page/--limit (JSON-RPC is the sink)");
     }
     if !paginated && (page_set || limit_set) {
-        return wiring::die(1, "--page/--limit paginate `check` diagnostics only; this command is not paginated");
+        return wiring::die(1, "--page/--limit paginate list-shaped reports only (check, promote, demote, contract, preset, plugin); this command is not paginated");
     }
     match cli.command {
         Commands::Check {
@@ -226,6 +237,6 @@ fn main() -> ExitCode {
         Commands::Contract { args } => workers::run_contract_command(&root, &args, format, output, allow_out, page, limit),
         Commands::Plugin { args } => workers::run_plugin_command(&root, &args, format, output, allow_out, page, limit),
         Commands::Mcp { stdio, sse } => workers::run_mcp_command(stdio, sse.as_deref()),
-        Commands::External(args) => workers::run_external_command(&root, &args, scope, output),
+        Commands::External(args) => workers::run_external_command(&root, &args, scope, output, format),
     }
 }

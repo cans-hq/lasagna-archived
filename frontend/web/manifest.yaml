@@ -4,13 +4,18 @@ language: typescript
 contract_mode: consumer
 reachability:
   discovery: static
-allowed_layers: [routes, components, hooks, tests]
+allowed_layers:
+- routes
+- components
+- hooks
+- tests
 layout: dir
 phase: P0
 owns:
-  - workspace-hud-ui
+- workspace-hud-ui
 depends_on:
-  - contract_id: contracts.kernel-ir
-    pinned_abi_hash: "319dde85e7d8572a52d36bda8f20371932e746a19d962563c4e09f58fa15736f"
+- contract_id: contracts.kernel-ir
+  pinned_abi_hash: '49c04eb9227cb48690037ce0a3a057d1b1087ccd4abab7cc0674cfbe469072c6'
 quarantined_fakes: {}
-phase_anchors: {P0: "13496185994271083d2fff43097489de43a95835"}
+phase_anchors:
+  P0: '13496185994271083d2fff43097489de43a95835'

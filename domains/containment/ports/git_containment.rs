@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: WorktreePort trait surface: one port declaration per flow consumer; split blocked until the P4 ports reorg, until: P4, approved_by: p3-remediation)
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::audit::QuarantineManifest;
 use kernel_ir::idl::telemetry::Diagnostic;

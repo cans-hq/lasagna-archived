@@ -3,7 +3,7 @@ use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::UnitState;
 use kernel_ir::idl::lifecycle::PhaseId;
 use plugin_abi::idl::hooks::SemanticEvalInput;
-use plugin_abi::idl::lang_shared::{module_in_unit, phase_schedules};
+use plugin_abi::idl::lang_eval::{module_in_unit, phase_schedules};
 use plugin_abi::idl::workspace_index::semantic_diag;
 use super::resolver::module_path_of;
 

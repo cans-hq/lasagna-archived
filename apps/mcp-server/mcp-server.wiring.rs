@@ -4,6 +4,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use kernel_ir::idl::workspace::{LockfilePresetEntry, LockedPlugin, LockedPreset, PluginHookKind, SourceUri};
+use platform_cache::adapters::memory_store::MemoryCacheStore;
+use platform_cache::adapters::{DiskCacheStore, ModuleCacheStore};
+use plugin_abi::idl::hooks::LifecyclePlugin;
 
 fn decode_hex_n<const N: usize>(raw: &str) -> Option<[u8; N]> {
     if raw.len() != N * 2 || !raw.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -159,9 +162,18 @@ pub(crate) fn locked_state_of(
     cfg: &kernel_ir::idl::config::ResolvedGlobalConfig,
 ) -> Result<(BTreeMap<String, LockedPreset>, BTreeMap<String, LockedPlugin>), String> {
     let mut presets = BTreeMap::new();
-    let Ok(raw) = std::fs::read_to_string(root.join(&cfg.plugins.lockfile)) else {
-        return Ok((presets, BTreeMap::new()));
-    };
+    // Fail closed on an unreadable lockfile (p3 Agent 4 D2, parity with
+    // apps/cli): a configured `lasagna.lock` that cannot be read is a
+    // control-plane fault, never silent degradation to empty pins (the CLI
+    // keeps a bootstrap-init-only exception; the MCP surface has no
+    // bootstrap path, so it fails closed unconditionally).
+    let raw = std::fs::read_to_string(root.join(&cfg.plugins.lockfile)).map_err(|err| {
+        format!(
+            "cannot read configured lockfile {} ({}): failing closed — empty pins would silently unpin every preset/plugin",
+            root.join(&cfg.plugins.lockfile).display(),
+            err
+        )
+    })?;
     // A present-but-malformed lockfile is a control-plane fault (strict
     // local schema: unknown fields fail loudly), never silently degraded
     // to empty pins.
@@ -213,50 +225,14 @@ pub fn resolve_transport(_root: &Path, _stdio: bool, sse: Option<&str>) -> McpTr
     }
 }
 
-fn tool_def(name: &str, description: &str, properties: &[(&str, &str)]) -> Value {
-    let props = properties
-        .iter()
-        .map(|(key, kind)| (key.to_string(), json!({ "type": kind })))
-        .collect::<serde_json::Map<String, Value>>();
-    json!({
-        "name": name,
-        "description": description,
-        "inputSchema": {
-            "type": "object",
-            "properties": props,
-            "required": [],
-        }
-    })
-}
-
-/// Core tool definitions (ARCH §4.3). The dynamic `cmd-*` index lookup is
-/// retired with the plugin-registry unwiring (codegendrop): only the
-/// statically linked tools answer. p3stab A4-T3 MCP tool parity: the
-/// demote / domain-add / preset / plugin surfaces join the tool set.
-pub fn list_tool_definitions(_root: &Path) -> Vec<Value> {
-    let tools = vec![
-        tool_def("lasagna_check", "Run the L0-L6 gate and return structured diagnostics with the state footer", &[("scope", "string"), ("strict", "boolean"), ("base", "string"), ("affected", "boolean")]),
-        tool_def("lasagna_ctx", "Pack workspace context with write locks and token budget counts", &[("domain", "string"), ("layer", "string"), ("tier", "string"), ("budget", "boolean")]),
-        tool_def("lasagna_promote", "Execute the target-phase gate check and update the unit manifest to the target phase", &[("unit", "string"), ("phase", "string"), ("dry_run", "boolean"), ("sign", "boolean"), ("sig", "string")]),
-        tool_def("lasagna_demote", "Soft-demote a unit to a lower phase; restore: true rewinds to the target phase anchor (ANCHOR_MISSING when unanchored)", &[("unit", "string"), ("phase", "string"), ("reason", "string"), ("cascade", "boolean"), ("restore", "boolean"), ("sign", "boolean"), ("sig", "string")]),
-        tool_def("lasagna_sweep", "Clean out-of-scope debris within the active worktree (quarantine, non-destructive)", &[("restore", "string"), ("force", "boolean"), ("reason", "string")]),
-        tool_def("lasagna_domain_add", "Scaffold a new P0 domain skeleton (manifest.yaml + AGENT.md + REPO_MAP.md regen) through cmd-scaffolder", &[("id", "string"), ("lang", "string"), ("layout", "string")]),
-        tool_def("lasagna_preset", "Preset control surface (list / validate / pin) through cmd-scaffolder", &[("verb", "string"), ("preset", "string")]),
-        tool_def("lasagna_plugin", "Plugin control surface: list built-ins and locked plugins, or run the offline/immutable pin doctor", &[("verb", "string"), ("id", "string")]),
-        tool_def("lasagna_contract_diff", "Return semantic AST drift between refs with the consumer blast radius", &[("base", "string"), ("target", "string"), ("allow_contract_change", "boolean")]),
-        tool_def("lasagna_contract_pin", "Update consumer pinned_abi_hash to the current contract ABI and check diamond parity", &[("contract", "string"), ("scope", "string"), ("all", "boolean"), ("reason", "string")]),
-    ];
-    tools
-}
-
 /// Dispatch a tool call; the JSON-RPC error tuple carries the MCP error code.
 pub fn dispatch_tool_call(root: &Path, tool: &str, args: &Value) -> Result<Value, (i64, String)> {
     match tool {
         "lasagna_check" => super::workers::tool_check(root, args),
         "lasagna_ctx" => super::workers::tool_ctx(root, args),
         "lasagna_promote" => super::promote::tool_promote(root, args),
-        "lasagna_demote" => super::promote::tool_demote(root, args),
-        "lasagna_sweep" => super::workers::tool_sweep(root, args),
+        "lasagna_demote" => super::contracts::tool_demote(root, args),
+        "lasagna_sweep" => super::contracts::tool_sweep(root, args),
         "lasagna_domain_add" => super::workers::tool_domain_add(root, args),
         "lasagna_preset" => super::workers::tool_preset(root, args),
         "lasagna_plugin" => super::workers::tool_plugin(root, args),
@@ -264,4 +240,87 @@ pub fn dispatch_tool_call(root: &Path, tool: &str, args: &Value) -> Result<Value
         "lasagna_contract_pin" => super::contracts::tool_contract_pin(root, args),
         other => Err((-32601, format!("unknown tool `{other}`"))),
     }
+}
+
+/// Persistent module cache (p3 Agent 4 D1, parity with apps/cli):
+/// `DiskCacheStore::open(root/<platform.cache_dir>)` layers
+/// `.lasagna/cache/modules/**` on the in-process map; a read-only or
+/// unwritable cache dir degrades to the ephemeral `MemoryCacheStore`
+/// instead of failing the tool call.
+pub(crate) enum ModuleCache {
+    Disk(DiskCacheStore),
+    Memory(MemoryCacheStore),
+}
+
+impl ModuleCache {
+    pub(crate) fn open(root: &Path, cfg: &kernel_ir::idl::config::ResolvedGlobalConfig) -> Self {
+        match DiskCacheStore::open(root.join(&cfg.platform.cache_dir)) {
+            Ok(store) => ModuleCache::Disk(store),
+            Err(err) => {
+                eprintln!(
+                    "lasagna-mcp: WARN disk cache at {} unavailable ({:?}); using the in-memory cache for this call",
+                    root.join(&cfg.platform.cache_dir).display(),
+                    err
+                );
+                ModuleCache::Memory(MemoryCacheStore::default())
+            }
+        }
+    }
+
+    /// The pipeline-side view (`execute_check_full` / `collect_cst_modules`
+    /// / `verify_*_before_promote` take `Option<&dyn ModuleCacheHook>`).
+    pub(crate) fn hook(&self) -> &dyn kernel_ir::idl::module_ir::ModuleCacheHook {
+        match self {
+            ModuleCache::Disk(store) => store,
+            ModuleCache::Memory(store) => store,
+        }
+    }
+
+    pub(crate) fn get_lifecycle(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<Option<kernel_ir::idl::lifecycle::LifecycleSchema>, kernel_ir::idl::module_ir::CacheError> {
+        match self {
+            ModuleCache::Disk(store) => ModuleCacheStore::get_lifecycle(store, key),
+            ModuleCache::Memory(store) => ModuleCacheStore::get_lifecycle(store, key),
+        }
+    }
+
+    pub(crate) fn put_lifecycle(
+        &self,
+        key: &[u8; 32],
+        schema: &kernel_ir::idl::lifecycle::LifecycleSchema,
+    ) -> Result<(), kernel_ir::idl::module_ir::CacheError> {
+        match self {
+            ModuleCache::Disk(store) => ModuleCacheStore::put_lifecycle(store, key, schema),
+            ModuleCache::Memory(store) => ModuleCacheStore::put_lifecycle(store, key, schema),
+        }
+    }
+}
+
+/// Resolve the lifecycle schema through the persistent cache (p3 Agent 4
+/// D1, parity with cli.wiring.rs::resolve_lifecycle_schema): keyed by the
+/// lifecycle config bytes, `describe` runs once per config — not once per
+/// tool call.
+pub(crate) fn resolve_lifecycle(
+    root: &Path,
+    cfg: &kernel_ir::idl::config::ResolvedGlobalConfig,
+) -> Result<kernel_ir::idl::lifecycle::LifecycleSchema, String> {
+    let cfg_value = serde_json::to_value(cfg).map_err(|err| format!("config serialize: {err}"))?;
+    let cache = ModuleCache::open(root, cfg);
+    let mut key_parts: Vec<u8> = Vec::new();
+    key_parts.extend_from_slice(cfg.lifecycle.plugin.as_bytes());
+    key_parts.extend_from_slice(cfg.lifecycle.preset.as_bytes());
+    if let Ok(section) = serde_json::to_vec(&cfg.lifecycle) {
+        key_parts.extend_from_slice(&section);
+    }
+    let key = blake3::hash(&key_parts);
+    if let Ok(Some(schema)) = cache.get_lifecycle(key.as_bytes()) {
+        return Ok(schema);
+    }
+    let schema = plugin_lifecycle_sdd::LifecycleSddPlugin
+        .describe(&cfg_value)
+        .map_err(|err| err.message)?;
+    let _ = cache.put_lifecycle(key.as_bytes(), &schema);
+    Ok(schema)
 }

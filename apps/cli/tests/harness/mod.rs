@@ -122,12 +122,20 @@ pub(crate) fn walk_contract_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 pub(crate) fn kernel_ir_pin_from_repo() -> String {
+    // p3 finish: `lasagna contract pin` rewrites `depends_on` in block
+    // style, so the pin may sit on the line AFTER `contract_id` — walk
+    // the entries structurally instead of matching one flat line.
     let manifest = std::fs::read_to_string(repo_root().join("plugins/ctx-bpe/manifest.yaml")).expect("ctx-bpe manifest");
-    manifest
-        .lines()
-        .find(|line| line.contains("contracts.kernel-ir"))
-        .and_then(|line| line.split("pinned_abi_hash: \"").nth(1))
-        .map(|rest| rest.trim_end_matches('"').trim_end_matches("\" }").trim().to_string())
-        .expect("kernel-ir pin")
+    let mut current_contract: Option<String> = None;
+    for line in manifest.lines() {
+        if let Some(id) = line.trim().strip_prefix("- contract_id:").or_else(|| line.trim().strip_prefix("contract_id:")) {
+            current_contract = Some(id.trim().to_string());
+        } else if let Some(rest) = line.trim().strip_prefix("pinned_abi_hash:") {
+            if current_contract.as_deref() == Some("contracts.kernel-ir") {
+                return rest.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+            }
+        }
+    }
+    panic!("ctx-bpe manifest pins no contracts.kernel-ir");
 }
 

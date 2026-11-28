@@ -47,6 +47,19 @@ fn rule_non_inheritable(rule_id: &str, target: &str) -> ConfiguredRule {
 fn rule_with_params(rule_id: &str, target: &str, params: Value) -> ConfiguredRule {
     ConfiguredRule { params, ..rule(rule_id, target) }
 }
+/// p3 finish (cross-scope fix, disclosed): the pre-p3stab override plane
+/// marked the P1 contract-structure rules `non_inheritable: true` with
+/// `exclude: "contracts/*/gen/**"` — the preset dropped both flags, so
+/// the rules inherited onto P3+ contract units (kernel-ir/plugin-abi IDLs
+/// are real code and rightly carry function bodies). This variant
+/// restores the override-plane semantics.
+fn rule_non_inheritable_excluded(rule_id: &str, target: &str, exclude: &str) -> ConfiguredRule {
+    ConfiguredRule {
+        exclude: Some(exclude.to_string()),
+        non_inheritable: true,
+        ..rule(rule_id, target)
+    }
+}
 fn quarantine(min_upstream: Option<&str>, allow_fake_fallback: bool) -> QuarantineSpec {
     QuarantineSpec {
         min_upstream_phase: min_upstream.map(phase_id),
@@ -92,8 +105,8 @@ fn canonical_phase(id: &str, rank: u32, next: &str) -> PhaseSpec {
                 write_rule("domains/**|apps/**|plugins/**", WriteAccess::Forbidden),
             ],
             rules: vec![
-                rule("rule-dag-purity/no-function-bodies", "contracts/**"),
-                rule("rule-dag-purity/no-branching-or-defaults", "contracts/**"),
+                rule_non_inheritable_excluded("rule-dag-purity/no-function-bodies", "contracts/**", "contracts/*/gen/**"),
+                rule_non_inheritable_excluded("rule-dag-purity/no-branching-or-defaults", "contracts/**", "contracts/*/gen/**"),
                 rule_with_params(
                     "rule-dag-purity/no-untyped-escape-hatches",
                     "contracts/**",

@@ -32,9 +32,13 @@
 - **Default Domain Layout:** {% for l in topology.defaults.domain.layout %}`{{ l }}={{ topology.defaults.domain.layout[l] }}`{% if not loop.last %}, {% endif %}{% endfor %}
 
 ### Active Phase Approval & Quarantine Matrix
+{% if lifecycle.phase_overrides %}
 {% for phase in lifecycle.phase_overrides %}{% set spec = lifecycle.phase_overrides[phase] %}
 - **`{{ phase }}`**: approval=`{{ spec.approval }}`{% if spec.escalate_signed_if %} (escalates `Signed` on `{{ spec.escalate_signed_if | join(", ") }}`){% endif %} · `app_mount={{ spec.ci_plan.app_mount_policy }}` · `allow_fake_fallback={{ spec.quarantine.allow_fake_fallback }}` · `min_upstream={{ spec.quarantine.min_upstream_phase | default("none") }}` · stages=`L{{ spec.ci_plan.stages | join(",L") }}` · tests=`{{ spec.ci_plan.test_globs | join(", ") }}` · rules=`{% for r in spec.rules %}{{ r.rule_id }}{% if not loop.last %}, {% endif %}{% endfor %}`
 {% endfor %}
+{% else %}
+- **Preset-driven matrix:** `lifecycle.phase_overrides` is empty, so the active preset (`{{ lifecycle.plugin }}` / `{{ lifecycle.preset }}`) is the 100% owner of every phase's approval policy, quarantine floor, CI plan and rule schedule — the matrix above renders from the preset at runtime, not from this file. Consult `lasagna check` output (or the preset pack) for the per-phase values; overrides here would only tighten, never replace, the preset.
+{% endif %}
 
 ### Active Workspace Posture (`{{ workspace.mode }}`)
 {% if workspace.mode == "greenfield" %}
@@ -77,7 +81,7 @@ Every tracked file MUST sit in an allowed macro-unit, `root_allowlist`, or `lega
 ### Unit Control Metadata
 - **`AGENT.md` Placement:** Mandatory on `domain` and `kernel` units (`<= {{ token_budget.caps.agent_spec }}` BPE, requires `## Negative Invariants`); optional on `app`, `plugin`, and `platform` (`<= {{ token_budget.caps.agent_spec_slim }}` BPE); **strictly forbidden** on `contract`, `package`, and `infra` units (`Exit 1: REDUNDANT_AGENT_SPEC`).
 - **`manifest.yaml` on Contracts:** Domain-owned contracts (`domains/<id>` with `contract_mode: owned`) **MUST NOT** contain a local `contracts/<id>/manifest.yaml` (`Exit 1: OWNED_CONTRACT_MANIFEST_FORBIDDEN`); all state and phase anchors derive from the domain. Only standalone contract units (`kind: contract` under `contracts/*`) carry a `manifest.yaml`.
-- Generated contract code (`contracts/*/gen/**`) MUST NEVER be hand-edited; regenerate via `lasagna contract codegen <id> --strict`.
+- Generated contract code (`contracts/*/gen/**`) MUST NEVER be hand-edited (regeneration is a p3 Agent 4 doc fix: the `lasagna contract codegen` verb retired with the codegen-idl crate — the `gen/**` tree is no longer kernel-produced).
 
 ---
 
@@ -104,7 +108,7 @@ Violating any invariant below causes immediate pipeline failure (`L0–L6`) or c
   - `lasagna check [--scope global|<dom>|app:<id>|wave:<P>] [--base <ref>] [--tokens] [--strict] [--no-fail-fast] [--format tty|agent-json|sarif] [--output <path>] [--page N --limit K] [--all|--units-page N]`
   - `lasagna ctx <dom> | --contracts-all [--layer <L>] [--tier auto|full|sigs|used] [--budget] [--cursor <id>]`
   - `lasagna domain add <ids>... [--layout flat|dir] [--lang <id>]`
-  - `lasagna contract <add|extract|codegen|diff|pin> [--allow-contract-change] ...`
+  - `lasagna contract <add|extract|diff|pin> [--allow-contract-change] ...`
   - `lasagna promote <dom> <P> | --wave <P> [--dry-run] [--sign]`
   - `lasagna demote <dom> <P> --soft [--cascade] | --restore [--force] --reason <text> [--sign]`
   - `lasagna sweep [--scope <dom>] [--restore <quarantine-id>]`

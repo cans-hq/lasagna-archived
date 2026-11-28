@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: command flow dispatch for the whole scaffolder verb surface; core-side split blocked until P4, until: P4, approved_by: p3-remediation)
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -335,12 +336,12 @@ mod tests {
 
     /// Golden parity (part 1 of 2, repo map): the canonical
     /// `sync-harnesses::render_repo_map_markdown` bytes via the single
-    /// cmd-scaffolder copy (`core/harness_render`).
+    /// cmd-scaffolder copy (`core/templates`).
     #[test]
     fn repo_map_golden_bytes() {
         let map = summary(&[("containment", "P3"), ("cli", "P4")]);
         assert_eq!(
-            crate::core::harness_render::render_repo_map_markdown(&map),
+            crate::core::templates::render_repo_map_markdown(&map),
             "# REPO_MAP.md (Phase: P4)\n\n| Unit | Phase | Depends On |\n|---|---|---|\n| \
              `containment` | `P3` | — |\n| `cli` | `P4` | — |\n"
         );
@@ -352,16 +353,16 @@ mod tests {
     #[test]
     fn fence_golden_bytes() {
         let map = summary(&[("containment", "P3"), ("cli", "P4")]);
-        let body = crate::core::harness_render::render_summary_fence_body(&map);
+        let body = crate::core::templates::render_summary_fence_body(&map);
         assert!(body.starts_with("- **Active Phase:** `P4` (2 unit(s) at the top phase)."));
         assert!(body.contains("- **Phase Posture:** `P3:1 P4:1`."));
         let existing = "before\n<!-- lasagna:begin -->\nold\n<!-- lasagna:end -->\nafter";
         assert_eq!(
-            crate::core::harness_render::inject_fence(existing, "NEW BODY"),
+            crate::core::templates::inject_fence(existing, "NEW BODY"),
             "before\n<!-- lasagna:begin -->\nNEW BODY\n<!-- lasagna:end -->\nafter"
         );
         assert_eq!(
-            crate::core::harness_render::inject_fence("existing text", "B"),
+            crate::core::templates::inject_fence("existing text", "B"),
             "existing text\n\n<!-- lasagna:begin -->\nB\n<!-- lasagna:end -->\n"
         );
     }

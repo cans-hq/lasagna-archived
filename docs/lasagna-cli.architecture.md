@@ -52,7 +52,7 @@ Autonomous agents routinely attempt accidental or heuristic bypasses during erro
 | Subsystem | Linux (`x86_64-unknown-linux-{gnu,musl}`, `aarch64-unknown-linux-gnu`) | macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) | Windows (`x86_64-pc-windows-msvc`) |
 |---|---|---|---|
 | **Binary Linkage** | Static `musl` (embedded grammars) or dynamic `glibc >= 2.31` | Dynamic `libSystem` | Static CRT (`/MT`) MSVC |
-| **Timeout Termination** | `setpgid` + `SIGKILL` | `setpgid` + `SIGKILL` | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject` |
+| **Timeout Termination** | `setpgid` + `SIGKILL` | `wait_timeout` + `kill()` (group leader) | **Post-v1.0 / Cut:** `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject` is unwired — the delegate runner bounds every wait with `wait_timeout` and kills the child, no Windows JobObject path exists (p3 Agent 4 D3) |
 | **File Locking** | `flock` | `flock` | `LockFileEx` |
 | **Atomic File Writes** | `.{name}.{pid}.tmp` + `sync_all` + `rename` | `.{name}.{pid}.tmp` + `sync_all` + `rename` | `.{name}.{pid}.tmp` + `sync_all` + `rename` w/ lock-retry backoff |
 | **Shim Resolution** | Direct binary / `PATH` via `which` | Direct binary / `PATH` via `which` | `PATHEXT` (`.exe`/`.cmd`/`.bat`) via `which` (no `cmd.exe /c`) |
@@ -104,7 +104,7 @@ Autonomous agents routinely attempt accidental or heuristic bypasses during erro
 lasagna-cli/
 ├── Cargo.toml                   # Workspace root & shared dependency versions
 ├── lasagna.yaml                 # Budgets, unit_roots ("domains/*": from_manifest), extensions: plugins
-├── docs/test-plan/     # Declarative scenario catalogue, JSON schema & deslopify harness (root_allowlist)
+├── docs/test-plan/     # Declarative scenario catalogue & JSON schemas (root_allowlist); the deslopify mutant harness and catalogue.smoke runner are **Post-v1.0 / Cut** (p3 Agent 4 D3)
 ├── infra/                       # Workspace container & deployment specs
 ├── REPO_MAP.md                  # Auto-generated workspace index
 ├── AGENTS.md                    # Root agent instructions
@@ -128,7 +128,7 @@ lasagna-cli/
 │
 ├── domains/                     # Lean microkernel units (kind: kernel)
 │   ├── pipeline/                # L0–L6 fail-fast orchestrator, rayon pool, native tree-sitter host
-│   ├── plugin-registry/         # Discovery, .lasagna/plugins.idx, SHA-256/ABI verification, dispatch
+│   ├── plugin-registry/         # **Post-v1.0 / Cut (codegendrop):** removed with the dynamic registry — discovery/pins live in the app-local lasagna.lock ledger readers (p3 Agent 4 D3)
 │   └── containment/             # Git scope diff guard, worktree sweep, atomic promote/demote anchors
 │
 ├── plugins/                     # First-class built-in plugins (kind: plugin, contract_mode: consumer)
@@ -351,9 +351,13 @@ pub struct ImportEdge {
 }
 
 pub struct ResolvedGlobalConfig {
+    pub schema_version: u32,
+    pub workspace: Option<WorkspaceModeConfig>,     // greenfield | brownfield
     pub topology: TopologyConfig,
+    pub contracts: ContractsGlobalConfig,           // default_mode, default_max_dependents, modes
     pub namespaces: NamespacesConfig,
     pub reachability: ReachabilityConfig,
+    pub token_budget: TokenBudgetConfig,            // tokenizer, caps, context_packing (§3 sync, p3 Agent 4 D3)
     pub lifecycle: LifecycleConfig,
     pub containment: ContainmentConfig,
     pub plugins: PluginsConfig,
@@ -478,6 +482,7 @@ pub struct ConfiguredRule {
     pub target: String,
     pub exclude: Option<String>,
     pub params: serde_json::Value,
+    pub non_inheritable: bool,   // true = the rule applies to its declaring phase only (§3.1 sync, p3 Agent 4 D3)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -779,8 +784,8 @@ Reserved kernel verbs cannot be overridden by plugins:
 | `lasagna promote <dom> <phase> \| --wave <phase>` | `--dry-run`, `--sign`, `--sig <path>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `lifecycle-*`, `sync-harnesses`, `telemetry` | Evaluates target-phase entry gates, advances phase, regenerates `REPO_MAP.md`, and syncs harnesses. Omitting target exits 1. |
 | `lasagna demote <dom> <phase>` | `--reason <text>`, `--soft [--cascade]` \| `--restore [--force]`, `--sign`, `--sig <path>`, `--output <path>`, `--page <N>`, `--limit <K>` | `containment`, `lifecycle-*`, `sync-harnesses`, `telemetry` | Enforces `max(current, target)` approval and syncs harnesses. `--output` writes `DemotionPlan` + `ArtifactRef` hashes. |
 | `lasagna sweep` | `[--restore <quarantine-id>]`, `--force --reason <text>`, `[--scope <dom>]`, `--output <path>` | `containment` | Non-destructive quarantine moves out-of-scope diffs, boundary violations, and untracked debris to `.lasagna/quarantine/` (`§8.3`). `--output` writes reverted paths + `ArtifactRef` hashes. Handles Windows file-lock contention via bounded backoff retries. |
-| `lasagna preset` | `add <uri> \| update <id> \| list \| validate`; `--output <path>`, `--page <N>`, `--limit <K>` on `list`/`validate` | `cmd-scaffolder`, `lifecycle-*` | Installs, updates, and validates preset bundles. `list`/`validate` emit paged diagnostics. `add`/`update` emit summary logs. |
-| `lasagna plugin` | `add \| list \| update \| remove \| doctor \| fetch [--frozen]`; `--output <path>`, `--page <N>`, `--limit <K>` on `list`/`doctor` | `plugin-registry`, `telemetry` | Manages lockfile, preset pre-fetching, ABI health, cache. `list`/`doctor` paged; mutating verbs emit summary logs. |
+| `lasagna preset` | `list` \| `validate` \| `pin <id> --reason <txt>`; `--output <path>`, `--page <N>`, `--limit <K>` | `cmd-scaffolder`, `lifecycle-*` | Lists and validates the locked preset pins; `pin` re-pins a preset onto the lockfile (remote preset sources are refused offline). `add`/`update` are **Post-v1.0 / Cut** with the plugin registry (p3 Agent 4 D3). |
+| `lasagna plugin` | `list \| doctor` (local); `fetch \| add \| update \| remove` validate pins offline then refuse with Exit 7; `--output <path>`, `--page <N>`, `--limit <K>` on `doctor` | `cmd-scaffolder`, `telemetry` | `list`/`doctor` enumerate built-ins and the lasagna.lock plugin ledger (immutable-pin health). The remote verbs enforce offline/immutable pins (floating URI or zero digest → Exit 7) and refuse the mutation with the materializer-Post-v1.0 error contract (p3 Agent 4 D2). |
 | `lasagna mcp` | `--stdio` \| `--sse <addr>` | `apps/mcp-server` | Launches native MCP server harness. JSON-RPC is the sink; report flags are **rejected** (Exit 1). |
 
 ### 4.2 Dynamic Plugin Command Routing (`cmd-*`)
@@ -946,7 +951,7 @@ All functions inside `domains/*/core/` and `plugins/*/core/` accept immutable `c
 Implements `[WP §8.3]`. Execution short-circuits immediately after the first stage producing `Severity::Error` (bypassed only via `--no-fail-fast`). **Regardless of early exit, `apps/cli` MUST emit the `CheckStateFooter` (`§3.4`) and flush `TraceSpan`/`AuditEvent` telemetry (`§6.5`) before terminating.**
 When `--scope` is omitted, validation runs globally across all workspace units, verifying each file strictly against its unit's declared current phase and formatting output as a paginated Phase HUD.
 On a passing run (`Exit 0`), local `lasagna check` atomically refreshes `REPO_MAP.md` and syncs harnesses (unless `--no-sync`) if the snapshot hash changed; `lasagna check --strict` asserts `REPO_MAP.md` byte-parity and fails (`Exit 1`) on drift without writing to disk.
-Pre-pipeline **Layer 0 (`<2ms`)** verifies `.lasagna/**` and `containment.hard_control_locks` (`lasagna.yaml`, `lasagna.lock`, and unfenced regions of `AGENTS.md`) against the head anchor—aborting with Exit 6 `HARD_LOCK_TAMPER` on tamper before reading `.lasagna/plugins.idx` or `.lasagna/cache/*`, and enforcing strict allocation bounds on `bincode` deserialization. Unit `**/manifest.yaml` and `**/AGENT.md` are validated at L1/L6; `REPO_MAP.md` is exempt in non-main worktrees.
+Pre-pipeline **Layer 0 (`<2ms`)** verifies `.lasagna/**` and `containment.hard_control_locks` (`lasagna.yaml`, `lasagna.lock`, and unfenced regions of `AGENTS.md`) against the head anchor—aborting with Exit 6 `HARD_LOCK_TAMPER` on tamper before reading `.lasagna/cache/*`, and enforcing strict allocation bounds on `bincode` deserialization (`.lasagna/plugins.idx` retired with the plugin registry). Unit `**/manifest.yaml` and `**/AGENT.md` are validated at L1/L6; `REPO_MAP.md` is exempt in non-main worktrees.
 
 **Report sink write** occurs after the highest-priority exit code is finalized (`§9.3`) and before process termination. Serialization follows `--format`; destination follows `--output`; both are orthogonal. Writes are atomic (`.{filename}.{pid}.tmp → sync_all → rename` with Windows `PermissionDenied` exponential backoff retry) unless `reporting.atomic_write: false`. Pagination is bypassed for file sinks and `sarif` per `§4.0.2`. The `CheckStateFooter` is emitted on **every** exit path (`§6.1` invariant) — to stderr when a file sink is active.
 
@@ -993,7 +998,7 @@ When `--scope` is omitted, validation runs globally across all workspace units (
 * **Compiled Lifecycle Schema (`.lasagna/cache/lifecycle/<blake3(preset_sha256 || phase_overrides)>.bin`):** Caches merged `LifecycleSchema` (`preset` + `phase_overrides`) so L1–L3 and L6 read boundary locks, `approval` parity, and AST rules in `<1ms` without spawning plugins.
 * **Worktree Head Anchor:** Evaluates dirty paths strictly against the worktree start commit SHA.
 * **Legacy Baseline Ratchet (`.lasagna/baseline.json`):** Keyed by `(rule_id, file, normalized_ast_hash)`; frozen at `P3+`. `lasagna check` passes baselined errors as debt, failing immediately on net-new violations.
-* **Plugin Command Index (`.lasagna/plugins.idx`):** Pre-parsed registry of external `cmd-*` `CommandSpec` definitions (`§4.2`), keeping core startup under `3ms`.
+* **Plugin Command Index (`.lasagna/plugins.idx`):** **Post-v1.0 / Cut (p3 Agent 4 D3):** retired with the plugin registry — builtin `CommandPlugin`s are statically linked and resolved from the compile-time registration table in `apps/cli/cli.wiring.rs` (startup stays O(1)).
 * **Ephemeral Map Handling:** In non-main working trees, `REPO_MAP.md` is generated on demand into `.lasagna/cache/REPO_MAP.md` (`lasagna ctx --map`) to eliminate worktree merge conflicts. Root `REPO_MAP.md` parity is checked on `main` integration passes only.
 * **Audit Log:** `.lasagna/audit/events.jsonl` records lifecycle transitions and pre-sweep diff hashes.
 
@@ -1136,7 +1141,7 @@ When `--preset <uri>` is supplied to `init`:
 #### A. Management Lifecycle (`lasagna plugin`)
 * `add <uri>`: Refused under the offline runtime mandate — lockfile mutations require a signed, online transaction.
 * `list` / `doctor`: Inspects lockfile pins (presets + built-in entries), validates immutable source URIs, and reports ABI health. `doctor` exits `7` on mutable or unpinned sources.
-* `fetch [--frozen]`: Pre-downloads and verifies all locked presets into `.lasagna/cache/sources/` (refused while `plugins.remote.enforce_offline_runtime: true`).
+* `fetch [--frozen]`: **Post-v1.0 / Cut as a network verb (p3 Agent 4 D2):** the retired `plugins.remote` section carried the download policy; today `fetch` validates the provided `--source`/`--sha256` pins offline and refuses the mutation with Exit 7 (remote materialization is unwired — built-ins are statically linked and the lockfile ledger stays local-only).
 * **Offline Runtime Mandate:** CLI verification pipelines (`check`, `promote`, `demote`, `ctx`) run strictly offline. All remote assets MUST exist in local cache with verified checksums.
 
 #### B. Runtime Execution Model (Built-In, In-Process)
@@ -1182,10 +1187,10 @@ Automatically invoked by `init`, `domain add`, `promote`, `demote`, and `check` 
 * **Normalized Compiler Parsers:** Thin adapters resolve `spec.program` via `which::which` (supporting Windows `PATHEXT` `.exe`/`.cmd`/`.bat` shims without spawning `cmd.exe /c`) and execute directly via OS `Command::new(resolved).args(&spec.args)` with injected `spec.env` (`isolation_env`). Shell invocation (`sh -c`, `bash -c`, `cmd /c`) is strictly forbidden.
 
 ### 8.5 Scaffolder Template Engine (`plugins/cmd-scaffolder`)
-Embeds `minijinja` blueprints via `include_dir!` (`ts-api`, `rust-workspace`, `go-service`, `python-worker`) plus built-in lifecycle presets (`sdd-5`, `lean-4`, `lib-3`) and supports `lasagna preset list|validate|add|update` for custom org topology/lifecycle packs. Scaffolded `AGENTS.md` and `AGENT.md` templates emit the mandatory `## Negative Invariants` heading. Generated output contains **zero references or dependencies** on `lasagna` (`[WP §8.1]`).
+Embeds one `minijinja` blueprint (`include_str!`, `assets/domain_agent.md.tmpl`) for scaffolded `AGENT.md` files plus the single built-in lifecycle preset (`sdd-5`); `lasagna preset list|validate|pin` covers the locked-preset surface. **Post-v1.0 / Cut (p3 Agent 4 D3):** the `include_dir!` polyglot blueprints (`ts-api`, `rust-workspace`, `go-service`, `python-worker`), the `lean-4`/`lib-3` presets and `preset add|update` for custom org packs are unwired. Scaffolded `AGENT.md` templates emit the mandatory `## Negative Invariants` heading. Generated output contains **zero references or dependencies** on `lasagna` (`[WP §8.1]`).
 
 ### 8.6 Brownfield Onboarding & TTY Protocol (`apps/cli` & `plugins/cmd-scaffolder`)
-* **Interactive Terminal Split-Pane (`apps/cli`):** On bare `lasagna init` with TTY, launches `crossterm`/`ratatui` UI displaying live repo tree preview, detected workspace crates, and preset selection. Non-TTY or `--yes` executes headless.
+* **Interactive Terminal Split-Pane (`apps/cli`):** **Post-v1.0 / Cut (p3 Agent 4 D3):** the `crossterm`/`ratatui` split-pane wizard is unwired — `lasagna init` always executes headless (`--yes` accepted for script parity), writing the control plane through the 2PC scaffolder batch.
 * **LOC Disqualification Gate:** If sniffed repo mass is $< 5,000$ LOC, emits mandatory low-mass ROI warning prior to blueprint generation.
 
 ### 8.7 `lasagna init` Transactional Backend Sequence
@@ -1198,7 +1203,7 @@ The `init` backend operates as an atomic two-phase commit (2PC) pipeline inside 
    - Sniffs existing AI harnesses (`AGENTS.md`).
 
 2. **Preset Fetch & Lock Pinning:**
-   - Resolves target `preset` (builtin or remote `SourceUri`). Asserts immutable commit SHA.
+   - Resolves target `preset` (builtin `local:builtin/sdd-5` or a locked immutable `SourceUri`). Asserts immutable pin (remote preset sources are refused offline).
    - Calculates `preset_sha256 = blake3(preset_bundle_bytes)`.
    - Staged write: Prepares `lasagna.lock` pinning resolved preset digest and builtin plugin capabilities.
 
@@ -1258,7 +1263,7 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 
 | Code | Meaning | Primary Subsystem | Priority |
 |---|---|---|---|
-| **`7`** | Plugin / Lockfile / Disk Fault | `plugin-registry` / `platform` | 1 (Highest) |
+| **`7`** | Plugin / Lockfile / Disk Fault | app-local lockfile ledger readers / `platform` (the `plugin-registry` crate is **Post-v1.0 / Cut**) | 1 (Highest) |
 | **`6`** | Scope / Git Containment Violation | `containment` | 2 |
 | **`3`** | Dependency / Purity / Ast Violation | `rule-dag-purity` / `pipeline` | 3 |
 | | *(Fails: DAG cycles, cross-unit imports, `LEGACY_IMPORT_CONTAGION`, `TEST_IN_PRODUCTION_LAYER_FORBIDDEN`, `PREMATURE_TESTS` (AST), `PREMATURE_DOMAIN_TESTS` (AST), `IMPL_FORBIDDEN_IN_P2`, `CORE_IMPURE_CALL`, `FLOW_PURITY_LEAK`, `IO_IN_LOOP_DETECTED`, `LOSSY_PRIMITIVE_TYPE`, `NoExportAliasing`, `NoPrematureCaching`, `RequireBoundedIo`, `NoUnboundedQueries`, `RequireIdempotentMutations`, `RequireValidPortBoundaries`, `NoHighCardinalityLabels`, `NoSqlAliasMasking`, `ABI_PIN_MISMATCH`)* | | |
@@ -1309,7 +1314,7 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 * **Idempotency & Differential Oracle Verification:**
   * **Idempotent Execution:** Repeated runs of `check` (warm vs cold cache), `sweep`, `ctx`, `sync-harnesses`, and `REPO_MAP.md` generation on unchanged trees MUST emit byte-identical outputs (excluding `trace_id`/`timestamp_utc_ns`) and preserve `.lasagna/` lock/atomic-rename integrity.
   * **Differential Git Oracle:** Integration tests cross-check in-process `gix` tree/diff/case-collision inspection against system `git status --porcelain` and `git diff --name-only`.
-* **Programmatic Fixtures & E2E Catalogue (`apps/cli/tests/catalogue.smoke.rs`):** Static broken fixture repos are prohibited. `WorkspaceBuilder` synthesizes isolated `tempfile` Git repositories at runtime from `docs/test-plan/scenarios.*.json` (validated against `catalogue.schema.json` with `additionalProperties: false`) and executes compiled `lasagna` / `lasagna-mcp` binaries across:
+* **Programmatic Fixtures & E2E Catalogue (`apps/cli/tests/catalogue.smoke.rs`):** **Post-v1.0 / Cut (p3 Agent 4 D3):** the `catalogue.smoke.rs` runner and `WorkspaceBuilder` do not exist — the real-binary E2E suites are `apps/cli/tests/{usage,invariants,governance}.smoke.rs` + `apps/mcp-server/tests/transport.smoke.rs`, each synthesizing isolated `tempfile` git fixtures seeded with the repo control plane. The `docs/test-plan/scenarios.*.json` catalogue and `catalogue.schema.json` remain declarative artifacts for the future runner. The retired design intended:
   * L0–L6 verification, exit precedence (`7 > 6 > 3 > 2 > 1 > 5 > 4 > 0`), and sink/pagination routing (`§4.0`, `§9.3`).
   * `check --strict` parity, `external_roots`, `preset list|validate`, `promote`, `demote --cascade|--restore`, `contract diff|pin`, `sweep --restore`, and `.lasagna/allowed_signers`.
 * **Confusion Matrix Mandate:** Every enforced `RuleId`, CLI sink invariant, and `§0.3` threat vector requires explicit scenarios across all four quadrants and all built-in languages (`rust`, `typescript`, `go`, `python`):
@@ -1320,20 +1325,20 @@ Under `--no-fail-fast`, the process exits with the **highest-priority exit code*
 * **Deslopify & Mutant Kill-Switch Harness (`docs/test-plan/harness.json`):**
   * **Completeness Gate:** Fails if any `RuleId`, `ExitCode` (`0–7`), or `§0.3` threat vector lacks `TP + TN + FN_evasion` scenarios across L1–L3 polyglot stacks.
   * **Test-Slop Ban:** Rejects skip directives (`#[ignore]`, `test.skip`, `t.Skip`, `@pytest.mark.skip`), tautology assertions (`assert!(true)`), empty test bodies, sleep-polling outside timeout specs, and `adapters/fakes/*` or mock libraries in integration/contract/E2E suites.
-  * **Detector Kill-Switches:** Runs `catalogue.smoke` under `--features deslopify-mutants` with each rule detector toggled to no-op; any surviving green mutant fails CI.
+  * **Detector Kill-Switches:** **Post-v1.0 / Cut (p3 Agent 4 D3):** the `deslopify-mutants` cargo feature does not exist; no kill-switch harness runs in CI.
 
 ### 10.2 Latency Benchmark Suite
-Automated `criterion` benchmarks run against synthetic `10k`, `50k`, and `100k` LOC polyglot workspaces in CI. Any regression violating `50k LOC AST pass < 400 ms` (`§0.2`) blocks release tagging.
+**Post-v1.0 / Cut (p3 Agent 4 D3):** no `criterion` benchmark target exists in the workspace; the `50k LOC AST pass < 400 ms` budget is a design target, not a CI gate. Cold/warm cache speed is observable via `lasagna check` + `.lasagna/cache/modules/` hit rates.
 
 ### 10.3 Self-Hosting Bootstrap & CI Gate
 `lasagna-cli` enforces itself across both cold-start bootstrap and steady-state CI:
-* **Bootstrap Boot Order:** Lock `contracts/kernel-ir` and `contracts/plugin-abi` at `P1`; complete `flow/` orchestration across `domains/*` and `plugins/*` with loud `todo!()`/`NotImplemented` stubs only across `core/`, `adapters/`, and `apps/*` at `P2`; advance the check-critical slice (`domains/{pipeline,plugin-registry,containment}`, `plugins/{lang-rust,lifecycle-sdd,rule-topology,rule-dag-purity}`, `apps/cli`) to `P3` prior to implementing remaining plugins (`ctx-bpe`, `sync-harnesses`, `cmd-scaffolder`, `codegen-idl`, `mcp-server`, additional `lang-*`).
+* **Bootstrap Boot Order:** Lock `contracts/kernel-ir` and `contracts/plugin-abi` at `P1`; complete `flow/` orchestration across `domains/*` and `plugins/*` with loud `todo!()`/`NotImplemented` stubs only across `core/`, `adapters/`, and `apps/*` at `P2`; advance the check-critical slice (`domains/{pipeline,containment}` — the `plugin-registry` domain is **Post-v1.0 / Cut**, `plugins/{lang-rust,lifecycle-sdd,rule-topology,rule-dag-purity}`, `apps/cli`) to `P3` prior to implementing remaining plugins (`ctx-bpe`, `sync-harnesses`, `cmd-scaffolder`, `apps/mcp-server`, additional `lang-*`; `codegen-idl` is **Post-v1.0 / Cut**).
 * **Stage-0 Working-Tree Guard:** While kernel or rule crates are dirty/uncompilable, pre-build verification MUST run `just dag-guard` (`cargo tree` zero cross-domain/plugin edges), `just bootstrap-verify` (`cargo check --workspace` + structural path checks), and a pinned prior-tag `lasagna-prev check` binary before compiling the candidate binary.
 
 Every commit MUST pass the full self-hosting CI gate:
-1. Run `just bootstrap-verify` (validating `docs/test-plan/scenarios.*.json` against `catalogue.schema.json` + completeness/test-slop gates) and `just dag-guard` (confirming zero cross-domain/plugin `Cargo.toml` edges).
+1. Run `just bootstrap-verify` (topology, control files, phase-scoped code rules — the `docs/test-plan` catalogue validation is **Post-v1.0 / Cut**) and `just dag-guard` (confirming zero cross-domain/plugin `Cargo.toml` edges).
 2. Build and test workspace under `LASAGNA_RES=min` across `ubuntu-latest`, `macos-latest`, and `windows-latest`, plus release verification for `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`.
-3. Execute `cargo test -p cli --features deslopify-mutants --test catalogue.smoke` confirming every `harness.json` detector kill-switch fails as expected.
+3. Execute `cargo test --workspace --profile min-res` (the `deslopify-mutants` / `catalogue.smoke` kill-switch pass is **Post-v1.0 / Cut**).
 4. Execute `./target/release/lasagna check --strict` against `lasagna-cli`'s own repository tree (`§2`).
 5. Verify `cargo tree` across `apps/cli`, `domains/*`, and `plugins/*` confirms zero cross-domain and zero cross-plugin crate dependencies (`§2.2`).
 

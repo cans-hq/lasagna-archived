@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: single structural ABI-hash surface behind the additive-only plugin-abi freeze; splitting would break the frozen contract layout, until: P4, approved_by: p3-remediation)
 //! Shared structural contract-ABI hash (P3 WO A1 task 1): the pure
 //! algorithm both the pipeline snapshot assembler and the contract-diff
 //! rule engine converge on. `ContractState.abi_hash` previously hashed

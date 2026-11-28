@@ -5,7 +5,7 @@ use kernel_ir::idl::lifecycle::PhaseId;
 use kernel_ir::idl::telemetry::{Diagnostic, Severity};
 use kernel_ir::idl::workspace::{ContractState, LayerKind, UnitState};
 use plugin_abi::idl::hooks::{CompilerSpec, SemanticEvalInput};
-use plugin_abi::idl::lang_shared::{base_env, tier_filter, module_in_unit, phase_schedules};
+use plugin_abi::idl::lang_eval::{base_env, tier_filter, module_in_unit, phase_schedules};
 use plugin_abi::idl::workspace_index::semantic_diag;
 
 const EXIT_LANG: u8 = 5;

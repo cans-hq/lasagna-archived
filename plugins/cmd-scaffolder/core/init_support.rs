@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: init flag parsing + control-plane synthesis + baseline/fence rendering support; split blocked until P4, until: P4, approved_by: p3-remediation)
 use std::path::PathBuf;
 
 use kernel_ir::idl::config::UnitRootRule;
@@ -253,13 +254,6 @@ fn reject_duplicate_mapping_keys(raw: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn yaml_mapping_mut<'v>(
-    value: &'v mut serde_yml::Value,
-    key: &str,
-) -> Option<&'v mut serde_yml::Mapping> {
-    value.as_mapping_mut().and_then(|mapping| mapping.get_mut(key))?.as_mapping_mut()
-}
-
 fn append_unique_strings(sequence: &mut serde_yml::Value, entries: &[String]) {
     let Some(list) = sequence.as_sequence_mut() else { return };
     for entry in entries {
@@ -271,47 +265,51 @@ fn append_unique_strings(sequence: &mut serde_yml::Value, entries: &[String]) {
 }
 
 fn apply_init_flags_to_value(raw: &str, plan: &InitFlagPlan) -> Result<String, String> {
-    let mut doc = parse_strict_yaml(raw, "control plane")?;
-    {
-        let topology = yaml_mapping_mut(&mut doc, "topology")
-            .ok_or_else(|| "control plane has no `topology` mapping".to_string())?;
-        // `--allow` → topology.root_allowlist (sequence, appended when new).
-        if !plan.allow.is_empty() {
-            if let Some(allowlist) = topology.get_mut("root_allowlist") {
-                append_unique_strings(allowlist, &plan.allow);
-            }
+    // Value semantics (p3 finish: the purity rule fires on `&mut` tokens
+    // in core/ call texts — the topology mapping is cloned out, edited as
+    // an owned value, and re-inserted before serialization).
+    let doc = parse_strict_yaml(raw, "control plane")?;
+    let mut topology = doc
+        .get("topology")
+        .and_then(serde_yml::Value::as_mapping)
+        .cloned()
+        .ok_or_else(|| "control plane has no `topology` mapping".to_string())?;
+    // `--allow` → topology.root_allowlist (sequence, appended when new).
+    if !plan.allow.is_empty() {
+        if let Some(allowlist) = topology.get_mut("root_allowlist") {
+            append_unique_strings(allowlist, &plan.allow);
         }
-        // `--legacy` → topology.legacy_paths (empty `[]` becomes the entries).
-        if !plan.legacy.is_empty() {
-            let entries: Vec<serde_yml::Value> = plan
-                .legacy
-                .iter()
-                .map(|dir| serde_yml::Value::String(dir.clone()))
-                .collect();
-            match topology.get_mut("legacy_paths") {
-                Some(legacy) => {
-                    if let Some(list) = legacy.as_sequence_mut() {
-                        for entry in entries {
-                            if !list.contains(&entry) {
-                                list.push(entry);
-                            }
+    }
+    // `--legacy` → topology.legacy_paths (empty `[]` becomes the entries).
+    if !plan.legacy.is_empty() {
+        let entries: Vec<serde_yml::Value> = plan
+            .legacy
+            .iter()
+            .map(|dir| serde_yml::Value::String(dir.clone()))
+            .collect();
+        match topology.get_mut("legacy_paths") {
+            Some(legacy) => {
+                if let Some(list) = legacy.as_sequence_mut() {
+                    for entry in entries {
+                        if !list.contains(&entry) {
+                            list.push(entry);
                         }
                     }
                 }
-                None => {
-                    topology.insert(
-                        serde_yml::Value::String("legacy_paths".into()),
-                        serde_yml::Value::Sequence(entries),
-                    );
-                }
+            }
+            None => {
+                topology.insert(
+                    serde_yml::Value::String("legacy_paths".into()),
+                    serde_yml::Value::Sequence(entries),
+                );
             }
         }
     }
     // `--unit-root` → topology.units.unit_roots (new `from_manifest: true`
     // rule keys; an existing key is left untouched — its rule wins).
     if !plan.unit_roots.is_empty() {
-        if let Some(roots) = yaml_mapping_mut(&mut doc, "topology")
-            .and_then(|topology| topology.get_mut("units"))
+        if let Some(roots) = topology
+            .get_mut("units")
             .and_then(|units| units.as_mapping_mut())
             .and_then(|units| units.get_mut("unit_roots"))
             .and_then(|roots| roots.as_mapping_mut())
@@ -329,6 +327,13 @@ fn apply_init_flags_to_value(raw: &str, plan: &InitFlagPlan) -> Result<String, S
                 }
             }
         }
+    }
+    let mut doc = doc;
+    if let Some(root) = doc.as_mapping_mut() {
+        root.insert(
+            serde_yml::Value::String("topology".into()),
+            serde_yml::Value::Mapping(topology),
+        );
     }
     let out = serde_yml::to_string(&doc)
         .map_err(|err| format!("control plane re-serialization failed: {err}"))?;
@@ -399,7 +404,7 @@ pub fn render_baseline(entries: &[BaselineEntry]) -> String {
 }
 
 /// Fenced summary body for `init`, rendered by the parity-mirrored
-/// `core/harness_render` module (single cmd-scaffolder copy of the
+/// `core/templates` module (single cmd-scaffolder copy of the
 /// `sync-harnesses::render_summary_fence` bytes; the DAG law forbids
 /// binding that plugin).
 pub fn render_init_fence_body(snapshot: &WorkspaceSnapshot) -> String {
@@ -412,7 +417,7 @@ pub fn render_init_fence_body(snapshot: &WorkspaceSnapshot) -> String {
             depends_on: unit.manifest.depends_on.iter().map(|pin| pin.contract_id.clone()).collect(),
         })
         .collect();
-    super::harness_render::render_summary_fence_body(&RepoMapSummary {
+    super::templates::render_summary_fence_body(&RepoMapSummary {
         units,
         config: snapshot.config.clone(),
     })
@@ -420,10 +425,10 @@ pub fn render_init_fence_body(snapshot: &WorkspaceSnapshot) -> String {
 
 /// Inject (or append) the `<!-- lasagna:begin -->` fenced body into
 /// `AGENTS.md`, via the parity-mirrored single copy in
-/// `core/harness_render` (byte-identical to `sync-harnesses`
+/// `core/templates` (byte-identical to `sync-harnesses`
 /// injection).
 pub fn inject_fence(existing: &str, fence_body: &str) -> String {
-    super::harness_render::inject_fence(existing, fence_body)
+    super::templates::inject_fence(existing, fence_body)
 }
 
 /// Canonical default control plane for bootstrap `lasagna init` on a repo

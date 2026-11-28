@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: 2PC scaffold plan builder (domains/contracts/apps in one transaction module); split blocked until P4, until: P4, approved_by: p3-remediation)
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

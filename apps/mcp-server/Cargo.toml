@@ -32,6 +32,10 @@ blake3.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 serde_yml.workspace = true
+# p3 Agent 4 build-fix: `mcp-server.wiring.rs` derives `Deserialize` on
+# the lockfile ledger schema; `serde` was used without a direct
+# dependency, so the development baseline did not compile.
+serde.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

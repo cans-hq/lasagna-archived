@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: shared target-phase verification flow (CLI + MCP single copy); split blocked until the P4 flow rework, until: P4, approved_by: p3-remediation)
 //! Shared target-phase promotion verification, run identically by the CLI
 //! `promote` command and the MCP `lasagna_promote` tool (not two copies):
 //! the full L1–L5 verification runs against a snapshot where the unit

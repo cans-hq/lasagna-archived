@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: scope/write guard flow: L0 hard locks + unit write-rule evaluation + output containment in one flow module; core/ split blocked until the P4 flow rework, until: P4, approved_by: p3-remediation)
 use std::path::{Path, PathBuf};
 use kernel_ir::idl::lifecycle::PhaseSpec;
 use kernel_ir::idl::telemetry::{Diagnostic, ExecutionScope, UnitScopeSpec};

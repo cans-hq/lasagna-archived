@@ -135,11 +135,6 @@ topology:
     - "^.*(_v\\d+|_old|_copy|\\.bak)$"
     - "^.*\\.tmp$"
 
-  exemptions:
-    codegen:
-      paths: ["contracts/*/gen/**"]    # Exempt from depth, AST cyclomatic & token caps; IDL parity enforced
-      bypass_depth: true
-
 # ==============================================================================
 # 1B. CONTRACT TOPOLOGY & BLAST-RADIUS GOVERNANCE
 # ==============================================================================
@@ -210,11 +205,13 @@ token_budget:
     overflow_action: error
 
 plugins_config:
+  # p3 Agent 4 D3: both sections declared explicitly. The rule-dag-purity
+  # `non_suppressible_rules` / `max_pragma_horizon_phases` split keys are
+  # NOT yaml-pinnable (codegendrop A1, frozen kernel-ir contract test):
+  # the non-suppressible floor is the plugin's built-in default.
   rule-topology:
     rule_of_three: { enabled: true, min_domains: 3, min_ast_nodes: 40 }
-  rule-dag-purity:
-    non_suppressible_rules: [NO_SILENT_SLOP, DAG_CYCLE_DETECTED, CROSS_DOMAIN_IMPORT, ABI_PIN_MISMATCH, CONTAINMENT_VIOLATION]
-    max_pragma_horizon_phases: 1      # Pragma until: may extend at most current + 1 phase
+  rule-dag-purity: {}
 
 # ==============================================================================
 # 4. TEMPORAL LIFECYCLE ENGINE (WHEN RULES ACTIVATE: PHASE SCHEDULE)
@@ -366,14 +363,9 @@ containment:
 # ==============================================================================
 plugins:
   lockfile: lasagna.lock               # Authoritative SHA-256 + URI + capability pins
-  index_cache: .lasagna/plugins.idx
-  remote:
-    allowed_schemes: [github, git+https, https]
-    require_immutable_rev: true
-    enforce_offline_runtime: true
-    timeout_ms: 15000
-    download_dir: .lasagna/cache/sources
-
+  # p3 Agent 4 D3: `index_cache` and `remote` retired with the plugin
+  # registry (codegendrop) — `PluginsConfig` is deny_unknown_fields, so
+  # carrying them here fails the strict parse.
   builtin_enabled:
     - lang-rust
     - lang-typescript
@@ -385,7 +377,6 @@ plugins:
     - ctx-bpe
     - sync-harnesses
     - cmd-scaffolder
-    - codegen-idl
 
 pipeline:
   fail_fast: true

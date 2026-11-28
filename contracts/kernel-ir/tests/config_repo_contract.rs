@@ -18,42 +18,22 @@ fn repo_config_parses_strictly() {
     );
 }
 #[test]
-fn repo_config_declares_all_five_phases() {
+fn repo_config_is_preset_driven() {
+    // p3 finish: the p3stab A4-T5 reconciliation made the sdd-5 preset the
+    // 100% owner of the phase matrix — `phase_overrides: {}` is the
+    // contract, so no local override can silently drop preset rules
+    // (stub-only-impl, no-premature-tests, rule-of-three-clones,
+    // require-pinned-dependencies). The per-phase content (quarantine
+    // floors, mount ladder, test globs) is asserted app-side in
+    // apps/cli/tests/governance.smoke.rs::sdd5_preset_phase_matrix, which
+    // can bind the lifecycle plugin; kernel-ir cannot (DAG law).
     let cfg = load();
-    let keys: BTreeSet<String> = cfg
-        .lifecycle
-        .phase_overrides
-        .keys()
-        .map(|p: &PhaseId| p.0.clone())
-        .collect();
-    for phase in ["P0", "P1", "P2", "P3", "P4"] {
-        assert!(
-            keys.contains(phase),
-            "phase {phase} must be configured in lasagna.yaml"
-        );
-    }
+    assert!(
+        cfg.lifecycle.phase_overrides.is_empty(),
+        "lasagna.yaml must stay preset-driven (empty phase_overrides); local overrides only tighten, never replace, the preset"
+    );
     assert_eq!(cfg.lifecycle.plugin, "lifecycle-sdd");
     assert_eq!(cfg.lifecycle.preset, "local:builtin/sdd-5");
-}
-#[test]
-fn p3_quarantine_blocks_low_upstream_and_fakes() {
-    let cfg = load();
-    let p3 = cfg
-        .lifecycle
-        .phase_overrides
-        .get(&PhaseId("P3".into()))
-        .expect("P3 override must exist");
-    let quarantine = p3.quarantine.as_ref().expect("P3 must declare quarantine");
-    assert_eq!(quarantine.min_upstream_phase, Some(PhaseId("P3".into())));
-    assert!(!quarantine.allow_fake_fallback, "P3 forbids fake fallback");
-    let p4 = cfg
-        .lifecycle
-        .phase_overrides
-        .get(&PhaseId("P4".into()))
-        .expect("P4 override must exist");
-    let quarantine = p4.quarantine.as_ref().expect("P4 must declare quarantine");
-    assert_eq!(quarantine.min_upstream_phase, Some(PhaseId("P4".into())));
-    assert!(!quarantine.allow_fake_fallback);
 }
 #[test]
 fn phase_rules_are_deduplicated() {
@@ -70,45 +50,6 @@ fn phase_rules_are_deduplicated() {
             );
         }
     }
-}
-#[test]
-fn mount_policy_ladder_is_monotonic() {
-    let cfg = load();
-    let mount = |phase: &str| {
-        cfg.lifecycle
-            .phase_overrides
-            .get(&PhaseId(phase.into()))
-            .and_then(|d| d.ci_plan.as_ref())
-            .map(|c| c.app_mount_policy)
-            .expect("ci_plan must exist for every phase")
-    };
-    use kernel_ir::idl::lifecycle::MountPolicy::*;
-    assert_eq!(mount("P0"), Forbidden);
-    assert_eq!(mount("P1"), Forbidden);
-    assert_eq!(mount("P2"), DevFlagged);
-    assert_eq!(mount("P3"), Staging);
-    assert_eq!(mount("P4"), Production);
-    let p4_strict = cfg
-        .lifecycle
-        .phase_overrides
-        .get(&PhaseId("P4".into()))
-        .and_then(|d| d.ci_plan.as_ref())
-        .expect("P4 ci_plan");
-    assert!(p4_strict.strict, "P4 CI must be strict");
-    let p4_stages = &p4_strict.stages;
-    assert!(!p4_stages.contains(&0), "P4 drops stage-0 bootstrap");
-}
-#[test]
-fn p3_test_globs_unlock_contract_tests_only() {
-    let cfg = load();
-    let p3 = cfg
-        .lifecycle
-        .phase_overrides
-        .get(&PhaseId("P3".into()))
-        .and_then(|d| d.ci_plan.as_ref())
-        .expect("P3 ci_plan");
-    assert!(p3.test_globs.iter().any(|g| g == "contracts/*/tests/**"));
-    assert!(p3.stages.contains(&5), "P3 CI includes stage-5 tests");
 }
 #[test]
 fn token_budget_caps_are_wired() {
@@ -176,7 +117,10 @@ fn pipeline_fail_fast_and_single_worker_budget() {
     let cfg = load();
     assert!(cfg.pipeline.fail_fast);
     assert_eq!(cfg.pipeline.affected_pruning, true);
-    assert_eq!(cfg.pipeline.l4_l5_max_workers, "1");
+    // p3stab A4-T5: the delegate budget is "num_cpus/2" (the old "1" starved
+    // L4/L5 on multicore hosts); the RES=min profile still pins one worker
+    // via CARGO_BUILD_JOBS/RAYON_NUM_THREADS at the justfile layer.
+    assert_eq!(cfg.pipeline.l4_l5_max_workers, "num_cpus/2");
     assert_eq!(
         cfg.pipeline.baseline_ratchet,
         PathBuf::from(".lasagna/baseline.json")

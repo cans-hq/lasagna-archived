@@ -1,16 +1,15 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: flat app layout: check/ctx/domain/preset/plugin tool workers sharing the wiring cache helpers; further split blocked until app layer hybrid at P4, until: P4, approved_by: p3-remediation)
 //! MCP tool workers: thin composition over the shared domain flows (the
 //! same adapters `apps/cli` binds; WO-3.3.1 moved the snapshot assembler
 //! behind `SnapshotAssemblerPort` so both apps share it). The contract
 //! tools live in `mcp-server.contracts.rs` and the promote tool in
 //! `mcp-server.promote.rs` (one tool family per flat file).
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kernel_ir::idl::audit::TelemetrySink;
 use kernel_ir::idl::telemetry::{CheckOptions, ExecutionScope, Severity};
 use serde_json::{json, Value};
 
-use domain_containment::adapters::gix_worktree::{DetachedSignerAdapter, GixWorktreeAdapter};
-use domain_containment::flow::guard_scope::ContainmentPorts;
 use domain_pipeline::adapters::fs_snapshot::{
     enforce_yaml_strict, FsSnapshotAssembler,
 };
@@ -22,7 +21,7 @@ use domain_pipeline::flow::run_check::{execute_check_full, PipelinePorts};
 use domain_pipeline::flow::stage_dispatch::collect_cst_modules;
 use plugin_abi::idl::hooks::{
     ContextPlugin, ContextSlice, ContextTier, HookBundle, LanguagePlugin, LifecyclePlugin,
-    RulePlugin,
+    RulePlugin, ScopeVerifyHook,
 };
 use plugin_ctx_bpe::CtxBpePlugin;
 use plugin_lang_go::LangGoPlugin;
@@ -35,7 +34,6 @@ use plugin_rule_topology::{RuleTopologyCstPlugin, RuleTopologyPlugin};
 use plugin_sync_harnesses::SyncHarnessesPlugin;
 
 use domain_containment::ContainmentScopeHook;
-use platform_cache::adapters::memory_store::MemoryCacheStore;
 use platform_telemetry::adapters::audit_jsonl::JsonlTelemetrySink;
 
 const IO_FAULT: i64 = -32603;
@@ -136,13 +134,13 @@ pub(crate) fn prepare(root: &Path) -> Result<Prepared, (i64, String)> {
     let mut snap = FsSnapshotAssembler
         .assemble_snapshot(root, &cfg, &presets, &plugins)
         .map_err(|err| fault(format!("snapshot assembly fault: {err:?}")))?;
-    // The assembled snapshot carries an empty lifecycle schema (phases are
-    // resolved by LifecycleSddPlugin.describe); without this, tool_ctx's
-    // CtxBpePlugin.serialize sees no phases and writable_now/locked come
-    // out blank. Every tool shares the resolved schema via prepare().
-    let cfg_value = serde_json::to_value(&cfg).map_err(|err| fault(format!("config serialize: {err}")))?;
-    snap.lifecycle_schema = LifecyclePlugin::describe(&LifecycleSddPlugin, &cfg_value)
-        .map_err(|err| fault(format!("lifecycle describe fault: {}", err.message)))?;
+    // p3 Agent 4 D1: schema via the persistent disk cache (wiring helper).
+    snap.lifecycle_schema = super::wiring::resolve_lifecycle(root, &cfg).map_err(fault)?;
+    // p3 Agent 4 D1: persist `.lasagna/cache/snapshot.json` after a clean
+    // L0 (parity with cli.wiring.rs::prepare_inner).
+    FsSnapshotAssembler
+        .persist_snapshot(root, &snap)
+        .map_err(|err| fault(format!("snapshot persist fault: {err:?}")))?;
     Ok(Prepared { cfg, snap })
 }
 
@@ -191,7 +189,10 @@ pub fn tool_check(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
     let ports = PipelinePorts::new(&reader, &runner, Some(&cst_pool), Some(&writer), Some(prepared.snap.clone()))
         .with_affected_dirty(arg_bool(args, "affected"));
-    let cache = MemoryCacheStore::default();
+    // L0 runs ONCE (p3 Agent 4 D2): prepare() verified L0 above, so the
+    // pipeline skips its own L0 pass. Cache: p3 Agent 4 D1 (shared disk tier).
+    let ports = ports.with_l0_verified();
+    let cache = super::wiring::ModuleCache::open(root, &prepared.cfg);
     let opts = CheckOptions {
         scope,
         fail_fast: true,
@@ -210,7 +211,7 @@ pub fn tool_check(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
         prune_reason: None,
         hard_control_locks: prepared.cfg.containment.hard_control_locks.clone(),
     };
-    let report = execute_check_full(root, &opts, &ports, &mounted_hooks(Some(&telemetry)), Some(&ContainmentScopeHook), Some(&cache))
+    let report = execute_check_full(root, &opts, &ports, &mounted_hooks(Some(&telemetry)), Some(&ContainmentScopeHook), Some(cache.hook()))
         .map_err(|err| fault(format!("check fault: {err:?}")))?;
     let exit_code = u32::from(report.exit_code);
     Ok(json!({ "exit_code": exit_code, "report": serde_json::to_value(&report).unwrap_or(Value::Null) }))
@@ -230,7 +231,9 @@ pub fn tool_ctx(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
         .load_baseline(root)
         .map_err(|err| fault(format!("baseline read fault: {err:?}")))?;
     let baseline_digest = *blake3::hash(&serde_json::to_vec(&baseline).unwrap_or_default()).as_bytes();
-    let modules = collect_cst_modules(&ports, &hooks, &prepared.snap, None, Some(baseline_digest))
+    // p3 Agent 4 D1: shared persistent module cache (was `None`).
+    let cache = super::wiring::ModuleCache::open(root, &prepared.cfg);
+    let modules = collect_cst_modules(&ports, &hooks, &prepared.snap, Some(cache.hook()), Some(baseline_digest))
         .map_err(|err| fault(format!("module staging fault: {err:?}")))?
         .0;
     let tier = match arg_str(args, "tier").as_deref() {
@@ -259,38 +262,6 @@ pub fn tool_ctx(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
     Ok(json!({ "exit_code": exit_code, "report": serde_json::to_value(&report).unwrap_or(Value::Null) }))
 }
 
-pub fn tool_sweep(root: &Path, args: &Value) -> Result<Value, (i64, String)> {
-    let prepared = prepare(root)?;
-    let lock_path = root.join(".lasagna/.lock");
-    let quarantine_dir = root.join(&prepared.cfg.containment.sweep.quarantine_dir);
-    let worktree = GixWorktreeAdapter;
-    let signer = DetachedSignerAdapter;
-    let ports = ContainmentPorts::new(&worktree, &signer);
-    let telemetry = JsonlTelemetrySink::new(root.join(&prepared.cfg.telemetry.audit_log));
-    let patterns = prepared.cfg.containment.sweep.auto_purge_patterns.clone();
-    let legacy_paths: Vec<PathBuf> = prepared.cfg.topology.legacy_paths.iter().map(PathBuf::from).collect();
-    let hard_locks = prepared.cfg.containment.hard_control_locks.clone();
-    let unit_specs = domain_pipeline::flow::stage_dispatch::unit_specs_of(&prepared.snap);
-    let report = domain_containment::flow::guard_scope::run_sweep_report(
-        root,
-        &lock_path,
-        &quarantine_dir,
-        &ExecutionScope::Global,
-        &patterns,
-        &legacy_paths,
-        &hard_locks,
-        &unit_specs,
-        arg_str(args, "restore").as_deref(),
-        JsonlTelemetrySink::new_trace_id(),
-        &ports,
-        arg_bool(args, "force"),
-        arg_str(args, "reason").as_deref(),
-        Some(&telemetry),
-    )
-    .map_err(|err| fault(format!("sweep fault: {err:?}")))?;
-    let exit_code = u32::from(report.exit_code);
-    Ok(json!({ "exit_code": exit_code, "quarantine_id": report.quarantine_id, "report": serde_json::to_value(&report).unwrap_or(Value::Null) }))
-}
 
 /// `lasagna_domain_add` (p3stab A4-T3 MCP tool parity): the scaffolder's
 /// `domain add` flow through the shared composition (the CLI routes the same

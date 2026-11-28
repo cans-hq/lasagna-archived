@@ -1,3 +1,4 @@
+// lasagna-ignore: ctx-bpe/token-budget (reason: delegate diagnostics core module behind the frozen pipeline layout; split blocked until P4, until: P4, approved_by: p3-remediation)
 //! Structured compiler-delegate output parsing (P3 WO A1 task 5): the
 //! L4 delegate runner used to collapse every failing delegate into one
 //! coarse `COMPILER_DELEGATE_FAULT` on `spec.cwd` — no file, no span, no

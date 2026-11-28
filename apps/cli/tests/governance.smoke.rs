@@ -3,6 +3,104 @@
 mod harness;
 
 use harness::*;
+
+/// p3 Agent 4 D3: `docs/examples/lasagna.yaml` parses cleanly under the
+/// strict `ResolvedGlobalConfig` schema (`deny_unknown_fields` + strict
+/// YAML) — the retired keys (`plugins.index_cache`, `plugins.remote`,
+/// `codegen-idl`, `topology.exemptions.codegen`) are gone.
+/// p3 finish: the sdd-5 preset owns the phase matrix (lasagna.yaml is
+/// preset-driven, `phase_overrides: {}`); the former kernel-ir contract
+/// assertions on quarantine floors, the mount ladder and P3 test globs
+/// live here because only the app layer can bind the lifecycle plugin
+/// (kernel-ir cannot depend on plugins — DAG law).
+#[test]
+fn sdd5_preset_phase_matrix() {
+    let raw = std::fs::read_to_string(repo_root().join("lasagna.yaml")).expect("repo lasagna.yaml");
+    let cfg: kernel_ir::idl::config::ResolvedGlobalConfig =
+        serde_yml::from_str(&raw).expect("lasagna.yaml parses");
+    let cfg_value = serde_json::to_value(&cfg).expect("config serialize");
+    let schema = plugin_abi::idl::hooks::LifecyclePlugin::describe(
+        &plugin_lifecycle_sdd::LifecycleSddPlugin,
+        &cfg_value,
+    )
+    .expect("sdd-5 preset describes");
+    let phase = |id: &str| {
+        schema
+            .phases
+            .iter()
+            .find(|p| p.id.0 == id)
+            .unwrap_or_else(|| panic!("preset must declare phase {id}"))
+    };
+    // Quarantine floors: P3/P4 forbid fake fallback and gate on their own
+    // upstream phase.
+    for (id, floor) in [("P3", "P3"), ("P4", "P4")] {
+        let spec = phase(id);
+        assert_eq!(
+            spec.quarantine.min_upstream_phase,
+            Some(kernel_ir::idl::lifecycle::PhaseId(floor.into())),
+            "{id} quarantine floor"
+        );
+        assert!(!spec.quarantine.allow_fake_fallback, "{id} forbids fake fallback");
+    }
+    // Mount ladder is monotonic: Forbidden -> Forbidden -> DevFlagged ->
+    // Staging -> Production, P4 CI strict and drops stage-0.
+    use kernel_ir::idl::lifecycle::MountPolicy::*;
+    let ladder = [
+        (phase("P0").ci_plan.app_mount_policy, Forbidden),
+        (phase("P1").ci_plan.app_mount_policy, Forbidden),
+        (phase("P2").ci_plan.app_mount_policy, DevFlagged),
+        (phase("P3").ci_plan.app_mount_policy, Staging),
+        (phase("P4").ci_plan.app_mount_policy, Production),
+    ];
+    for (actual, expected) in ladder {
+        assert_eq!(actual, expected, "app mount policy ladder");
+    }
+    assert!(phase("P4").ci_plan.strict, "P4 CI must be strict");
+    assert!(!phase("P4").ci_plan.stages.contains(&0), "P4 drops stage-0");
+    // P3 unlocks contract tests: stage-5 runs and the globs cover them.
+    assert!(
+        phase("P3").ci_plan.test_globs.iter().any(|g| g == "contracts/*/tests/**"),
+        "P3 test globs unlock contract tests"
+    );
+    assert!(phase("P3").ci_plan.stages.contains(&5), "P3 CI includes stage-5 tests");
+}
+
+#[test]
+fn docs_example_control_plane_parses_strictly() {
+    let raw = std::fs::read_to_string(repo_root().join("docs/examples/lasagna.yaml"))
+        .expect("docs/examples/lasagna.yaml must be readable");
+    domain_pipeline::adapters::fs_snapshot::enforce_yaml_strict(&raw, "docs/examples/lasagna.yaml")
+        .expect("example yaml must pass strict YAML rules");
+    serde_yml::from_str::<kernel_ir::idl::config::ResolvedGlobalConfig>(&raw)
+        .expect("example control plane must satisfy the ResolvedGlobalConfig schema");
+}
+
+/// p3 Agent 4 D2 (URI validation parity): the strict local pin grammar
+/// rejects empty, rooted and parent-escaping `local:` sources exactly
+/// like the MCP reader — a floating pin faults the lockfile parse.
+#[test]
+fn local_lockfile_pin_grammar_is_strict() {
+    let fixture = Fixture::new();
+    let lock = fixture.root().join("lasagna.lock");
+    let base = std::fs::read_to_string(&lock).expect("lock");
+    for floating in ["local:../../plugins/probe", "local:/abs/path", "local:"] {
+        let bad = format!(
+            "{base}\nplugins:\n  probe-plugin:\n    source: \"{floating}\"\n    sha256: \"{}\"\n",
+            "a".repeat(64)
+        );
+        std::fs::write(&lock, bad).expect("write floating ledger");
+        fixture.commit_all();
+        let (code, _stdout, stderr) = fixture.run(&["plugin", "list"]);
+        assert_ne!(
+            code, 0,
+            "floating local pin `{floating}` must fault the lockfile parse: {stderr}"
+        );
+        assert!(
+            stderr.contains("floating") || stderr.contains("unparsable"),
+            "the fault names the pin grammar: {stderr}"
+        );
+    }
+}
 /// `merged_phase_spec` union semantics, preset-only form (p3stab A4-T5):
 /// root `lasagna.yaml` carries `phase_overrides: {}`, so the sdd-5 preset's
 /// P3 rules are authoritative directly — a P3 stub core still fires
@@ -14,7 +112,10 @@ fn preset_rules_stay_active_without_overrides() {
     fixture.commit_all();
     let (code, stdout, stderr) = fixture.run(&["check", "--scope", "global"]);
     let output = format!("{stdout}{stderr}");
-    assert_eq!(code, 2, "preset P3 stub gate active (exit 2): {output}");
+    // `rule-dag-purity/zero-stubs` is a purity violation (ARCH §9.3:
+    // exit 3), and `lifecycle-sdd/phase-incomplete` (exit 2) rides under
+    // it — the precedence ladder keeps 3 on top.
+    assert_eq!(code, 3, "preset P3 stub gate active (exit 3, purity precedence): {output}");
     assert!(
         output.contains("stub sentinel") || output.contains("zero-stubs"),
         "the preset's P3 rules are reported: {output}"
@@ -61,13 +162,16 @@ fn l0_lockfile_presence_gate() {
 /// The lockfile plugin ledger is wired again (p3stab A4-T4): a valid
 /// `plugins:` entry parses into locked state (check stays green), while a
 /// malformed entry (bad sha256 pin) still fails the strict parse loudly.
+/// p3 Agent 4 D2: the local pin grammar is strict in BOTH apps (parity
+/// with mcp-server.wiring.rs) — repo-relative paths only, `..` escapes
+/// are floating/unparsable.
 #[test]
 fn lockfile_plugin_ledger_parses_and_faults() {
     let fixture = Fixture::new();
     let lock = fixture.root().join("lasagna.lock");
     let base = std::fs::read_to_string(&lock).expect("lock");
     let with_ledger = format!(
-        "{base}\nplugins:\n  probe-plugin:\n    source: \"local:../../plugins/probe\"\n    sha256: \"{}\"\n    hooks:\n      - RulePlugin\n",
+        "{base}\nplugins:\n  probe-plugin:\n    source: \"local:plugins/probe\"\n    sha256: \"{}\"\n    hooks:\n      - RulePlugin\n",
         "a".repeat(64)
     );
     std::fs::write(&lock, with_ledger).expect("write ledger lock");
@@ -80,7 +184,7 @@ fn lockfile_plugin_ledger_parses_and_faults() {
     assert!(stdout.contains("probe-plugin"), "ledger entry is listed: {stdout}");
 
     let bad = format!(
-        "{base}\nplugins:\n  probe-plugin:\n    source: \"local:../../plugins/probe\"\n    sha256: \"not-hex\"\n"
+        "{base}\nplugins:\n  probe-plugin:\n    source: \"local:plugins/probe\"\n    sha256: \"not-hex\"\n"
     );
     std::fs::write(&lock, bad).expect("write malformed ledger");
     fixture.commit_all();

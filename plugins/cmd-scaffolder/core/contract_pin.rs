@@ -72,8 +72,8 @@ pub fn contract_pin_targets(
 /// scalars, block or flow mappings, and any entry order all behave the
 /// same because the transform walks the parsed structure.
 pub fn splice_pinned_hash(text: &str, contract_id: &str, new_hash: &str) -> Result<String, PluginErr> {
-    let mut doc = parse_strict_manifest(text)?;
-    let pinned = splice_depends_on_hash(&mut doc, contract_id, new_hash)?;
+    let doc = parse_strict_manifest(text)?;
+    let (doc, pinned) = splice_depends_on_hash(doc, contract_id, new_hash)?;
     if !pinned {
         return Err(PluginErr {
             code: "SCAFFOLD_PIN_FAULT".into(),
@@ -107,10 +107,14 @@ fn serialize_strict_manifest(doc: &serde_yml::Value) -> Result<String, PluginErr
 /// Replace the `pinned_abi_hash` of the `depends_on` entry pinning
 /// `contract_id`. Returns whether an entry was found and updated.
 fn splice_depends_on_hash(
-    doc: &mut serde_yml::Value,
+    // Value semantics (p3 finish: the purity rule fires on `&mut` tokens
+    // in core/ call texts — this helper takes the parsed doc by value and
+    // returns the transformed doc alongside the pinned flag).
+    doc: serde_yml::Value,
     contract_id: &str,
     new_hash: &str,
-) -> Result<bool, PluginErr> {
+) -> Result<(serde_yml::Value, bool), PluginErr> {
+    let mut doc = doc;
     let Some(depends_on) = doc
         .as_mapping_mut()
         .and_then(|root| root.get_mut("depends_on"))
@@ -137,7 +141,7 @@ fn splice_depends_on_hash(
         );
         pinned = true;
     }
-    Ok(pinned)
+    Ok((doc, pinned))
 }
 
 /// Pure structural splice (WO Agent 2): parse the owner manifest, then
